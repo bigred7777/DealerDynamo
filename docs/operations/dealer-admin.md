@@ -137,7 +137,7 @@ dealership can open People to make someone else an administrator or reset their 
 If none can, contact DealerDynamo: they can make someone already active at your dealership an administrator, invite a new
 administrator, send an administrator's invitation again, or reset an administrator's two-factor. Each shows in your History as done by
 "DealerDynamo staff", and the person concerned is emailed; your other administrators are not. If nobody at your dealership can sign in,
-DealerDynamo support chat is out of reach too: use the contact details in your DealerDynamo agreement. DealerDynamo does not deactivate
+DealerDynamo support chat is out of reach too: email support@dealerdynamo.com. DealerDynamo does not deactivate
 anyone: once you have an administrator again, they deactivate anyone who has left.
 
 ### Onboarding progress

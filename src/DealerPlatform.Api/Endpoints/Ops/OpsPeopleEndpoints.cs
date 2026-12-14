@@ -30,9 +30,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// dealership's; 409 <c>conflict</c> when the dealership has no administrator role.</item>
 /// <item><c>POST /administrators</c> [inviteTenantAdministrator] <c>{email, displayName, reason}</c>: a new Invited person with Group Admin at
 /// every store and a 7-day invitation, through the dealer's own rules (<see cref="AdminEndpoints.ValidEmail"/>,
-/// <see cref="AdminEndpoints.ValidName"/>; 409 <c>person-address-in-use</c>, which never names the person who has it). 201 <c>{userId, invitationSent}</c>, no
-/// Location; <c>invitationSent: false</c> when the email failed (the invitation stands: staff send it again). Not counted toward the dealer's
-/// hourly invitation limit (<see cref="PeopleInvitationLimit"/>).</item>
+/// <see cref="AdminEndpoints.ValidName"/>; 409 <c>person-address-in-use</c>, which never names the person who has it).
+/// 201 <c>{userId, invitationSent}</c>, no Location; <c>invitationSent: false</c> when the email failed (the invitation stands: staff send it
+/// again). Not counted toward the dealer's hourly invitation limit (<see cref="PeopleInvitationLimit"/>).</item>
 /// <item><c>POST /people/{userId}/two-factor-reset</c> [resetTenantPersonTwoFactor] <c>{reason}</c>: resets the two-factor of a person who
 /// joined (Active or Deactivated), as the dealer's reset does (<see cref="TwoFactorReset.ResetAsync"/>). 200 <c>{noticeSent}</c>, then the
 /// TwoFactorReset notice. 404 unknown person; 409 <c>person-not-joined</c> (also for a broken account link or an operator's account: an Error

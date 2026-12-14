@@ -6,6 +6,20 @@ namespace DealerPlatform.Api.Hosting;
 /// <summary>RFC 9457 problem details for every error the API returns (<c>application/problem+json</c>), carrying the correlation id.</summary>
 public static class ProblemDetailsSetup
 {
+    /// <summary>The title of every 413 answer from the framework's own refusal of a body (see <see cref="PayloadTooLarge"/>).</summary>
+    public const string PayloadTooLargeTitle = "The body is too large.";
+
+    /// <summary>The detail of every such 413 answer: fixed, about size only.</summary>
+    public const string PayloadTooLargeDetail = "The request body is longer than the server accepts.";
+
+    /// <summary>
+    /// The one answer to a body the framework refuses for its size, whichever way the 413 arrives: as a <see cref="BadHttpRequestException"/>
+    /// (<see cref="BadRequestExceptionHandler"/>) or as a bare 413 status (the status-code pages). The intake and webhook endpoints answer
+    /// their own 413 with a body (naming their own limit), which the status-code pages never replace.
+    /// </summary>
+    public static IResult PayloadTooLarge() =>
+        Problems.Result(StatusCodes.Status413PayloadTooLarge, ProblemTypes.PayloadTooLarge, PayloadTooLargeTitle, PayloadTooLargeDetail);
+
     /// <summary>
     /// Problem details with the correlation id, and (final fix S2) one answer for a request the framework cannot read: a missing, null or
     /// wrongly typed JSON body, a query or route value of the wrong type, or a body Kestrel refuses. Route handlers throw on such a request
@@ -33,16 +47,19 @@ public static class ProblemDetailsSetup
                 : Problems.Result(StatusCodes.Status500InternalServerError, ProblemTypes.ServerError, "An unexpected error occurred.")
                     .ExecuteAsync(context),
         });
-        // Bodiless error statuses (unmatched route, wrong method) still answer with a problem document.
-        app.UseStatusCodePages(context =>
-        {
-            var status = context.HttpContext.Response.StatusCode;
-            return status == StatusCodes.Status404NotFound
-                ? Problems.WriteAsync(context.HttpContext, status, ProblemTypes.NotFound, "The resource was not found.")
-                : TypedResults.Problem(statusCode: status).ExecuteAsync(context.HttpContext);
-        });
+        // Bodiless error statuses (unmatched route, wrong method, a body the framework refused for its size) still answer with a problem
+        // document. Only a response with no body reaches here: an endpoint's own 413 (intake, webhooks) is never replaced.
+        app.UseStatusCodePages(context => StatusCodeProblem(context.HttpContext.Response.StatusCode).ExecuteAsync(context.HttpContext));
         return app;
     }
+
+    /// <summary>The problem a bodiless error status answers with (the status-code pages of <see cref="UsePlatformExceptionHandler"/>).</summary>
+    public static IResult StatusCodeProblem(int status) => status switch
+    {
+        StatusCodes.Status404NotFound => Problems.Result(status, ProblemTypes.NotFound, "The resource was not found."),
+        StatusCodes.Status413PayloadTooLarge => PayloadTooLarge(),
+        _ => TypedResults.Problem(statusCode: status),
+    };
 
     /// <summary>A write refused by <see cref="ImpersonationWriteGuard"/>, possibly wrapped by EF.</summary>
     private static bool IsImpersonationWrite(Exception? error)
@@ -56,8 +73,9 @@ public static class ProblemDetailsSetup
 
 /// <summary>
 /// Final fix S2: a <see cref="BadHttpRequestException"/> (the framework could not read the request) answers its own 4xx status, else 400, as
-/// a <c>validation-failed</c> problem (a 413 as <c>payload-too-large</c>) with a fixed detail. The exception's message names parameters and
-/// types and is never echoed; nothing was handled, so nothing was written. Handled here, it is not logged as an unhandled error.
+/// a <c>validation-failed</c> problem with a fixed detail (a 413 as <see cref="ProblemDetailsSetup.PayloadTooLarge"/>, the same answer as a
+/// bare 413). The exception's message names parameters and types and is never echoed; nothing was handled, so nothing was written. Handled
+/// here, it is not logged as an unhandled error.
 /// </summary>
 public sealed class BadRequestExceptionHandler : IExceptionHandler
 {
@@ -71,7 +89,7 @@ public sealed class BadRequestExceptionHandler : IExceptionHandler
             return false;
         var status = bad.StatusCode is >= 400 and < 500 ? bad.StatusCode : StatusCodes.Status400BadRequest;
         var result = status == StatusCodes.Status413PayloadTooLarge
-            ? Problems.Result(status, ProblemTypes.PayloadTooLarge, "The body is too large.", Detail)
+            ? ProblemDetailsSetup.PayloadTooLarge()
             : Problems.Result(status, ProblemTypes.ValidationFailed, "The request is not valid.", Detail);
         await result.ExecuteAsync(httpContext);
         return true;

@@ -256,7 +256,7 @@ the dealer):
 | `POST /api/admin/people/{id}/two-factor-reset` | `adminResetPersonTwoFactor` | Resets the two-factor of a colleague who joined (see "Two-factor reset" below). 200 `{noticeSent}`. The screens offer it for an Active colleague only; the endpoint also takes a Deactivated one. |
 
 **Staff endpoints** (under `/ops/tenants/{tenantId}`: operators only, with two-factor; a dealership user gets 403. The list and all four
-writes also refuse, with 403, a request that carries the "view as" header):
+writes also refuse, with 403, a request that carries the "view as" header; a write whose request cannot be read is refused first, with 400):
 
 | Endpoint | Operation | What it does |
 |---|---|---|
@@ -317,18 +317,18 @@ on it, and the server refuses them under impersonation anyway.
   not end to end (in the browser the page closes its own connection as soon as its session ends, so the two cannot be told apart).
 
 **Answers.** 400 `validation-failed` with field messages in `errors` (address, name, unknown store or role, Group Admin given as a role, a
-store listed twice, nothing assigned; `administrator` when Administrator is asked for and the dealership has no Group Admin role). A
-request that cannot be read at all (a missing or malformed JSON body, or a value of the wrong type) answers 400 `validation-failed` with no
-`errors` (413 `payload-too-large` for a body that is too large), and nothing is changed. 404 for an id that is not the dealer's (another
-dealer's person looks exactly like one that does not exist). 409 `person-address-in-use` (with `personId`), `cannot-change-yourself`,
-`last-administrator`, `person-not-invitable` (sending an invitation to someone who has joined), `person-not-joined` (reactivating someone
-who never joined). 502 `invite-email-failed` (send again: the new invitation stands, its email failed). 429 over the hourly limit. 503
-`service-unavailable` when the dealership's People lock was not granted within 10 seconds, or after three deadlocks in a row. A reset: 409
-`person-not-joined` or `cannot-change-yourself`, 429 over the reset limit. Staff writes also: 409 `tenant-closed` (the dealer is Closed),
-`person-not-active` (making an Invited or Deactivated person, or a withdrawn invitation, an administrator), `person-address-in-use` (with
-no `personId`: it never says who has the address), `conflict` (the dealership has no administrator role), `person-not-joined` (a reset);
-404 for an unknown dealer or person; for `resendInvite`, 409 when the person is no longer waiting for an invitation and 502
-`invite-email-failed`.
+store listed twice, nothing assigned; `administrator` when Administrator is asked for and the dealership has no Group Admin role). A request
+that cannot be read at all (a missing or malformed JSON body, or a value of the wrong type) answers 400 `validation-failed` with no `errors`
+(413 `payload-too-large`, "The body is too large.", for a body longer than the server accepts), and nothing is changed. 404 for an id that
+is not the dealer's (another dealer's person looks exactly like one that does not exist). 409 `person-address-in-use` (with `personId`),
+`cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending an invitation to someone who has joined),
+`person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send again: the new invitation stands, its email
+failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People lock was not granted within 10 seconds, or after
+three deadlocks in a row. A reset: 409 `person-not-joined` or `cannot-change-yourself`, 429 over the reset limit. Staff writes also: 409
+`tenant-closed` (the dealer is Closed), `person-not-active` (making an Invited or Deactivated person, or a withdrawn invitation, an
+administrator), `person-address-in-use` (with no `personId`: it never says who has the address), `conflict` (the dealership has no
+administrator role), `person-not-joined` (a reset); 404 for an unknown dealer or person; for `resendInvite`, 409 when the person is no
+longer waiting for an invitation and 502 `invite-email-failed`.
 
 **History and audit.** Each change is one History entry in the dealer's words: invited (and as what), invitation sent again, invitation
 withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,

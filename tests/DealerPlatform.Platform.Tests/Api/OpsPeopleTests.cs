@@ -996,7 +996,10 @@ public sealed class OpsPeopleTests : IAsyncLifetime
                 Assert.Equal(DealerPlatform.Api.Hosting.BadRequestExceptionHandler.Detail, answer.Body.GetProperty("detail").GetString());
                 Assert.Empty(answer.ErrorFields);
                 var text = answer.Body.GetRawText();
-                foreach (var echo in new[] { "Failed", "ReasonRequest", "PersonRequest", "Json", "System.", "LineNumber", "Ticket", "4521", "first", "Sal Seller" })
+                // Only text that cannot occur in the body's own random ids (lowercase hex): "4521" alone could, "Ticket" (always
+                // before it) cannot.
+                var echoes = new[] { "Failed", "ReasonRequest", "PersonRequest", "Json", "System.", "LineNumber", "Ticket", "first", "Sal Seller" };
+                foreach (var echo in echoes)
                     Assert.False(text.Contains(echo, StringComparison.Ordinal), $"{what}: the answer echoes {echo}: {text}");
             }
         }
@@ -1015,7 +1018,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         using var plain = await op.Client.SendAsync(request);
         var plainText = await plain.Content.ReadAsStringAsync();
         Assert.True(HttpStatusCode.UnsupportedMediaType == plain.StatusCode, $"{(int)plain.StatusCode}: {plainText}");
-        Assert.DoesNotContain("4521", plainText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Ticket", plainText, StringComparison.Ordinal);
 
         Assert.Equal(before, await StateAsync(d, sam.UserId, accountId));
         Assert.Equal(people, await UserCountAsync(d.TenantId));

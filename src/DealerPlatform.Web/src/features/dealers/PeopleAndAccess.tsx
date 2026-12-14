@@ -54,7 +54,9 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
 
   const open = (next: OpenDialog) => {
     after.current = "opener";
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // A click that did not focus its button (Safari) leaves the page itself focused: that is no opener.
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
     setDialog(next);
   };
   const events = {
@@ -74,7 +76,7 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
   const returnFocusTo = () => {
     if (after.current === "notice") return noticeRef.current;
     if (after.current === "heading") return document.querySelector<HTMLElement>("main h1");
-    return opener.current?.isConnected === true ? opener.current : headingRef.current;
+    return opener.current !== document.body && opener.current?.isConnected === true ? opener.current : headingRef.current;
   };
 
   const columns: Column<DealerPerson>[] = [

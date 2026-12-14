@@ -438,15 +438,22 @@ public sealed class ChatEndpointTests : IAsyncLifetime
             Assert.True(problem.GetProperty("errors").TryGetProperty(field, out _), $"{query}: {problem}");
         }
 
-        // Final fix S2: a value of the wrong type is a 400 validation-failed too (not a 500), with the fixed detail and no Error logged.
-        foreach (var query in new[] { "?take=abc", "?before=x1", "?after=9999999999999999999999" })
+        // Final fix S2: a value of the wrong type is a 400 validation-failed too (not a 500), with the fixed detail and no Error logged. The
+        // echo checks look for text that cannot occur in the body's own random ids (lowercase hex correlation and trace ids): upper case and
+        // letters past f.
+        foreach (var (query, value) in new[]
+                 {
+                     ("?take=not-a-number-ZZ", "not-a-number-ZZ"), ("?before=XQ-ZZ", "XQ-ZZ"), ("?after=9999999999999999999999", null),
+                 })
         {
             var response = await ListAsync(d[0], thread, query);
             var text = await response.Content.ReadAsStringAsync();
             var problem = await ProblemAsync(response, HttpStatusCode.BadRequest, ValidationType);
+            Assert.Equal("The request is not valid.", problem.GetProperty("title").GetString());
             Assert.Equal(DealerPlatform.Api.Hosting.BadRequestExceptionHandler.Detail, problem.GetProperty("detail").GetString());
             Assert.False(problem.TryGetProperty("errors", out _), text);
-            Assert.DoesNotContain("abc", text, StringComparison.Ordinal);
+            if (value is not null)
+                Assert.DoesNotContain(value, text, StringComparison.Ordinal);
             Assert.DoesNotContain("Int", text, StringComparison.Ordinal);
         }
         Assert.DoesNotContain(_api.Logs.Entries, e => e.Level >= LogLevel.Error);
