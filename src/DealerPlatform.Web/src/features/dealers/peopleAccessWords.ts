@@ -19,7 +19,8 @@ export const sectionWords = {
   title: "People and access",
   intro:
     "The dealer's people, by name. Use these tools when the dealer cannot help themselves, for example when no administrator can sign in. " +
-    "Each change needs a reason, which is kept with your name. The dealer's History shows the change as made by “DealerDynamo staff” and " +
+    "Inviting an administrator, making someone an administrator and resetting two-factor each need a reason, which is kept in " +
+    "DealerDynamo's own records with your staff account. The dealer's History shows each change as made by “DealerDynamo staff” and " +
     "never shows the reason.",
   pendingHeading: "Administrators waiting to join",
   everyoneHeading: "Everyone at this dealer",
@@ -121,9 +122,10 @@ export const doneWords = {
     title: `${name} is already an administrator. Nothing was changed.`,
     lines: [],
   }),
-  reset: (name: string): PeopleNotice => ({
+  /** "Signed out within a minute" only for an Active person: a Deactivated one cannot be signed in. */
+  reset: (name: string, active: boolean): PeopleNotice => ({
     tone: "good",
-    title: `${name}'s two-factor is reset. They will be signed out within a minute.`,
+    title: active ? `${name}'s two-factor is reset. They will be signed out within a minute.` : `${name}'s two-factor is reset.`,
     lines: ["We emailed them to say so. The next time they sign in, they enter their password and set up their authenticator app again."],
   }),
   resetNotTold: (name: string): PeopleNotice => ({
@@ -140,10 +142,17 @@ export const refusalWords = {
   notInvited: "The invitation was not sent.",
   correctFields: "Correct the fields marked with a problem, then try again.",
   addressInUse: "Someone at this dealer already has this address.",
-  addressInUseLine: "If they need to be an administrator, find them in the list and use Make administrator.",
+  addressInUseLine:
+    "If they are Active in the list, use Make administrator. If they are waiting to join as an administrator, send their invitation " +
+    "again. Otherwise staff cannot change them: invite the administrator at another address, or make another Active person an " +
+    "administrator, who can then reactivate them or invite them again.",
   notActive: (name: string) => `${name} is not active, so they cannot be made an administrator. Nothing was changed.`,
   notActiveLine: "The list has been read again. To add an administrator, use Invite an administrator.",
-  notJoined: (name: string) => `${name} has not joined yet, so there is no two-factor to reset. Nothing was changed.`,
+  /**
+   * A reset refused with 409 `person-not-joined`: reset is offered only for someone who has joined (and joining cannot be undone), so
+   * this is the server refusing the account itself (no linked account, or an operator's): a list read again does not help.
+   */
+  resetNeedsEngineer: (name: string) => `${name}'s two-factor could not be reset. Their account needs an engineer to look at it.`,
   listReadAgain: "The list has been read again.",
   gone: (name: string) => `${name} is no longer listed at this dealer. Nothing was changed.`,
   dealerGone: "This dealer no longer exists.",
@@ -153,6 +162,9 @@ export const refusalWords = {
   closed: (dealer: string) => `${dealer} is closed, so nothing about its people can be changed. Nothing was changed.`,
   unconfirmedLine: "What you typed is still here. Check the list before you try again.",
 } as const;
+
+/** "Send invitation again" (and the new-dealer page's "Send again") refused with 503: the dealer's People lock was busy. */
+export const resendBusyLine = "The dealer's people are being changed right now. Try again in a moment.";
 
 /** The two-factor reset limit, and when to try again (from `Retry-After`; without one, "later"). */
 export function resetTooManyLine(retryAfterSeconds: number | undefined): string {
@@ -195,7 +207,8 @@ export type InviteField = "displayName" | "email" | "reason";
  * How a refused staff write is handled:
  * - `fields`: stays in the dialog, each field its message (focus to the first), with `lines` in the dialog's banner.
  * - `dialog`: stays in the dialog with `lines` in its banner (the first line is the banner's title).
- * - `stale`: the list was out of date: the dialog closes, the list is read again, and the section says `notice`.
+ * - `stale`: the list was out of date (or, for a reset refused with `person-not-joined`, trying again cannot help): the dialog closes,
+ *   the list is read again, and the section says `notice`.
  * - `closed`: the dealer is Closed: the dialog closes, the dealer is read again, and a toast says so.
  * - `unconfirmed`: no answer or a server error: it may have been made; stays in the dialog, the list is read again.
  */
@@ -232,6 +245,8 @@ export function refusalOf(write: PeopleWrite, error: unknown, name: string, retr
   }
   if (error.status === 401) return undefined;
   if (is(error, "tenant-closed")) return { kind: "closed" };
+  // A malformed request answers 400 `validation-failed` without an `errors` map: it is not a field refusal, and goes to the general
+  // words at the end ("Nothing was changed." or "The invitation was not sent.", with the server's title).
   if (error.status === 400 && is(error, "validation-failed") && error.fieldErrors !== undefined) {
     const fields: Partial<Record<InviteField, string>> = {};
     const lines = [title];
@@ -251,8 +266,8 @@ export function refusalOf(write: PeopleWrite, error: unknown, name: string, retr
   if (is(error, "person-not-active")) {
     return { kind: "stale", notice: { tone: "warn", title: refusalWords.notActive(name), lines: [refusalWords.notActiveLine] } };
   }
-  if (is(error, "person-not-joined")) {
-    return { kind: "stale", notice: { tone: "warn", title: refusalWords.notJoined(name), lines: [refusalWords.listReadAgain] } };
+  if (write === "reset" && is(error, "person-not-joined")) {
+    return { kind: "stale", notice: { tone: "warn", title: refusalWords.resetNeedsEngineer(name), lines: [refusalWords.notChanged] } };
   }
   if (error.status === 404) {
     if (write === "invite") return { kind: "dialog", lines: [title, refusalWords.dealerGone] };

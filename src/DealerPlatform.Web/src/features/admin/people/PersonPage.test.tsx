@@ -506,6 +506,10 @@ describe("PersonPage", () => {
       fake.failNextSecurityNotice();
       await confirmReset(user);
       await noticeSays("Sam Example's two-factor is reset, but the email to tell them could not be sent.");
+      // A warning (the reset stands), not a problem and not a plain success: read out as "Warning:", politely.
+      const banner = screen.getByText("Sam Example's two-factor is reset, but the email to tell them could not be sent.").closest("[role]");
+      expect(banner).toHaveAttribute("role", "status");
+      expect(banner).toHaveTextContent(/^Warning: Sam Example's two-factor is reset/);
       expect(
         screen.getByText("Let them know yourself. The next time they sign in, they set up their authenticator app again."),
       ).toBeInTheDocument();
@@ -538,15 +542,16 @@ describe("PersonPage", () => {
       await noticeSays("We could not confirm whether this was done. The page has been read again: check it before you try again.");
     });
 
-    it("Someone_who_has_not_joined_after_all_is_explained", async () => {
-      // The stored person is an invitation (the page read them as active): the server says they have not joined.
+    it("An_account_the_server_cannot_reset_says_to_contact_support", async () => {
+      // Sam has joined (reset is offered only for an Active person), but the server refuses the account itself (409
+      // person-not-joined: no linked account, or an operator's). "Has not joined" would contradict the page.
       const user = userEvent.setup();
       const { fake } = renderPerson(sam);
-      await user.click(await screen.findByRole("button", { name: "Reset two-factor" }));
-      fake.people.updatePerson(sam.id, { state: "Invited", invitationExpiresAt: "2026-12-20T12:00:00Z" });
-      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reset two-factor" }));
+      fake.refuseNextPeopleWrite(409, "person-not-joined", "This person has not joined yet.");
+      await confirmReset(user);
       await noticeSays("This was not done.");
-      expect(screen.getByText("Sam Example has not joined yet, so there is no two-factor to reset.")).toBeInTheDocument();
+      expect(screen.getByText("Sam Example's two-factor could not be reset. Contact DealerDynamo support.")).toBeInTheDocument();
+      expect(screen.queryByText(/not joined/)).not.toBeInTheDocument();
       expect(fake.twoFactorResets()).toEqual([]);
     });
 

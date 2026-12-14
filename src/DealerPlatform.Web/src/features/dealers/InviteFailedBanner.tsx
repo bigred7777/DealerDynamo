@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ApiError, problemType, toApiError } from "../../api/problem";
@@ -7,15 +8,23 @@ import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, useToast } from "../../ui";
 import styles from "./InviteFailedBanner.module.css";
 import { readInviteFailed } from "./inviteState";
+import { refusalWords, resendBusyLine } from "./peopleAccessWords";
+import { dealerKey } from "./useDealer";
+import { dealerPeopleKey } from "./useDealerPeople";
 
 /** What happened to the last "Send again". */
 type Outcome = { kind: "none" } | { kind: "failed"; lines: string[] } | { kind: "notWaiting" };
 
-/** The words for a failed "Send again", or "notWaiting" when the invitation can no longer be sent (404, 409). */
+/**
+ * The words for a failed "Send again", or "notWaiting" when the invitation can no longer be sent (404, 409 other than
+ * `tenant-closed`). Undefined for a 401 (the sign-in layer takes over) and a Closed dealer (a toast says so; see `onError`).
+ */
 function outcomeOf(error: unknown): Outcome | undefined {
   if (error instanceof ApiError) {
-    if (error.status === 401) return undefined; // the sign-in layer takes over
+    if (error.status === 401 || error.type === problemType("tenant-closed")) return undefined;
     if (error.status === 404 || error.status === 409) return { kind: "notWaiting" };
+    // The dealer's People lock was busy (as "Send invitation again" in People and access says it).
+    if (error.status === 503 && error.type === problemType("service-unavailable")) return { kind: "failed", lines: [resendBusyLine] };
     if (error.status === 502 && error.type === problemType("invite-email-failed")) {
       return { kind: "failed", lines: ["A new invitation was made, but the email could not be sent again. Try again later."] };
     }
@@ -35,11 +44,15 @@ function outcomeOf(error: unknown): Outcome | undefined {
  * the banner does not come back on reload; state for another dealer, or malformed, is ignored and left alone. Success shows a toast and removes the banner (focus goes to the page heading); a failed
  * email keeps it with the reason; an invitation that is no longer waiting (already accepted, or the user is gone) removes the action.
  *
+ * A Closed dealer (409 `tenant-closed`, closed meanwhile) is read again and a toast says so; `DealerLayout` does not render this
+ * banner for a Closed dealer. Every answer reads the dealer's people again (People and access lists the administrator waiting).
+ *
  * Rendered by `DealerLayout` above the tabs, so it stays on every tab, and keyed by the dealer id, so it never carries one dealer's
  * administrator to another dealer.
  */
-export function InviteFailedBanner({ tenantId }: { tenantId: string }) {
+export function InviteFailedBanner({ tenantId, tenantName }: { tenantId: string; tenantName: string }) {
   const location = useLocation();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
   // Read once: the state is cleared below, so a reload does not show the banner again. Only state for this dealer counts.
@@ -73,7 +86,16 @@ export function InviteFailedBanner({ tenantId }: { tenantId: string }) {
       wrapperRef.current?.closest("main")?.querySelector<HTMLElement>("h1")?.focus();
       setSent(true);
     },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: dealerPeopleKey(tenantId) });
+    },
     onError: (error) => {
+      if (error instanceof ApiError && error.type === problemType("tenant-closed")) {
+        // Closed meanwhile: the dealer is read again, and its page becomes read-only (this banner goes with it).
+        void queryClient.invalidateQueries({ queryKey: dealerKey(tenantId), exact: true });
+        toast.show(refusalWords.closed(tenantName), { tone: "bad" });
+        return;
+      }
       const next = outcomeOf(error);
       if (next === undefined) return;
       setOutcome(next);

@@ -172,7 +172,11 @@ export const refusalWords = {
   emailFailedLine: "Try Send again later.",
   notInvitable: (name: string) => `${name} has already joined, so there is no invitation to send.`,
   notJoined: (name: string) => `${name} never joined, so they cannot be reactivated. Use Invite again instead.`,
-  resetNotJoined: (name: string) => `${name} has not joined yet, so there is no two-factor to reset.`,
+  /**
+   * A reset refused with 409 `person-not-joined`. Reset is offered only for an Active person (who has joined, which cannot be undone),
+   * so this is the server refusing the account itself (no linked account, or an operator's): only support can look into it.
+   */
+  resetNotJoined: (name: string) => `${name}'s two-factor could not be reset. Contact DealerDynamo support.`,
   resetYourself: "You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.",
   lastAdministrator:
     "Your dealership needs at least one active administrator, so nothing was changed. Make someone else an administrator first.",

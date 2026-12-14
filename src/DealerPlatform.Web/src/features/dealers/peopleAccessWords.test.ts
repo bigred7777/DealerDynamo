@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, NetworkError, problemType } from "../../api/problem";
+import { ApiError, NetworkError, problemType, toApiError } from "../../api/problem";
 import {
   canMakeAdministrator,
   canResetTwoFactor,
@@ -52,7 +52,15 @@ describe("peopleAccessWords", () => {
     expect(refusalOf("make", refused(401, "unauthenticated"), "Ava Example")).toBeUndefined();
     expect(refusalOf("reset", refused(409, "tenant-closed"), "Ava Example")).toEqual({ kind: "closed" });
     expect(refusalOf("make", refused(409, "person-not-active"), "Ava Example")).toMatchObject({ kind: "stale", notice: { tone: "warn" } });
-    expect(refusalOf("reset", refused(409, "person-not-joined"), "Ava Example")).toMatchObject({ kind: "stale" });
+    // Reset is offered only for someone who has joined: the server refused the account itself, which an engineer must look at.
+    expect(refusalOf("reset", refused(409, "person-not-joined"), "Ava Example")).toEqual({
+      kind: "stale",
+      notice: {
+        tone: "warn",
+        title: "Ava Example's two-factor could not be reset. Their account needs an engineer to look at it.",
+        lines: ["Nothing was changed."],
+      },
+    });
     expect(refusalOf("reset", refused(404, "not-found"), "Ava Example")).toMatchObject({ kind: "stale" });
     expect(refusalOf("invite", refused(404, "not-found"), "Ava Example")).toEqual({
       kind: "dialog",
@@ -69,6 +77,19 @@ describe("peopleAccessWords", () => {
     expect(refusalOf("make", refused(503, "service-unavailable"), "Ava Example")).toMatchObject({ kind: "dialog" });
     expect(refusalOf("make", refused(500, "server-error"), "Ava Example")).toMatchObject({ kind: "unconfirmed" });
     expect(refusalOf("make", new NetworkError(new Error("offline")), "Ava Example")).toMatchObject({ kind: "unconfirmed" });
+  });
+
+  it("a malformed request (400 validation-failed without an errors map) gets the general words, not a field refusal", () => {
+    // As the server answers a body it cannot read: no `errors` member at all.
+    const error = toApiError(new Response(null, { status: 400 }), {
+      type: problemType("validation-failed"),
+      title: "The request is not valid.",
+      status: 400,
+    });
+    expect(error.fieldErrors).toBeUndefined();
+    expect(refusalOf("invite", error, "Ava Example")).toEqual({ kind: "dialog", lines: ["The invitation was not sent.", "The request is not valid."] });
+    expect(refusalOf("make", error, "Ava Example")).toEqual({ kind: "dialog", lines: ["Nothing was changed.", "The request is not valid."] });
+    expect(refusalOf("reset", error, "Ava Example")).toEqual({ kind: "dialog", lines: ["Nothing was changed.", "The request is not valid."] });
   });
 
   it("shows only the server's known field sentences, and its own words for the reason", () => {

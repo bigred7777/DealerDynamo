@@ -59,10 +59,24 @@ describe("fakeDealer people", () => {
     expect(bad.status).toBe(400);
     expect(Object.keys(bad.json?.["errors"] ?? {}).sort()).toEqual(["displayName", "email", "reason"]);
     const taken = await post("/administrators", { email: " SAM.EXAMPLE@example.com ", displayName: "Sam Again", reason: "Owner asked" });
-    expect(taken.json).toMatchObject({ personId: sam.userId });
+    expect(taken.status).toBe(409);
+    expect(taken.json?.["type"]).toMatch(/person-address-in-use$/);
+    // Staff are never told who has the address (the dealer's own invite answers with personId; this one does not).
+    expect(taken.json).not.toHaveProperty("personId");
     const made = await post("/administrators", { email: "gil@example.com", displayName: " Gil Example ", reason: "Owner asked" });
     expect(made.status).toBe(201);
     expect(fake.people().find((p) => p.displayName === "Gil Example")).toMatchObject({ state: "Invited", isAdministrator: true, joined: false });
+  });
+
+  it("an invitation checks the address in use before a missing administrator role, as the server does", async () => {
+    const fake = setup();
+    fake.setNoAdministratorRole(true);
+    const taken = await post("/administrators", { email: "sam.example@example.com", displayName: "Sam Again", reason: "Owner asked" });
+    expect(taken.status).toBe(409);
+    expect(taken.json?.["type"]).toMatch(/person-address-in-use$/);
+    const free = await post("/administrators", { email: "gil@example.com", displayName: "Gil Example", reason: "Owner asked" });
+    expect(free.status).toBe(409);
+    expect(free.json?.["type"]).toMatch(/\/conflict$/);
   });
 
   it("resets a joined person, refuses one who has not joined before the limit, and counts only resets made", async () => {

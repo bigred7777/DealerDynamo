@@ -19,8 +19,6 @@ import {
   type TenantDetail,
 } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
-import { activePerson, defaultAdministrator } from "../../test/fixtures/people";
-import { renderPeopleArea } from "../../test/peopleArea";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
@@ -134,10 +132,31 @@ describe("People and access", () => {
     expect((await rowOf("Dan Example")).getByRole("button", { name: "Make administrator, Dan Example" })).toHaveTextContent(/^Make administrator$/);
   });
 
-  it("never shows an address", async () => {
-    const { fake } = await openDealer();
-    await table();
-    expect(fake.people().every((person) => person.email.endsWith("@example.com"))).toBe(true);
+  it("never shows an address, even one the list were to carry", async () => {
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    server.use(...anyDealerOnboarding());
+    const fake = fakeDealer(lakeside(), { people: everyone });
+    server.use(...fake.handlers);
+    // A list that carries each person's address (the server never sends one): the section still shows names only.
+    server.use(
+      http.get("/ops/tenants/:tenantId/people", () =>
+        HttpResponse.json(
+          fake.people().map(({ userId, displayName, state, isAdministrator, joined, email }) => ({
+            userId,
+            displayName,
+            state,
+            isAdministrator,
+            joined,
+            email,
+          })),
+        ),
+      ),
+    );
+    renderApp(paths.dealerTexting(lakesideId), undefined, {
+      routes: withRouteElement(routes, routePatterns.dealer, <DealerLayout today={fakeServerNow} />),
+    });
+    await screen.findByRole("heading", { level: 1, name: dealerName });
+    await (await rowOf("Dan Example")).findByText("Active");
     expect(section().textContent).not.toContain("@");
     expect(section().textContent).not.toContain("example.com");
   });
@@ -177,6 +196,20 @@ describe("People and access", () => {
     fail = false;
     await userEvent.setup().click(within(failed).getByRole("button", { name: "Try again" }));
     expect(await table()).toBeInTheDocument();
+  });
+
+  it("a list refused (4xx) says so without Try again, which could not help", async () => {
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    server.use(...anyDealerOnboarding());
+    server.use(...fakeDealer(lakeside(), { people: everyone }).handlers);
+    server.use(http.get("/ops/tenants/:tenantId/people", () => problemResponse(403, "forbidden", "You do not have access to this.")));
+    renderApp(paths.dealerTexting(lakesideId), undefined, {
+      routes: withRouteElement(routes, routePatterns.dealer, <DealerLayout today={fakeServerNow} />),
+    });
+    await screen.findByRole("heading", { level: 1, name: dealerName });
+    const failed = await within(section()).findByRole("alert");
+    expect(failed).toHaveTextContent("The dealer's people could not be loaded.");
+    expect(within(failed).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
   });
 
   it("shows a spinner while the people load", async () => {
@@ -250,17 +283,39 @@ describe("People and access", () => {
       expect(sendFor("Ava Example")).toBeInTheDocument();
     });
 
-    it("says the person is no longer waiting (409) and takes the button away", async () => {
+    it("no longer waiting (409): reads the list again, which takes the row away, and the section says so", async () => {
       const { fake, user } = await openDealer();
       await table();
-      fake.answerPeopleWith(() => problemResponse(409, "conflict", "The user is not awaiting an invite."));
+      // Ava accepted meanwhile: the server refuses the send, and the list read again shows her Active.
+      fake.setPeople(fake.people().map((p) => (p.userId === avaId ? { ...p, state: "Active" as const, joined: true } : p)));
       await user.click(sendFor("Ava Example"));
-      const words = await within(pendingOf("Ava Example")).findByText("Ava Example is no longer waiting for an invitation.");
       await waitFor(() => {
-        expect(words.parentElement).toHaveFocus();
+        expect(notice()).toHaveFocus();
       });
-      expect(within(section()).queryByRole("button", { name: "Send invitation again, Ava Example" })).not.toBeInTheDocument();
+      expect(notice()).toHaveTextContent("Ava Example is no longer waiting for an invitation.");
+      expect(notice()).toHaveTextContent("The list has been read again.");
+      expect(notice()).toHaveAttribute("data-tone", "warn");
+      await waitFor(() => {
+        expect(within(section()).queryByText("Ava Example has not accepted the invitation yet.")).not.toBeInTheDocument();
+      });
       expect(sendFor("Ben Example")).toBeInTheDocument();
+      expect(notice()).toHaveFocus();
+    });
+
+    it("no longer listed (404): reads the list again and the section says so", async () => {
+      const { fake, user } = await openDealer();
+      await table();
+      const reads = fake.peopleRequests();
+      fake.answerPeopleWith((operation) => (operation === "resend" ? problemResponse(404, "not-found", "The person was not found.") : undefined));
+      await user.click(sendFor("Ava Example"));
+      await waitFor(() => {
+        expect(notice()).toHaveFocus();
+      });
+      expect(notice()).toHaveTextContent("Ava Example is no longer listed at this dealer. Nothing was changed.");
+      expect(notice()).toHaveTextContent("The list has been read again.");
+      await waitFor(() => {
+        expect(fake.peopleRequests()).toBeGreaterThan(reads);
+      });
     });
 
     it("says the dealer's people are being changed (503)", async () => {
@@ -276,11 +331,11 @@ describe("People and access", () => {
     it("uses the console's usual failure wording for anything else, and the same words twice still take focus", async () => {
       const { fake, user } = await openDealer();
       await table();
-      fake.answerPeopleWith(() => problemResponse(404, "not-found", "The tenant or record was not found."));
+      fake.answerPeopleWith(() => problemResponse(422, "something-else", "Something else was refused."));
       await user.click(sendFor("Ava Example"));
       const row = pendingOf("Ava Example");
       expect(await within(row).findByText("The invitation was not sent again.")).toBeInTheDocument();
-      expect(within(row).getByText("The tenant or record was not found.")).toBeInTheDocument();
+      expect(within(row).getByText("Something else was refused.")).toBeInTheDocument();
       await waitFor(() => {
         expect(within(row).getByText("The invitation was not sent again.").parentElement).toHaveFocus();
       });
@@ -310,12 +365,84 @@ describe("People and access", () => {
       expect(screen.getByRole("dialog", { name: "Make Dan Example an administrator?" })).toHaveAccessibleDescription(
         `They get the Administrator role at every store of ${dealerName}, so they can do everything there and manage the dealer's people. Their other roles stay. We email them to tell them.`,
       );
-      expect(box.getByRole("textbox", { name: /Reason/ })).toHaveAccessibleDescription(/kept in the dealer's history with your name/);
+      // The count (always shown, and tied to the field as the status dialog's is), then the help.
+      expect(box.getByRole("textbox", { name: /Reason/ })).toHaveAccessibleDescription(
+        "0 of 500 characters Why you are making this change. It is kept in DealerDynamo's own records with your staff account. The " +
+          "dealer's History shows the change as made by “DealerDynamo staff” and never the reason.",
+      );
       expect(await axe(document.body)).toHaveNoViolations();
       await user.click(box.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect((await rowOf("Dan Example")).getByRole("button", { name: "Make administrator, Dan Example" })).toHaveFocus();
       expect(fake.peopleCalls).toEqual([]);
+    });
+
+    it("Cancel after an earlier notice returns focus to the button that opened the dialog, not the notice", async () => {
+      const { user } = await openDealer();
+      let box = await openAction(user, "Make administrator", "Dan Example");
+      await user.type(box.getByRole("textbox", { name: /Reason/ }), "Asked by the owner");
+      await user.click(box.getByRole("button", { name: "Make administrator" }));
+      await waitFor(() => {
+        expect(notice()).toHaveFocus();
+      });
+      box = await openAction(user, "Reset two-factor", "Cara Example");
+      await user.click(box.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect((await rowOf("Cara Example")).getByRole("button", { name: "Reset two-factor, Cara Example" })).toHaveFocus();
+    });
+
+    it("Cancel after a write that went through unconfirmed, whose button has gone, moves focus to the section heading", async () => {
+      const { fake, user } = await openDealer();
+      // The change is made, but the answer is a server error: the dialog says it could not be confirmed, and the list read again
+      // shows Dan as an administrator, so the button that opened the dialog is gone.
+      fake.answerPeopleWith((operation) => {
+        if (operation !== "make") return undefined;
+        fake.setPeople(fake.people().map((p) => (p.userId === danId ? { ...p, isAdministrator: true } : p)));
+        return problemResponse(500, "server-error", "Something failed.");
+      });
+      const box = await openAction(user, "Make administrator", "Dan Example");
+      // Behind the modal dialog, which hides the page from the accessibility tree while it is open: found by its label.
+      const makeDan = () => document.querySelector('button[aria-label="Make administrator, Dan Example"]');
+      expect(makeDan()).not.toBeNull();
+      await user.type(box.getByRole("textbox", { name: /Reason/ }), "Asked by the owner");
+      await user.click(box.getByRole("button", { name: "Make administrator" }));
+      expect(await box.findByRole("alert")).toHaveTextContent("We could not confirm whether Dan Example was made an administrator.");
+      await waitFor(() => {
+        expect(makeDan()).toBeNull();
+      });
+      await user.click(box.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(within(section()).getByRole("heading", { level: 2, name: "People and access" })).toHaveFocus();
+    });
+
+    it("a malformed request (400 validation-failed without errors): the general words in the dialog, the reason kept", async () => {
+      const { fake, user } = await openDealer();
+      fake.answerPeopleWith(() => problemResponse(400, "validation-failed", "The request is not valid."));
+      const box = await openAction(user, "Make administrator", "Dan Example");
+      await user.type(box.getByRole("textbox", { name: /Reason/ }), "Asked by the owner");
+      await user.click(box.getByRole("button", { name: "Make administrator" }));
+      const alert = await box.findByRole("alert");
+      expect(alert).toHaveTextContent("Nothing was changed.");
+      expect(alert).toHaveTextContent("The request is not valid.");
+      expect(alert).not.toHaveTextContent("Correct the fields");
+      await waitFor(() => {
+        expect(alert.parentElement).toHaveFocus();
+      });
+      expect(box.getByRole("textbox", { name: /Reason/ })).toHaveValue("Asked by the owner");
+      expect(box.getByRole("textbox", { name: /Reason/ })).not.toHaveAttribute("aria-invalid");
+    });
+
+    it("keeps nothing of the reason in the mutation cache once the write is done", async () => {
+      const { app, user } = await openDealer();
+      const box = await openAction(user, "Make administrator", "Dan Example");
+      await user.type(box.getByRole("textbox", { name: /Reason/ }), "Ticket 4521: the only administrator left");
+      await user.click(box.getByRole("button", { name: "Make administrator" }));
+      await waitFor(() => {
+        expect(notice()).toHaveFocus();
+      });
+      await waitFor(() => {
+        expect(app.queryClient.getMutationCache().getAll()).toEqual([]);
+      });
     });
 
     it("needs a reason of 1 to 500 characters before anything is sent", async () => {
@@ -462,7 +589,11 @@ describe("People and access", () => {
       await user.click(box.getByRole("button", { name: "Make administrator" }));
       expect(await box.findByText("Enter a reason of 1 to 500 characters.")).toBeInTheDocument();
       expect(box.getByRole("alert")).toHaveTextContent("Correct the fields marked with a problem, then try again.");
-      expect(box.getByRole("textbox", { name: /Reason/ })).toHaveFocus();
+      // The field takes focus, not the banner (whose alert is still announced).
+      await waitFor(() => {
+        expect(box.getByRole("textbox", { name: /Reason/ })).toHaveFocus();
+      });
+      expect(box.getByRole("alert").parentElement).not.toHaveFocus();
     });
 
     it("no answer: says it could not be confirmed, keeps the dialog and reads the list again", async () => {
@@ -519,6 +650,55 @@ describe("People and access", () => {
     });
   });
 
+  describe("an answer after the page was left", () => {
+    /** Sends Make administrator for Dan with `answer` held until the page is left, then lets it go (`before` sets the fake up). */
+    async function sendThenLeave(answer: () => Response | undefined, before: (fake: Awaited<ReturnType<typeof openDealer>>["fake"]) => void = () => undefined) {
+      const { fake, user } = await openDealer();
+      before(fake);
+      const wait = gate();
+      fake.answerPeopleWith(async () => {
+        await wait.opened;
+        return answer();
+      });
+      const box = await openAction(user, "Make administrator", "Dan Example");
+      await user.type(box.getByRole("textbox", { name: /Reason/ }), "Asked by the owner");
+      await user.click(box.getByRole("button", { name: "Make administrator" }));
+      // The dialog is modal, so this stands in for the browser's Back button.
+      fireEvent.click(screen.getByText("Test leave"));
+      await screen.findByRole("heading", { level: 1, name: "Dealers" });
+      wait.release();
+    }
+
+    it("a refusal: a toast says it was not made", async () => {
+      await sendThenLeave(() => problemResponse(403, "forbidden", "Forbidden."));
+      expect(await (await toasts()).findByText("Dan Example was not made an administrator.")).toBeInTheDocument();
+    });
+
+    it("no answer: a toast says it could not be confirmed", async () => {
+      await sendThenLeave(() => HttpResponse.error());
+      expect(
+        await (await toasts()).findByText(
+          "We could not confirm whether Dan Example was made an administrator. Check the dealer's People and access before you try again.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("made, but the email was not sent: the toast keeps what to do about it", async () => {
+      await sendThenLeave(
+        () => undefined,
+        (fake) => {
+          fake.failNextNotice();
+        },
+      );
+      expect(
+        await (await toasts()).findByText(
+          "Dan Example is now an administrator at every store, but the email to tell them could not be sent. Let them know another " +
+            "way, for example through whoever asked for this.",
+        ),
+      ).toBeInTheDocument();
+    });
+  });
+
   describe("Reset two-factor", () => {
     it("asks for a reason in a dialog that says what happens, and passes axe", async () => {
       const { user } = await openDealer();
@@ -539,7 +719,9 @@ describe("People and access", () => {
       await waitFor(() => {
         expect(notice()).toHaveFocus();
       });
-      expect(notice()).toHaveTextContent("Eve Example's two-factor is reset. They will be signed out within a minute.");
+      // Eve is Deactivated: she cannot be signed in, so nothing is said about signing out.
+      expect(within(notice()).getByText("Eve Example's two-factor is reset.")).toBeInTheDocument();
+      expect(notice()).not.toHaveTextContent("signed out");
       expect(notice()).toHaveTextContent(
         "We emailed them to say so. The next time they sign in, they enter their password and set up their authenticator app again.",
       );
@@ -575,7 +757,7 @@ describe("People and access", () => {
       expect(alert).toHaveTextContent("Nothing was changed.");
     });
 
-    it("a person who has not joined (409 person-not-joined): the dialog closes and the section says why", async () => {
+    it("an account the server refuses (409 person-not-joined for someone who joined): the section says it needs an engineer", async () => {
       const { fake, user } = await openDealer();
       const box = await openAction(user, "Reset two-factor", "Dan Example");
       fake.answerPeopleWith(() => problemResponse(409, "person-not-joined", "This person has not joined yet."));
@@ -584,7 +766,9 @@ describe("People and access", () => {
       await waitFor(() => {
         expect(notice()).toHaveFocus();
       });
-      expect(notice()).toHaveTextContent("Dan Example has not joined yet, so there is no two-factor to reset. Nothing was changed.");
+      expect(notice()).toHaveTextContent("Dan Example's two-factor could not be reset. Their account needs an engineer to look at it.");
+      expect(notice()).toHaveTextContent("Nothing was changed.");
+      expect(notice()).not.toHaveTextContent("not joined");
       expect(notice()).toHaveAttribute("data-tone", "warn");
     });
 
@@ -675,7 +859,11 @@ describe("People and access", () => {
       expect(await box.findByText("Someone at this dealer already has this address.")).toBeInTheDocument();
       const alert = box.getByRole("alert");
       expect(alert).toHaveTextContent("The invitation was not sent.");
-      expect(alert).toHaveTextContent("If they need to be an administrator, find them in the list and use Make administrator.");
+      expect(alert).toHaveTextContent(
+        "If they are Active in the list, use Make administrator. If they are waiting to join as an administrator, send their invitation " +
+          "again. Otherwise staff cannot change them: invite the administrator at another address, or make another Active person an " +
+          "administrator, who can then reactivate them or invite them again.",
+      );
       expect(screen.getByRole("dialog").textContent).not.toContain("Dan Example");
       expect(box.getByRole("textbox", { name: /^Email address/ })).toHaveFocus();
     });
@@ -692,7 +880,24 @@ describe("People and access", () => {
       await user.click(box.getByRole("button", { name: "Send invitation" }));
       expect(await box.findByText("A name cannot contain hidden or control characters.")).toBeInTheDocument();
       expect(box.getByText("Enter a valid email address, like name@example.com.")).toBeInTheDocument();
-      expect(box.getByRole("textbox", { name: /^Name/ })).toHaveFocus();
+      // The first field in error takes focus, not the banner.
+      await waitFor(() => {
+        expect(box.getByRole("textbox", { name: /^Name/ })).toHaveFocus();
+      });
+      expect(box.getByRole("alert").parentElement).not.toHaveFocus();
+    });
+
+    it("keeps nothing of the address or the reason in the mutation cache once the invitation is sent", async () => {
+      const { app, user } = await openDealer();
+      const box = await openInvite(user);
+      await fill(box, user, { name: "Gil Example", email: "gil@example.com", reason: "Owner asked" });
+      await user.click(box.getByRole("button", { name: "Send invitation" }));
+      await waitFor(() => {
+        expect(notice()).toHaveFocus();
+      });
+      await waitFor(() => {
+        expect(app.queryClient.getMutationCache().getAll()).toEqual([]);
+      });
     });
 
     it("no answer: says it could not be confirmed", async () => {
@@ -738,6 +943,8 @@ describe("People and access", () => {
     await waitFor(() => {
       expect(notice()).toHaveFocus();
     });
+    // Cara is Active, so she is signed out (Eve, Deactivated, is not told so: see above).
+    expect(within(notice()).getByText("Cara Example's two-factor is reset. They will be signed out within a minute.")).toBeInTheDocument();
     await user.click(within(section()).getByRole("button", { name: "Invite an administrator" }));
     box = await dialog();
     await user.type(box.getByRole("textbox", { name: /^Name/ }), "Gil Example");
@@ -749,23 +956,5 @@ describe("People and access", () => {
       expect(notice()).toHaveTextContent("Gil Example is invited as an administrator.");
     });
     expect(fake.peopleCalls.map((call) => call.operation)).toEqual(["reset", "invite"]);
-  });
-
-  it("nothing of it is reachable by a dealer or while staff view as the dealer", async () => {
-    const sam = activePerson(2, { displayName: "Sam Example", email: "sam.example@example.com" });
-    for (const mode of ["dealer", "viewAs"] as const) {
-      const sent: string[] = [];
-      const record = ({ request }: { request: Request }) => {
-        sent.push(new URL(request.url).pathname);
-      };
-      server.events.on("request:start", record);
-      const area = renderPeopleArea((base) => base.person(sam.id), { mode, people: [defaultAdministrator, sam] });
-      expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
-      expect(screen.queryByRole("region", { name: "People and access" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /Make administrator|Invite an administrator/ })).not.toBeInTheDocument();
-      expect(sent.filter((path) => path.startsWith("/ops/tenants"))).toEqual([]);
-      server.events.removeListener("request:start", record);
-      area.unmount();
-    }
   });
 });

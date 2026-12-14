@@ -194,6 +194,8 @@ export interface FakeDealer {
   answerStatusWith: (respond: (() => Response) | undefined) => void;
   /** The dealer's people as the server holds them now (addresses included: the fake's own record). */
   people: () => OpsPersonFixture[];
+  /** Replace the dealer's people, as if someone changed them meanwhile (an invitation accepted, a person deactivated). */
+  setPeople: (next: OpsPersonFixture[]) => void;
   /** How many times `GET .../people` was answered for this dealer. */
   peopleRequests: () => number;
   /** Every staff people write received (make, invite, reset, resend), in order, answered or refused. */
@@ -232,8 +234,8 @@ const tenantStatuses = ["Trial", "Active", "Suspended", "Closed"] as const;
  * server's order: the fields first (reason 1 to 500 characters after trimming; for an invitation the dealer's own name and address
  * rules, `personRules`), then `answerPeopleWith` (standing in for the People lock: 503, or any other answer), a Closed dealer (409
  * `tenant-closed`), the person (404), the write's own refusals (409 `person-not-active`; already an administrator: 200
- * `{noticeSent: false, alreadyAdministrator: true}`; 409 `conflict` without an administrator role; 409 `person-address-in-use` with
- * `personId`, the address compared trimmed and ignoring case; 409 `person-not-joined`), and last the reset limit (10 an hour with
+ * `{noticeSent: false, alreadyAdministrator: true}`; for an invitation 409 `person-address-in-use` (no `personId`), the address
+ * compared trimmed and ignoring case, before 409 `conflict` without an administrator role; 409 `person-not-joined`), and last the reset limit (10 an hour with
  * `opsResetRetryAfterSeconds`, counted only for a reset that is made). `resendInvite` answers only for the fake's own people.
  */
 export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, statusDelay = 0, people: initialPeople }: FakeDealerOptions = {}): FakeDealer {
@@ -381,7 +383,8 @@ export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, s
       const email = serverTrim(textOf(body?.["email"]));
       const taken = people.find((p) => p.email.toLowerCase() === email.toLowerCase());
       if (taken !== undefined) {
-        return problemResponse(409, "person-address-in-use", "Someone at this dealership already has this address.", { personId: taken.userId });
+        // Never `personId` on the staff side (the dealer's own invite keeps it): staff are not told who has the address.
+        return problemResponse(409, "person-address-in-use", "Someone at this dealership already has this address.");
       }
       if (noAdministratorRole) return problemResponse(409, "conflict", "This dealership has no administrator role.");
       const userId = `00000000-0000-4000-a000-${(0xf00 + nextUser).toString(16).padStart(12, "0")}`;
@@ -441,6 +444,9 @@ export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, s
       override = respond;
     },
     people: () => people,
+    setPeople: (next) => {
+      people = next;
+    },
     peopleRequests: () => peopleCount,
     peopleCalls,
     answerPeopleWith: (respond) => {

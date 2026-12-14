@@ -55,11 +55,17 @@
   gap: var(--space-2);
 }
 
+.heading:focus-visible,
 .outcome:focus-visible,
 .notice:focus-visible,
 .dialogBanner:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
+}
+
+/* The refusal Banner in a dialog, above the form: the same gap as between the section's own parts. */
+.dialogBanner {
+  margin-bottom: var(--space-3);
 }
 
 /* The dialogs' form: the fields one under another. */
