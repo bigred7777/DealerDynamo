@@ -14,6 +14,7 @@ import shared from "../../ui/shared.module.css";
 import {
   statusChangedMessage,
   statusChangeText,
+  staffReasonHelp,
   statusFormSchema,
   trialEndMessage,
   type StatusFormValues,
@@ -43,9 +44,6 @@ interface Problem {
   focus: boolean;
 }
 
-const reasonHelp =
-  "Why you are making this change. It is kept in the dealer's history with your name. The dealer's own history shows the change " +
-  "as made by “DealerDynamo staff”.";
 
 /** "on Trial", "Active", ...: how a status reads after "is". */
 function statusWords(status: TenantStatus): string {
@@ -363,7 +361,7 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
         <Field
           label="Reason"
           required
-          help={reasonHelp}
+          help={staffReasonHelp}
           error={errors.reason?.message}
         >
           <TextArea aria-describedby={countId} readOnly={final} {...register("reason")} />

@@ -115,12 +115,12 @@ async function openPeople(page: Page): Promise<void> {
   await expect(page.getByText("Loading people")).toHaveCount(0);
 }
 
-// Final review D2: before the first administrator accepts, the staff console lists them under "Administrator invitations" on the dealer's
-// page and sends their invitation again; the first link then no longer works, the second does, and once they have joined the section is
-// gone. The administrator then signs in for the rest of the file.
+// Final review D2: before the first administrator accepts, the staff console lists them under "Administrators waiting to join" in the
+// dealer page's "People and access" and sends their invitation again; the first link then no longer works, the second does, and once
+// they have joined they are no longer waiting. The administrator then signs in for the rest of the file.
 test("staff send the first administrator's invitation again before they accept", async () => {
   await expect(staff.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
-  const invitations = staff.getByRole("region", { name: "Administrator invitations" });
+  const invitations = staff.getByRole("region", { name: "People and access" });
   await expect(invitations).toContainText(`${dealer.adminName} has not accepted the invitation yet.`);
   await expectAccessibleAtBothWidths(staff, "a dealer's page with an administrator invitation");
   await invitations.getByRole("button", { name: `Send invitation again, ${dealer.adminName}` }).click();
@@ -145,7 +145,8 @@ test("staff send the first administrator's invitation again before they accept",
   await staff.reload();
   await expect(staff.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
   await expect(staff.getByRole("navigation", { name: "Dealer sections" })).toBeVisible();
-  await expect(staff.getByRole("region", { name: "Administrator invitations" })).toHaveCount(0);
+  await expect(staff.getByRole("region", { name: "People and access" }).getByRole("table")).toContainText(dealer.adminName);
+  await expect(staff.getByText(`${dealer.adminName} has not accepted the invitation yet.`)).toHaveCount(0);
 });
 
 // The administrator is the only person; they invite a colleague as Salesperson using only the keyboard, after the form has refused an
