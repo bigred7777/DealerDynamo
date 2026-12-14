@@ -112,6 +112,8 @@ their place, so check that the request really comes from them.
 - "{Name}'s two-factor is reset, but the email to tell them could not be sent.": the reset stands; let them know yourself.
 - "Your dealership can reset two-factor up to 10 times an hour. Try again in about ...": the limit counts resets by your administrators
   and by DealerDynamo together. Nothing was changed.
+- "This was not done." with "{Name}'s two-factor could not be reset. Contact DealerDynamo support.": nothing was changed; DealerDynamo
+  needs to look at their account.
 
 You cannot reset your own two-factor: another administrator, or DealerDynamo, does it. History shows "{your name} reset {name}'s
 two-factor."
@@ -134,7 +136,9 @@ they have joined.
 dealership can open People to make someone else an administrator or reset their two-factor. A second administrator can always step in.
 If none can, contact DealerDynamo: they can make someone already active at your dealership an administrator, invite a new
 administrator, send an administrator's invitation again, or reset an administrator's two-factor. Each shows in your History as done by
-"DealerDynamo staff", and the person concerned is emailed.
+"DealerDynamo staff", and the person concerned is emailed; your other administrators are not. If nobody at your dealership can sign in,
+DealerDynamo support chat is out of reach too: use the contact details in your DealerDynamo agreement. DealerDynamo does not deactivate
+anyone: once you have an administrator again, they deactivate anyone who has left.
 
 ### Onboarding progress
 
@@ -190,7 +194,7 @@ member acted.
 
 While viewing as you, staff can change your messaging settings and nothing else. They cannot see, enter or replace your keys, and
 they cannot clear a store's own value from your area. They can see your People page and each person's page, but cannot invite,
-change, deactivate or reactivate anyone, or send an invitation, from your area.
+change, deactivate or reactivate anyone, reset anyone's two-factor, or send an invitation, from your area.
 
 ---
 

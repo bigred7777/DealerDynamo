@@ -97,13 +97,20 @@ who can sign in: the reason you give and the dealer's History are the control. I
 
 You see names only: never an email address or a person's roles.
 
+**Before you act.** Checking who is asking is up to you and happens outside the console: the console cannot tell you who is asking.
+Confirm the request through a contact already on record for the dealer, never through details given in the request itself. A message
+from the dealership in its support chat is not proof enough for inviting an administrator or making someone one. Write in the reason how
+you checked. The dealer's existing administrators are not emailed when you invite an administrator or make someone one: the dealer's
+History is their only sign of it.
+
 **Reasons.** "Invite an administrator", "Make administrator" and "Reset two-factor" each open a window that asks for a **reason** (1 to
-500 characters). The reason is kept in DealerDynamo's own audit record with your staff account. The dealer never sees the reason or which
-staff member acted: their History shows the change as made by "DealerDynamo staff". The people concerned are emailed (below); the emails
-name no staff member. "Send invitation again" asks for no reason.
+500 characters). The reason is kept in DealerDynamo's own audit record with your staff account; no console screen shows it. The dealer
+never sees the reason or which staff member acted: their History shows the change as made by "DealerDynamo staff". The people concerned
+are emailed (below); the emails name no staff member. "Send invitation again" asks for no reason.
 
 What "Invite an administrator", "Make administrator" and "Reset two-factor" say when done is shown at the top of the section, and the
-table is read again ("Send invitation again" answers on its own line, below). If the table was out of date (for example the person was
+table is read again ("Send invitation again" mostly answers on its own line, below). If you left the page before the answer came, it
+is shown as a short pop-up message instead, wherever you are in the console. If the table was out of date (for example the person was
 deactivated by the dealer a moment ago), the window closes, the section says what happened and the table is read again. Other refusals
 stay in the window with what you typed.
 
@@ -116,11 +123,13 @@ them as Invited, with the Administrator role at every store, and emails them a l
 
 - "{Name} is invited as an administrator. We emailed them a link to join, which works for 7 days.": done.
 - "{Name} is invited as an administrator, but the email could not be sent.": the invitation exists; use "Send invitation again".
-- "The invitation was not sent." with "Someone at this dealer already has this address." under the address: if they need to be an
-  administrator, find them in the table and use "Make administrator".
+- "The invitation was not sent." with "Someone at this dealer already has this address." under the address. The console does not say
+  who has it. The window adds: "If they are Active in the list, use Make administrator. If they are waiting to join as an administrator,
+  send their invitation again. Otherwise staff cannot change them: invite the administrator at another address, or make another Active
+  person an administrator, who can then reactivate them or invite them again."
 
-These invitations do not count toward the dealer's limit of 20 invitation emails an hour. The dealer's History shows "DealerDynamo staff
-invited {name} as an administrator."
+These invitations do not count toward the dealer's limit of 20 invitation emails an hour, and staff invitations have no hourly limit of
+their own. The dealer's History shows "DealerDynamo staff invited {name} as an administrator."
 
 #### Make administrator
 
@@ -133,8 +142,8 @@ Administrator checkbox does; their other roles stay. The person is emailed that 
   another way.
 - "{Name} is already an administrator. Nothing was changed.": someone made them one meanwhile; nothing is recorded and no email is
   sent.
-- "{Name} is not active, so they cannot be made an administrator. Nothing was changed.": they were deactivated, or their invitation was
-  withdrawn, meanwhile. To add an administrator, use "Invite an administrator".
+- "{Name} is not active, so they cannot be made an administrator. Nothing was changed.": they were deactivated meanwhile. To add an
+  administrator, use "Invite an administrator".
 
 The dealer's History shows "DealerDynamo staff made {name} an administrator."
 
@@ -143,12 +152,15 @@ The dealer's History shows "DealerDynamo staff made {name} an administrator."
 For anyone who has joined. Their authenticator app and every recovery code stop working, two-factor is switched off on their account and
 they are signed out everywhere within a minute. Their password does not change. The next time they sign in, they enter their password and
 are taken through setting up an authenticator app and saving new recovery codes, as a new person is. They are emailed that their
-two-factor was reset. Do this only when you are sure the request really comes from them or from their dealer: anyone who knows their
-password can then set up an authenticator in their place.
+two-factor was reset. Do this only when you are sure the request really comes from them or from their dealer (see "Before you act"):
+anyone who knows their password can then set up an authenticator in their place. A reset does not clear a sign-in lockout: someone
+locked out after too many wrong passwords or codes signs in again once the 15-minute lockout ends.
 
-- "{Name}'s two-factor is reset. They will be signed out within a minute.": done, and they were emailed.
+- "{Name}'s two-factor is reset. They will be signed out within a minute." ("{Name}'s two-factor is reset." for a Deactivated person):
+  done, and they were emailed.
 - "{Name}'s two-factor is reset, but the email to tell them could not be sent.": the reset stands; let them know another way.
-- "{Name} has not joined yet, so there is no two-factor to reset. Nothing was changed."
+- "{Name}'s two-factor could not be reset. Their account needs an engineer to look at it." with "Nothing was changed.": their sign-in
+  account could not be matched to them. The window closes and the table is read again. Tell engineering.
 - "Two-factor can be reset up to 10 times an hour for each dealer, counting resets by the dealer's own administrators. Try again in
   about {time}.": the dealer's resets this hour, staff's and the dealer's together, reached 10. Nothing was changed.
 
@@ -171,8 +183,9 @@ when their 7-day link has expired.
 - "A new invitation was made, but the email could not be sent. Try again later.": the new link exists but its email did not go out
   (the email service failed); press the button again later. If it keeps happening, tell engineering (section 8 of the
   [staff guide to dealer accounts](admin-console.md), "Account emails").
-- "{Name} is no longer waiting for an invitation.": they joined or the invitation was withdrawn meanwhile; there is nothing to send,
-  and the button goes. Reload to see the list without them.
+- "{Name} is no longer waiting for an invitation." with "The list has been read again.", at the top of the section: they joined or the
+  invitation was withdrawn meanwhile; there is nothing to send, and they leave the list.
+- "{Name} is no longer listed at this dealer. Nothing was changed." with "The list has been read again.", at the top of the section.
 - "The dealer's people are being changed right now. Try again in a moment.": one of the dealer's administrators is changing their
   people at this very moment; try again.
 - Anything else: "The invitation was not sent again." with the reason.
@@ -188,6 +201,9 @@ If the dealer's only administrator has left, or cannot sign in and the dealer ha
 - Otherwise use "Invite an administrator" for the person the dealer names.
 - If the administrator is still there but lost their phone and recovery codes, use "Reset two-factor" on them.
 - If the administrator never accepted their invitation, use "Send invitation again".
+
+An administrator who has left keeps their Active administrator account: staff cannot deactivate anyone. Tell the new administrator to
+deactivate them on People.
 
 Once the dealer has an administrator again, they manage their own people. The dealer guide tells dealers to keep at least two
 administrators.
@@ -215,7 +231,8 @@ administrators.
 | Closed | Nothing: closing is final |
 
 Each choice opens a window that lists, in plain words, what will happen, and asks for a **reason** (up to 500 characters). The reason is
-recorded with your name.
+kept in DealerDynamo's own records with your staff account. The dealer's History shows the change as made by "DealerDynamo staff" and
+never the reason.
 
 - **Trial** can take an end date, a day after today. Leave it empty for no end date. Nothing happens when the date passes: the dealer
   stays on Trial until you change it.
@@ -474,9 +491,9 @@ roles), and change the dealer's messaging settings (the ones the dealer could ch
 - see, enter or replace the dealer's provider keys (the Messaging providers page shows a note instead; enter keys in the Keys step of
   the texting or email wizard, as yourself);
 - clear a store's own value (do that on the dealer's Settings tab, with a reason);
-- invite, change, deactivate or reactivate any of the dealer's people, or send them an invitation (the dealer's administrators do that
-  on their People page). The only invitations the console sends again are those of administrators who have not joined, from the
-  dealer's own page, as yourself ("Sending an administrator's invitation again");
+- invite, change, deactivate or reactivate any of the dealer's people, reset their two-factor, or send them an invitation (the dealer's
+  administrators do that on their People page). Staff's own tools for a dealer that cannot help itself are in "People and access" on
+  the dealer's page, used as yourself (see [People and access](#people-and-access));
 - change contract limits, the account status or anything else outside the dealer's settings (use the staff console, as yourself).
 
 **How it ends.**

@@ -359,6 +359,22 @@ the ids and the error type only.
 
 - Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
   if two administrators save at about the same time, the last save wins.
+- When staff invite an administrator at an address someone at the dealer already has, the console can help only if that person is Active
+  (Make administrator) or waiting to join as an administrator (Send invitation again); otherwise staff invite the administrator at
+  another address, or make another Active person an administrator, who can then reactivate or invite that person again.
+- The dealer's existing administrators are not emailed when staff invite an administrator or make someone one: History is their only
+  sign of it.
+- The reason and the staff account behind a staff People change can be read only in DealerDynamo's audit records (the `Ops:` rows): no
+  console screen shows them.
+- Staff invitations ("Invite an administrator" and "Send invitation again") have no hourly limit.
+- An administrator who has left stays Active, and an administrator, until one of the dealership's administrators deactivates them: staff
+  cannot deactivate anyone.
+- A two-factor reset does not change the password and does not clear a sign-in lockout: a person locked out after too many failed
+  attempts waits until the 15-minute lockout ends.
+- A person who holds the administration permission at every store through a role other than Group Admin (only possible with a custom
+  role; there is no role editor) counts as already an administrator: "Make administrator" answers `alreadyAdministrator: true` and does
+  not give them Group Admin.
+- The dealer's own Administrator checkbox sends the person no notice; only staff making someone an administrator does.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
 a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a
