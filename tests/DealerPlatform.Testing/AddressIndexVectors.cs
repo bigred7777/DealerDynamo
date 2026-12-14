@@ -29,11 +29,11 @@ public static class AddressIndexVectors
         new("letter case", "alex.sample@example.com", "ALEX.SAMPLE@EXAMPLE.COM", IndexRefuses: true),
         new("surrounding spaces", "blair.sample@example.com", " blair.sample@example.com ", IndexRefuses: false),
         new("trailing space only", "casey.sample@example.com", "casey.sample@example.com ", IndexRefuses: true),
-        new("composed and decomposed e acute", "rené@example.com", "rené@example.com", IndexRefuses: true),
-        new("full-width and ordinary Latin letters", "dana@example.com", "ｄａｎａ@example.com", IndexRefuses: true),
-        new("sharp s and ss", "straße@example.com", "strasse@example.com", IndexRefuses: true),
-        new("dotless i and i", "kım@example.com", "kim@example.com", IndexRefuses: false),
-        new("dotted capital I and i", "İvan@example.com", "ivan@example.com", IndexRefuses: false),
+        new("composed and decomposed e acute", "ren\u00E9@example.com", "rene\u0301@example.com", IndexRefuses: true),
+        new("full-width and ordinary Latin letters", "dana@example.com", "\uFF44\uFF41\uFF4E\uFF41@example.com", IndexRefuses: true),
+        new("sharp s and ss", "stra\u00DFe@example.com", "strasse@example.com", IndexRefuses: true),
+        new("dotless i and i", "k\u0131m@example.com", "kim@example.com", IndexRefuses: false),
+        new("dotted capital I and i", "\u0130van@example.com", "ivan@example.com", IndexRefuses: false),
         new("two different local parts", "erin@example.com", "evan@example.com", IndexRefuses: false),
     ];
 }

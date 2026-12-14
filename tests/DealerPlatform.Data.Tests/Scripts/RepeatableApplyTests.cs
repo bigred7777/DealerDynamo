@@ -56,4 +56,22 @@ public class RepeatableApplyTests(SqlServerFixture sql)
         }).ToList();
         Assert.True(missing.Count == 0, "Routines not defined by any repeatable script: " + string.Join(", ", missing));
     }
+
+    /// <summary>
+    /// Every module (procedure, trigger, function, view) in a migrated database was created with QUOTED_IDENTIFIER and ANSI_NULLS on. A module
+    /// keeps the settings it was created with, and a write from it to a table with a filtered index (platform.User among about fifty) fails
+    /// with error 1934 when either was off; sqlcmd without -I creates modules with QUOTED_IDENTIFIER off.
+    /// </summary>
+    [Fact]
+    public async Task Every_module_was_created_with_quoted_identifier_and_ansi_nulls_on()
+    {
+        var offenders = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT OBJECT_SCHEMA_NAME(object_id) + N'.' + OBJECT_NAME(object_id) FROM sys.sql_modules
+                WHERE uses_quoted_identifier = 0 OR uses_ansi_nulls = 0
+                """))
+            .Select(r => (string)r[0]!).ToList();
+        Assert.True(offenders.Count == 0, "Modules created with QUOTED_IDENTIFIER or ANSI_NULLS off: " + string.Join(", ", offenders));
+        Assert.Equal(0, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM sys.sql_modules WHERE uses_quoted_identifier = 0 OR uses_ansi_nulls = 0"))!);
+    }
 }

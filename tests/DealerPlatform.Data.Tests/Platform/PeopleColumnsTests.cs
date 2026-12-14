@@ -154,6 +154,11 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         Assert.Equal(AddressIndexVectors.EmailColumnCollation, await Db.ScalarAsync(sql.AdminConnectionString,
             "SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'Email'"));
 
+        // Every pair is two different strings (ordinal): an editor that normalised the file to form C would silently make the composed and
+        // decomposed pair identical, and this test and the fingerprint's vector test would then pass on nothing. The file writes every
+        // non-ASCII character as an escape for that reason.
+        Assert.All(AddressIndexVectors.All, v => Assert.False(string.Equals(v.First, v.Second, StringComparison.Ordinal), v.Name));
+
         var problems = new List<string>();
         foreach (var vector in AddressIndexVectors.All)
         {
@@ -462,6 +467,8 @@ public class PeopleColumnsTests(SqlServerFixture sql)
             ("admin user id", v => v with { AdminUserId = Guid.Empty }),
             ("email ciphertext", v => v with { EmailEncrypted = null! }),
             ("display name ciphertext", v => v with { DisplayNameEncrypted = null! }),
+            ("empty email ciphertext", v => v with { EmailEncrypted = [] }),
+            ("empty display name ciphertext", v => v with { DisplayNameEncrypted = [] }),
             ("key id", v => v with { KeyId = null! }),
             ("blank key id", v => v with { KeyId = "  " }),
             ("fingerprint", v => v with { Fingerprint = null! }),
