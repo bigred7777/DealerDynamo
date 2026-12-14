@@ -309,46 +309,48 @@ public static partial class OpsEndpoints
     /// <summary>
     /// <c>resendInvite</c>: a new invitation for a user of the tenant who is still awaiting one (the earlier unused link stops working), audited
     /// <c>Ops:ResendInvite</c> in the same transaction, then emailed through the shared <see cref="InvitationSender"/> after commit. 204 when
-    /// sent; 502 <c>invite-email-failed</c> when the email could not be sent (the invitation stands: re-send later); 404 for no such user in the
-    /// tenant; 409 when the user is not awaiting an invitation. Takes the dealership's People lock first, like the dealer's People writes
-    /// (<see cref="Admin.AdminEndpoints.LockPeopleAsync"/>): 503 <c>service-unavailable</c> when it is not granted in time.
+    /// sent; 502 <c>invite-email-failed</c> when the email could not be sent (the invitation stands: re-send later); 404 for an unknown tenant or
+    /// no such user in the tenant; 409 <c>tenant-closed</c> for a Closed tenant (account recovery Task 2); 409 when the user is not awaiting an
+    /// invitation. Runs as every People write of the dealership does (<see cref="Admin.AdminEndpoints.PeopleLockedAsync"/>): under the
+    /// dealership's People lock (503 <c>service-unavailable</c> when it is not granted in time), with the person read <c>WITH (UPDLOCK)</c>, and
+    /// run again from the lock when an invitation being accepted at the same moment makes it a deadlock victim (503 after the last attempt).
     /// </summary>
     private static async Task<IResult> ResendInviteAsync(
         Guid tenantId, Guid userId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, InvitationSender invitations,
         ILoggerFactory loggers, CancellationToken ct)
     {
         var subject = Subject(context);
-        PreparedInvitation invitation;
+        PreparedInvitation? invitation = null;
+        IResult? problem;
         try
         {
             await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
-            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-            await using (var db = OperatorContext(connection, tenantId, request))
+            await using var db = OperatorContext(connection, tenantId, request);
+            problem = await Admin.AdminEndpoints.PeopleLockedAsync(db, tenantId, async tx =>
             {
-                await db.Database.UseTransactionAsync(tx, ct);
-                // The dealership's People lock, as every People write of the dealer takes it (final review A2): a staff re-send and the
-                // dealer's own send again, withdraw or invite again for this dealership run one at a time.
-                await Admin.AdminEndpoints.LockPeopleAsync(db, tenantId, Admin.AdminEndpoints.PeopleLockTimeoutMilliseconds, ct);
-                // Revokes the user's earlier unused invites (only the latest link works).
-                if (await invitations.PrepareAsync(db, userId, ct) is not { } prepared)
+                invitation = null;
+                if (await Ops.OpsPeopleEndpoints.TenantRefusalAsync(db, tenantId, ct) is { } refused)
+                    return refused;
+                // The person first, as the dealer's send again does: an acceptance at the same moment waits, or makes this a deadlock victim.
+                if (await Admin.AdminEndpoints.LockPersonAsync(db, tenantId, userId, ct) is null)
                     return NotFound();
+                // Revokes the user's earlier unused invites (only the latest link works); 50045 when not awaiting one.
+                var prepared = await invitations.PrepareAsync(db, userId, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
+                await db.AuditActionAsync("User", userId, AuditSettings.OpsPrefix + "ResendInvite", JsonSerializer.Serialize(new { Operator = subject }, AuditSettings.Json), ct);
+                await tx.CommitAsync(ct);
                 invitation = prepared;
-            }
-            await AuditAsync(connection, tx, tenantId, request, "User", userId, "ResendInvite", new { Operator = subject }, ct);
-            await tx.CommitAsync(ct);
+                return null;
+            }, Ops.OpsPeopleEndpoints.PeopleBusy, ct);
         }
-        catch (SqlException e) when (e.Number == Admin.AdminEndpoints.PeopleLockBusyError)
+        catch (SqlException e) when (Map(e) is { } mapped)
         {
-            return Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable,
-                "The dealer's people are being changed right now.", "Try again in a moment.");
+            return mapped;
         }
-        catch (SqlException e) when (Map(e) is { } problem)
-        {
+        if (problem is not null)
             return problem;
-        }
         LogChanged(Logger(loggers), subject, "ResendInvite", tenantId);
         // The invite is committed (and audited); a failed email is the mail service's problem: 502, and the operator re-sends.
-        return await invitations.SendAsync(invitation) == InvitationOutcome.Sent
+        return await invitations.SendAsync(invitation!) == InvitationOutcome.Sent
             ? TypedResults.NoContent()
             : Problems.Result(StatusCodes.Status502BadGateway, ProblemTypes.InviteEmailFailed, "The invite email could not be sent.",
                 "The invite was created; re-send it later.");

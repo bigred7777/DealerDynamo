@@ -85,6 +85,12 @@ public static class ProblemTypes
     /// <summary>User management Task 3 (spec U7): only a person who joined (accepted an invitation) is reactivated; invite the others again.</summary>
     public const string PersonNotJoined = Base + "person-not-joined";
 
+    /// <summary>
+    /// Account recovery Task 2 (spec R1): staff make only an Active person an administrator; not an Invited person, a deactivated one or a
+    /// withdrawn invitation.
+    /// </summary>
+    public const string PersonNotActive = Base + "person-not-active";
+
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;
 }

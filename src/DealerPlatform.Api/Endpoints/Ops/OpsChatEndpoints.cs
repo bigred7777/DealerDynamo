@@ -218,7 +218,7 @@ public static partial class OpsChatEndpoints
             "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
 
     /// <summary>The request's IP plus the operator, so audit rows of this context name the operator in their <c>OperatorSubject</c> column.</summary>
-    private sealed record OperatorAudit(string? IpAddress, string? OperatorSubject) : IRequestInfo;
+    internal sealed record OperatorAudit(string? IpAddress, string? OperatorSubject) : IRequestInfo;
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} sent support message {Seq} to tenant {TenantId}")]
     private static partial void LogSent(ILogger logger, string operatorId, Guid tenantId, long seq);

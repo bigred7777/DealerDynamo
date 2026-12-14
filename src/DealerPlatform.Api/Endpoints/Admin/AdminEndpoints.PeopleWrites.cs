@@ -145,15 +145,25 @@ public static partial class AdminEndpoints
     internal const int PeopleWriteAttempts = 3;
 
     /// <summary>
-    /// Runs one People write: a ReadCommitted transaction on <paramref name="db"/> that takes the dealership's People lock and re-reads the
-    /// caller (403 unless still an Active administrator), then <paramref name="work"/>, which commits the transaction itself and answers null,
-    /// or answers a problem (the transaction is then rolled back). A lock not granted in time answers 503. A deadlock (SQL error 1205: an
-    /// invitation being accepted at the same moment takes its locks in the other order) rolls everything back and runs the whole write again,
-    /// from the lock, so the next attempt sees what the other side committed; after <see cref="PeopleWriteAttempts"/> attempts it answers 503,
-    /// never 500. <paramref name="work"/> must make every decision again on each attempt (the change tracker is cleared between attempts).
+    /// Runs one People write of a dealership administrator: <see cref="PeopleLockedAsync"/>, re-reading the caller first under the lock (403
+    /// unless still an Active administrator), then <paramref name="work"/>. Busy answers <see cref="PeopleBusy"/>.
     /// </summary>
-    private static async Task<IResult?> PeopleTransactionAsync(
-        PlatformDbContext db, Guid tenantId, Guid callerId, Func<IDbContextTransaction, Task<IResult?>> work, CancellationToken ct)
+    private static Task<IResult?> PeopleTransactionAsync(
+        PlatformDbContext db, Guid tenantId, Guid callerId, Func<IDbContextTransaction, Task<IResult?>> work, CancellationToken ct) =>
+        PeopleLockedAsync(db, tenantId, async tx => await IsActiveAdministratorAsync(db, tenantId, callerId, ct) ? await work(tx) : NoLongerAdministrator(),
+            PeopleBusy, ct);
+
+    /// <summary>
+    /// Runs one People write, the dealer's (<see cref="PeopleTransactionAsync"/>) or the staff console's (account recovery Task 2): a
+    /// ReadCommitted transaction on <paramref name="db"/> that first takes the dealership's People lock, then <paramref name="work"/>, which
+    /// commits the transaction itself and answers null, or answers a problem (the transaction is then rolled back). A lock not granted in time
+    /// answers <paramref name="busy"/>. A deadlock (SQL error 1205: an invitation being accepted at the same moment takes its locks in the other
+    /// order) rolls everything back and runs the whole write again, from the lock, so the next attempt sees what the other side committed; after
+    /// <see cref="PeopleWriteAttempts"/> attempts it answers <paramref name="busy"/>, never 500. <paramref name="work"/> must make every decision
+    /// again on each attempt (the change tracker is cleared between attempts).
+    /// </summary>
+    internal static async Task<IResult?> PeopleLockedAsync(
+        PlatformDbContext db, Guid tenantId, Func<IDbContextTransaction, Task<IResult?>> work, Func<IResult> busy, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -161,19 +171,17 @@ public static partial class AdminEndpoints
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                 await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-                if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                    return NoLongerAdministrator();
                 return await work(tx);
             }
             catch (SqlException e) when (e.Number == PeopleLockBusyError)
             {
-                return PeopleBusy();
+                return busy();
             }
             catch (Exception e) when (IsDeadlock(e))
             {
                 db.ChangeTracker.Clear();
                 if (attempt >= PeopleWriteAttempts)
-                    return PeopleBusy();
+                    return busy();
             }
         }
     }
@@ -522,7 +530,7 @@ public static partial class AdminEndpoints
 
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Two-factor reset of user {UserId} in tenant {TenantId} refused: the account link is broken or names an operator account; nothing changed")]
-    private static partial void LogResetRefused(ILogger logger, Guid userId, Guid tenantId);
+    internal static partial void LogResetRefused(ILogger logger, Guid userId, Guid tenantId);
 
     // ---------------------------------------------------------------- lock and guards
 
@@ -562,16 +570,16 @@ public static partial class AdminEndpoints
     }
 
     /// <summary>The person, tracked and read <c>WITH (UPDLOCK, ROWLOCK)</c> until the transaction ends; null when not of this dealership.</summary>
-    private static Task<User?> LockPersonAsync(PlatformDbContext db, Guid tenantId, Guid id, CancellationToken ct) =>
+    internal static Task<User?> LockPersonAsync(PlatformDbContext db, Guid tenantId, Guid id, CancellationToken ct) =>
         db.Set<User>().FromSql($"SELECT * FROM platform.[User] WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND Id = {id}").SingleOrDefaultAsync(ct);
 
     // ---------------------------------------------------------------- validation
 
     /// <summary>What the writes check assignments against: the stores, the assignable roles and the Group Admin role of the dealership.</summary>
-    private sealed record PeopleCatalog(
+    internal sealed record PeopleCatalog(
         IReadOnlyDictionary<Guid, int> StoreOrder, IReadOnlyDictionary<Guid, int> RoleOrder, IReadOnlyDictionary<Guid, string> RoleNames, Guid? GroupAdminRoleId);
 
-    private static async Task<PeopleCatalog> CatalogAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    internal static async Task<PeopleCatalog> CatalogAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
     {
         var stores = await StoresAsync(db, tenantId, ct);
         var roles = await AssignableRolesAsync(db, tenantId, ct);
@@ -677,7 +685,7 @@ public static partial class AdminEndpoints
     }
 
     /// <summary>Group Admin at every store: what the Administrator switch assigns (U2).</summary>
-    private static IEnumerable<(Guid RooftopId, Guid RoleId)> AdministratorGrants(PeopleCatalog catalog) =>
+    internal static IEnumerable<(Guid RooftopId, Guid RoleId)> AdministratorGrants(PeopleCatalog catalog) =>
         catalog.GroupAdminRoleId is { } groupAdmin ? catalog.StoreOrder.Keys.Select(store => (store, groupAdmin)) : [];
 
     // ---------------------------------------------------------------- audit and answers
@@ -688,7 +696,7 @@ public static partial class AdminEndpoints
             .Select(g => new PeopleAuditStore(g.Key, [.. g.Select(x => x.RoleId).Distinct().OrderBy(r => catalog.RoleOrder[r]).Select(r => catalog.RoleNames[r])]))];
 
     /// <summary>One People audit row for <paramref name="personId"/>, in the current transaction. Ids and role names only.</summary>
-    private static Task AuditPersonAsync(PlatformDbContext db, Guid personId, string action, PeopleAuditData? data, CancellationToken ct) =>
+    internal static Task AuditPersonAsync(PlatformDbContext db, Guid personId, string action, PeopleAuditData? data, CancellationToken ct) =>
         db.AuditActionAsync(nameof(User), personId, action, data is null ? null : JsonSerializer.Serialize(data, AuditSettings.Json), ct);
 
     /// <summary>The person as the People page shows them (<see cref="ProjectPerson"/>), read after the change.</summary>
@@ -699,7 +707,7 @@ public static partial class AdminEndpoints
         return ProjectPerson(row, callerId, await PeopleBookAsync(db, tenantId, id, ct));
     }
 
-    private static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, Guid tenantId, string email, CancellationToken ct)
+    internal static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, Guid tenantId, string email, CancellationToken ct)
     {
         var upper = email.ToUpperInvariant();
         return await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Email.ToUpper() == upper).Select(u => (Guid?)u.Id)
@@ -716,7 +724,7 @@ public static partial class AdminEndpoints
         Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.", "One or more fields are invalid.",
             new Dictionary<string, object?> { ["errors"] = errors });
 
-    private static IResult PersonNotFound() => Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The person was not found.");
+    internal static IResult PersonNotFound() => Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The person was not found.");
 
     private static IResult NoLongerAdministrator() =>
         Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "You are no longer an administrator of this dealership.",
@@ -726,7 +734,7 @@ public static partial class AdminEndpoints
         Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonAddressInUse, "Someone in your dealership already has this address.", null,
             new Dictionary<string, object?> { ["personId"] = personId });
 
-    private static IResult PersonNotJoined() =>
+    internal static IResult PersonNotJoined() =>
         Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonNotJoined, "This person has not joined.",
             "Only a person who accepted their invitation and signs in has two-factor to reset.");
 

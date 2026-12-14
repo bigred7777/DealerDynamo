@@ -86,6 +86,7 @@ app.MapOpsAdoptionEndpoints();
 app.MapOpsImpersonationEndpoints();
 app.MapOpsTenantListEndpoints();
 app.MapOpsChatEndpoints();
+app.MapOpsPeopleEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
 app.MapAdminEndpoints();
