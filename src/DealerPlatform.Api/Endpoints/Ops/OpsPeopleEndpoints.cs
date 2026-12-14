@@ -24,8 +24,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// joined}]</c> and nothing else (never an address or a role). <c>state</c> as the dealer reads it (Invited, Active, Deactivated); <c>joined</c>:
 /// linked to a sign-in account. A Closed dealer is read like any other. Unknown dealer: 404. Not audited (a read).</item>
 /// <item><c>POST /people/{userId}/administrator</c> [makeTenantAdministrator] <c>{reason}</c>: an Active person gets Group Admin at every store
-/// (what the dealer's Administrator switch assigns; their other roles stay). 200 <c>{noticeSent}</c>, then the MadeAdministrator notice. Already an
-/// administrator: 200 <c>{noticeSent: false}</c> with nothing changed, recorded or sent. 409 <c>person-not-active</c> for an Invited person, a
+/// (what the dealer's Administrator switch assigns; their other roles stay). 200 <c>{noticeSent, alreadyAdministrator: false}</c>, then the
+/// MadeAdministrator notice. Already an administrator: 200 <c>{noticeSent: false, alreadyAdministrator: true}</c> with nothing changed, recorded
+/// or sent. 409 <c>person-not-active</c> for an Invited person, a
 /// deactivated one or a withdrawn invitation; 404 for an unknown person or another dealership's; 409 <c>conflict</c> when the dealership has no
 /// administrator role.</item>
 /// <item><c>POST /administrators</c> [inviteTenantAdministrator] <c>{email, displayName, reason}</c>: a new Invited person with Group Admin at
@@ -58,6 +59,13 @@ public static partial class OpsPeopleEndpoints
 
     public sealed record InviteAdministratorRequest(string? Email, string? DisplayName, string? Reason);
 
+    /// <summary>
+    /// What making a person an administrator did. <see cref="AlreadyAdministrator"/> true: the person already was one at every store; nothing
+    /// changed, nothing was recorded and no notice was sent (<see cref="NoticeSent"/> false). False: the change was made, and
+    /// <see cref="NoticeSent"/> says whether the notice email reached the provider (if not, the change still stands).
+    /// </summary>
+    public sealed record MadeAdministratorView(bool NoticeSent, bool AlreadyAdministrator);
+
     /// <summary>The new person and whether their invitation email went out (if not, staff send it again).</summary>
     public sealed record InvitedAdministratorView(Guid UserId, bool InvitationSent);
 
@@ -69,7 +77,7 @@ public static partial class OpsPeopleEndpoints
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}", "People");
         group.MapGet("/people", ListAsync).WithName("listTenantPeople").Produces<List<TenantPerson>>();
         group.MapPost("/people/{userId:guid}/administrator", MakeAdministratorAsync).WithName("makeTenantAdministrator")
-            .Produces<AdminEndpoints.PersonNoticeView>();
+            .Produces<MadeAdministratorView>();
         group.MapPost("/administrators", InviteAdministratorAsync).WithName("inviteTenantAdministrator")
             .Produces<InvitedAdministratorView>(StatusCodes.Status201Created);
         group.MapPost("/people/{userId:guid}/two-factor-reset", ResetTwoFactorAsync).WithName("resetTenantPersonTwoFactor")
@@ -137,12 +145,12 @@ public static partial class OpsPeopleEndpoints
         if (problem is not null)
             return problem;
         if (recipient is null)
-            return TypedResults.Ok(new AdminEndpoints.PersonNoticeView(false));
+            return TypedResults.Ok(new MadeAdministratorView(NoticeSent: false, AlreadyAdministrator: true));
 
         LogChanged(Logger(loggers), subject, "MakeAdministrator", tenantId);
         // The role rows' own eviction interceptor is not on this context; this one runs after the commit, so the change applies at once.
         await caches.EvictAsync(tenantId, userId, status: false);
-        return TypedResults.Ok(new AdminEndpoints.PersonNoticeView(await notices.SendAsync(SecurityNoticeKind.MadeAdministrator, recipient)));
+        return TypedResults.Ok(new MadeAdministratorView(await notices.SendAsync(SecurityNoticeKind.MadeAdministrator, recipient), AlreadyAdministrator: false));
     }
 
     // ---------------------------------------------------------------- invite an administrator

@@ -181,6 +181,14 @@ public sealed class OpsPeopleTests : IAsyncLifetime
     private static Task<Answer> CloseAsync(Operator op, Guid tenantId) =>
         ExpectAsync(HttpStatusCode.NoContent, SendAsync(op.Client, HttpMethod.Post, $"/ops/tenants/{tenantId}/status", new { status = "Closed", reason = "Contract ended" }));
 
+    /// <summary>A make-administrator answer: 200 with exactly <c>noticeSent</c> and <c>alreadyAdministrator</c>.</summary>
+    private static async Task<(bool NoticeSent, bool AlreadyAdministrator)> MadeAsync(Task<Answer> call)
+    {
+        var body = (await ExpectAsync(HttpStatusCode.OK, call)).Body;
+        Assert.Equal(["alreadyAdministrator", "noticeSent"], body.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        return (body.GetProperty("noticeSent").GetBoolean(), body.GetProperty("alreadyAdministrator").GetBoolean());
+    }
+
     private static async Task<bool> NoticeSentAsync(Task<Answer> call) =>
         (await ExpectAsync(HttpStatusCode.OK, call)).Body.GetProperty("noticeSent").GetBoolean();
 
@@ -370,7 +378,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         // Sam's cached permissions say "not an administrator" when the change is made.
         await ExpectAsync(HttpStatusCode.Forbidden, SendAsync(sam.Client, HttpMethod.Get, "/api/admin/people"));
 
-        Assert.True(await NoticeSentAsync(MakeAdministratorAsync(op.Client, d.TenantId, sam.UserId)));
+        Assert.Equal((true, false), await MadeAsync(MakeAdministratorAsync(op.Client, d.TenantId, sam.UserId)));
 
         Assert.Equal(Expected((d.Main, d.Roles["Salesperson"]), (d.Main, d.Roles["GroupAdmin"]), (d.Annex, d.Roles["GroupAdmin"])),
             await AssignmentsAsync(d.TenantId, sam.UserId));
@@ -385,7 +393,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         _emails.Fail = true;
         try
         {
-            Assert.False(await NoticeSentAsync(MakeAdministratorAsync(op.Client, d.TenantId, pat.UserId)));
+            Assert.Equal((false, false), await MadeAsync(MakeAdministratorAsync(op.Client, d.TenantId, pat.UserId)));
         }
         finally
         {
@@ -435,10 +443,11 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         var op = await OperatorAsync();
         var audit = (await AuditAsync(d.TenantId)).Count;
 
-        Assert.False(await NoticeSentAsync(MakeAdministratorAsync(op.Client, d.TenantId, ada.UserId)));
+        Assert.Equal((false, true), await MadeAsync(MakeAdministratorAsync(op.Client, d.TenantId, ada.UserId)));
 
         Assert.Equal(Expected((d.Main, d.Roles["GroupAdmin"]), (d.Annex, d.Roles["GroupAdmin"])), await AssignmentsAsync(d.TenantId, ada.UserId));
         Assert.Equal(audit, (await AuditAsync(d.TenantId)).Count);
+        Assert.Empty(await ActionsAsync(d.TenantId));
         Assert.Equal(0, NoticesTo(ada.Email));
     }
 
@@ -708,6 +717,54 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         Assert.Equal(PeopleResetLimit.Limit, (await ActionsAsync(d.TenantId)).Count(a => a == "People:TwoFactorReset"));
     }
 
+    [Fact]
+    public async Task A_staff_reset_run_again_after_a_deadlock_is_counted_toward_the_limit_once()
+    {
+        var d = await DealershipAsync();
+        var sam = await PersonAsync(d, "Sam Sales");
+        var pat = await PersonAsync(d, "Pat Sales");
+        var samAccount = await AccountIdAsync(d.TenantId, sam.UserId);
+        var op = await OperatorAsync();
+
+        // A second connection holds Sam's account row, then (deadlock priority HIGH) updates Sam's person row, which the reset holds
+        // WITH (UPDLOCK): the reset, counted and waiting inside usp_ResetTwoFactor, is the deadlock victim and runs again.
+        await using var other = await Db.OpenAsync(Sql.AdminConnectionString, d.TenantId);
+        var spid = Convert.ToInt32(await Db.ScalarAsync(other, "SELECT @@SPID"), System.Globalization.CultureInfo.InvariantCulture);
+        await using var tx = (SqlTransaction)await other.BeginTransactionAsync();
+        async Task ExecAsync(string sql, params (string Name, object Value)[] args)
+        {
+            await using var command = other.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = sql;
+            foreach (var (name, value) in args)
+                command.Parameters.AddWithValue(name, value);
+            await command.ExecuteNonQueryAsync();
+        }
+        await ExecAsync("SET DEADLOCK_PRIORITY HIGH");
+        await ExecAsync("UPDATE [identity].Account SET AccessFailedCount = AccessFailedCount WHERE Id = @a", ("@a", samAccount));
+
+        var reset = ResetAsync(op.Client, d.TenantId, sam.UserId);
+        await using (var watcher = await Db.OpenAsync(Sql.AdminConnectionString))
+        {
+            for (var i = 0; ; i++)
+            {
+                if ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! > 0)
+                    break;
+                Assert.True(i < 600, "The staff reset never waited for the account row.");
+                await Task.Delay(50);
+            }
+        }
+        await ExecAsync("UPDATE platform.[User] SET DisplayName = DisplayName WHERE TenantId = @t AND Id = @u", ("@t", d.TenantId), ("@u", sam.UserId));
+        await tx.CommitAsync();
+        Assert.True(await NoticeSentAsync(reset));
+        Assert.Equal(["People:TwoFactorReset", "Ops:ResetTwoFactor"], await ActionsAsync(d.TenantId));
+
+        // Counted once: nine more resets fit in the hour, and the next is refused.
+        for (var i = 1; i < PeopleResetLimit.Limit; i++)
+            await ExpectAsync(HttpStatusCode.OK, ResetAsync(op.Client, d.TenantId, pat.UserId));
+        await ExpectAsync(HttpStatusCode.TooManyRequests, ResetAsync(op.Client, d.TenantId, pat.UserId), "rate-limited");
+    }
+
     // ---------------------------------------------------------------- reason, audit, History
 
     [Fact]
@@ -890,10 +947,36 @@ public sealed class OpsPeopleTests : IAsyncLifetime
             deactivate = SendAsync(ada.Client, HttpMethod.Post, $"/api/admin/people/{pat.UserId}/deactivate");
             await WaitForApplockWaitersAsync(2);
         }
-        await ExpectAsync(HttpStatusCode.OK, make);
+        Assert.Equal((true, false), await MadeAsync(make));
         await ExpectAsync(HttpStatusCode.NoContent, deactivate);
         Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, pat.UserId))!.Status);
         Assert.Equal(["People:Deactivated", "People:MadeAdministrator", "Ops:MakeAdministrator", "People:Deactivated"], await ActionsAsync(d.TenantId));
+    }
+
+    [Fact]
+    public async Task Two_staff_calls_making_the_same_person_an_administrator_at_once_change_and_tell_them_once()
+    {
+        var d = await DealershipAsync();
+        await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales");
+        var op = await OperatorAsync();
+        var second = await OperatorAsync();
+
+        Task<Answer> first, again;
+        await using (await HoldPeopleLockAsync(d.TenantId))
+        {
+            first = MakeAdministratorAsync(op.Client, d.TenantId, sam.UserId);
+            again = MakeAdministratorAsync(second.Client, d.TenantId, sam.UserId);
+            await WaitForApplockWaitersAsync(2);
+        }
+        var answers = new[] { await MadeAsync(first), await MadeAsync(again) };
+
+        // Exactly one made the change (and told Sam); the other found Sam already an administrator.
+        Assert.Equal([(false, true), (true, false)], answers.Order());
+        Assert.Equal(Expected((d.Main, d.Roles["Salesperson"]), (d.Main, d.Roles["GroupAdmin"]), (d.Annex, d.Roles["GroupAdmin"])),
+            await AssignmentsAsync(d.TenantId, sam.UserId));
+        Assert.Equal(["People:MadeAdministrator", "Ops:MakeAdministrator"], await ActionsAsync(d.TenantId));
+        Assert.Equal(1, NoticesTo(sam.Email));
     }
 
     [Fact]

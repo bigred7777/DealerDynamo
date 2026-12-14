@@ -6875,7 +6875,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AdminPersonNoticeView"
+                  "$ref": "#/components/schemas/OpsMadeAdministratorView"
                 }
               }
             }
@@ -12048,6 +12048,21 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "OpsMadeAdministratorView": {
+        "required": [
+          "noticeSent",
+          "alreadyAdministrator"
+        ],
+        "type": "object",
+        "properties": {
+          "noticeSent": {
+            "type": "boolean"
+          },
+          "alreadyAdministrator": {
+            "type": "boolean"
           }
         }
       },

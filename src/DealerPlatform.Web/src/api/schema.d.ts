@@ -2000,6 +2000,10 @@ export interface components {
             category: "Internet" | "Phone" | "WalkIn" | "Referral" | "Event" | "Service" | "Marketing";
             provider: null | string;
         };
+        OpsMadeAdministratorView: {
+            noticeSent: boolean;
+            alreadyAdministrator: boolean;
+        };
         OpsNumberRequest: {
             /** Format: uuid */
             rooftopId?: null | string;
@@ -7209,7 +7213,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AdminPersonNoticeView"];
+                    "application/json": components["schemas"]["OpsMadeAdministratorView"];
                 };
             };
             /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
