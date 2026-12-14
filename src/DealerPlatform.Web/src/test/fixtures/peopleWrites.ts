@@ -372,7 +372,7 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
       const person = find(id);
       if (person === undefined) return notFound();
       if (same(person.id, ctx.people.youId))
-        return cannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo can do it.");
+        return cannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.");
       if (!joined(person)) {
         return problemResponse(409, "person-not-joined", "This person has not joined.", {
           detail: "Only a person who accepted their invitation and signs in has two-factor to reset.",

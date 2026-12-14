@@ -257,7 +257,7 @@ describe("fake People writes", () => {
       expect([self.status, typeOf(self.body), self.body?.["detail"]]).toEqual([
         409,
         "cannot-change-yourself",
-        "You cannot reset your own two-factor. Another administrator or DealerDynamo can do it.",
+        "You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.",
       ]);
       expect([(await reset(ivy.id)).status, typeOf((await reset(wren.id)).body)]).toEqual([409, "person-not-joined"]);
       expect(typeOf((await reset(ivy.id)).body)).toBe("person-not-joined");
