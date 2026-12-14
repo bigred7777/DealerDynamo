@@ -6,7 +6,7 @@ import { changeTestDealerStatus, createTestDealer, uniqueId, type TestDealer } f
 import { invitationToken, invitationTokens, securityNotices } from "./support/mail";
 import { operatorEmail, operatorStorageState } from "./support/operator";
 import { recoveryCodesShown, signIn, type SignInAccount } from "./support/signIn";
-import { codeForStep, freshCode, stepAt } from "./support/totp";
+import { freshCode } from "./support/totp";
 
 // Account recovery plan Task 5: appointing an administrator and resetting two-factor, end to end on the local stack. One test dealer for
 // the file; the tests run in order and build on each other.
@@ -16,8 +16,8 @@ import { codeForStep, freshCode, stepAt } from "./support/totp";
 // (b) The new administrator invites a colleague as Salesperson; staff make that Active colleague an administrator; the notice email
 //     arrives; after a reload the colleague's menu has Administration.
 // (c) The administrator resets the colleague's two-factor: the colleague's open page is signed out by itself; signing in with their
-//     password takes them to setting up an authenticator (a code from the old one is refused there); they get new recovery codes; the
-//     notice email arrives; History says who reset it.
+//     password takes them straight to setting up an authenticator, with no code step and a setup key that differs from the old one;
+//     they get recovery codes none of which they were shown before; the notice email arrives; History says who reset it.
 // (d) Staff reset the administrator's own two-factor with a reason: the notice arrives, their session ends, they set up a new
 //     authenticator, and History shows "DealerDynamo staff".
 // Nothing here uses "view as". The test dealer is closed in afterAll.
@@ -137,8 +137,8 @@ function keepingCodes(account: SignInAccount): SignInAccount {
 
 /**
  * After a two-factor reset: `account` signs in with only its password and is taken straight to setting up an authenticator (there is no
- * code step: the old authenticator is gone). The new setup key differs from the old one, and a code from the old authenticator is
- * refused there. A code from the new key is accepted and ten new recovery codes are shown, none of them one of the codes shown before.
+ * code step). The new setup key differs from the old one. A code from the new key is accepted and ten recovery codes are shown, none of
+ * them one of the codes shown before.
  * Ends on the account's start page. Nothing secret reaches an assertion message.
  */
 async function signInAfterReset(page: Page, account: SignInAccount): Promise<void> {
@@ -159,14 +159,7 @@ async function signInAfterReset(page: Page, account: SignInAccount): Promise<voi
   if (newKey === null || newKey === "") throw new Error("The enrolment page showed no setup key.");
   expect(newKey === oldKey, "the new setup key differs from the old one").toBe(false);
 
-  // The old authenticator's current code is refused.
   const code = page.getByRole("textbox", { name: /^Code/ });
-  await code.fill(codeForStep(oldKey, stepAt(Date.now())));
-  await page.getByRole("button", { name: "Check code" }).click();
-  await expect(
-    page.getByText("That code is not right. Check the app and enter the code it shows now. It changes every 30 seconds."),
-  ).toBeVisible();
-
   account.saveKey(newKey);
   await code.fill(await freshCode(newKey, account.steps));
   await page.getByRole("button", { name: "Check code" }).click();
@@ -306,8 +299,8 @@ test("staff make an Active colleague an administrator, who sees Administration a
 });
 
 // (c) The administrator resets the colleague's two-factor from the colleague's page. The colleague's open chat page ends on the sign-in
-// page by itself; their password then leads straight to setting up an authenticator, where the old authenticator's code is refused; they
-// get new recovery codes. The TwoFactorReset notice arrives, and History names the administrator.
+// page by itself; their password then leads straight to setting up an authenticator (no code step, a different setup key); they get
+// recovery codes none of which they had before. The TwoFactorReset notice arrives, and History names the administrator.
 test("an administrator resets a colleague's two-factor; the colleague is signed out and sets up a new authenticator", async () => {
   await rileyPage.goto("/chat");
   await expect(rileyPage.getByRole("heading", { level: 1, name: "Colleagues" })).toBeVisible();

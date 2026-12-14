@@ -10,13 +10,32 @@ import { execFileSync } from "node:child_process";
  *   the AppHost's `...-sql-data` volume).
  */
 
+/** How long one `docker` call may take before it is stopped and the test fails (a blocked query must not hang the run). */
+const dockerTimeoutMs = 60_000;
+
+/** Runs `docker` with `args`; a call that times out or fails throws `what` with the reason, never the command line. */
+function docker(args: string[], what: string): string {
+  try {
+    return execFileSync("docker", args, { encoding: "utf8", timeout: dockerTimeoutMs, killSignal: "SIGKILL" });
+  } catch (error) {
+    const failure = error as { code?: string; signal?: string | null; status?: number | null };
+    let reason: string;
+    if (failure.code === "ETIMEDOUT" || failure.signal === "SIGKILL")
+      reason = `it did not finish within ${String(dockerTimeoutMs / 1000)} seconds`;
+    else if (typeof failure.status === "number") reason = `docker ended with exit code ${String(failure.status)}`;
+    else reason = `docker could not be run (${failure.code ?? "unknown error"})`;
+    throw new Error(`${what} failed: ${reason}.`);
+  }
+}
+
 /** The AppHost's SQL Server container. */
 function sqlContainer(): string {
   const configured = process.env["DP_E2E_SQL_CONTAINER"];
   if (configured !== undefined && configured !== "") return configured;
-  const listed = execFileSync("docker", ["ps", "--format", '{{.Names}}\t{{.Label "com.microsoft.developer.usvc-dev.mountsLabel"}}'], {
-    encoding: "utf8",
-  });
+  const listed = docker(
+    ["ps", "--format", '{{.Names}}\t{{.Label "com.microsoft.developer.usvc-dev.mountsLabel"}}'],
+    "Listing the containers",
+  );
   const found = listed
     .split("\n")
     .map((line) => line.split("\t"))
@@ -33,18 +52,18 @@ function sqlContainer(): string {
 
 /** Runs `query` against the DealerPlatform database as the container's administrator and returns what it printed (no headers). */
 function runSql(query: string): string {
-  return execFileSync(
-    "docker",
+  return docker(
     [
       "exec",
       sqlContainer(),
       "bash",
       "-c",
-      // The password stays inside the container: expanded by its own shell, never on this machine's command line.
-      '/opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DealerPlatform -h -1 -W -Q "$0"',
+      // The password stays inside the container: expanded by its own shell, never on this machine's command line. -t 30: a query that
+      // waits on a lock longer than 30 seconds is stopped by sqlcmd itself (the docker timeout above is the backstop).
+      '/opt/mssql-tools18/bin/sqlcmd -C -b -t 30 -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DealerPlatform -h -1 -W -Q "$0"',
       query,
     ],
-    { encoding: "utf8" },
+    "The raw database set-up",
   ).trim();
 }
 
