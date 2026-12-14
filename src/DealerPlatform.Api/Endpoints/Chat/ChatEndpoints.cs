@@ -222,14 +222,14 @@ public static partial class ChatEndpoints
         var sender = ChatSender.User(me);
         var id = body.ClientMessageId!.Value;
         if (await chat.FindStoredAsync(db, thread.Id, sender, id, ct) is { } replayed)
-            return TypedResults.Ok(await MessageViewAsync(db, replayed, me, ct));
-        if (thread.Kind == ChatThreadKind.Direct && !await OtherMemberActiveAsync(db, thread.Id, me, ct))
+            return TypedResults.Ok(await MessageViewAsync(db, chat, replayed, me, ct));
+        if (thread.Kind == ChatThreadKind.Direct && !await OtherMemberActiveAsync(db, chat, thread.Id, me, ct))
             return UserDisabled();
         if (await limit.HitAsync(tenantId, me, ct) is { Allowed: false } refused)
             return ChatRateLimit.Refused(context, refused.RetryAfter);
 
         var (message, created) = await chat.PostAsync(db, thread.Id, sender, id, text, ct);
-        var view = await MessageViewAsync(db, message, me, ct);
+        var view = await MessageViewAsync(db, chat, message, me, ct);
         return created ? TypedResults.Created($"/api/chat/threads/{thread.Id:D}/messages", view) : TypedResults.Ok(view);
     }
 
@@ -251,12 +251,13 @@ public static partial class ChatEndpoints
     private static async Task<bool> HasSupportAsync(IPermissionService permissions, Guid userId, CancellationToken ct) =>
         (await permissions.GetAsync(userId, ct)).HasAnywhere(ChatService.SupportPermission);
 
-    /// <summary>Whether the other member of a direct thread can still receive messages (Active).</summary>
-    private static Task<bool> OtherMemberActiveAsync(PlatformDbContext db, Guid threadId, Guid me, CancellationToken ct) =>
-        (from member in db.Set<ChatThreadMember>().AsNoTracking()
-         join user in db.Set<User>().AsNoTracking() on member.UserId equals user.Id
-         where member.ThreadId == threadId && member.UserId != me
-         select user.Status).AnyAsync(s => s == UserStatus.Active, ct);
+    /// <summary>Whether the other member of a direct thread can still receive messages (Active). Run again as a deadlock victim.</summary>
+    private static Task<bool> OtherMemberActiveAsync(PlatformDbContext db, ChatService chat, Guid threadId, Guid me, CancellationToken ct) =>
+        chat.ReadAsync(db, threadId, "other-member", c =>
+            (from member in db.Set<ChatThreadMember>().AsNoTracking()
+             join user in db.Set<User>().AsNoTracking() on member.UserId equals user.Id
+             where member.ThreadId == threadId && member.UserId != me
+             select user.Status).AnyAsync(s => s == UserStatus.Active, c), ct);
 
     private static async Task<ChatThreadView> ViewAsync(PlatformDbContext db, ChatService chat, ChatThread thread, Guid me, CancellationToken ct) =>
         new(thread.Id, thread.Kind.ToString(), thread.LastSeq, await chat.LastReadSeqAsync(db, thread.Id, me, ct));
@@ -265,10 +266,11 @@ public static partial class ChatEndpoints
         ? new ChatMessageView(row.Seq, row.SenderName ?? "", row.SenderUserId, row.SenderUserId == me, row.Body, row.SentAt)
         : new ChatMessageView(row.Seq, SupportName, null, false, row.Body, row.SentAt);
 
-    /// <summary>The caller's own message (a send or its replay), named with the caller's display name.</summary>
-    private static async Task<ChatMessageView> MessageViewAsync(PlatformDbContext db, ChatMessage message, Guid me, CancellationToken ct)
+    /// <summary>The caller's own message (a send or its replay), named with the caller's display name (read again as a deadlock victim).</summary>
+    private static async Task<ChatMessageView> MessageViewAsync(PlatformDbContext db, ChatService chat, ChatMessage message, Guid me, CancellationToken ct)
     {
-        var name = await db.Set<User>().AsNoTracking().Where(u => u.Id == me).Select(u => u.DisplayName).SingleAsync(ct);
+        var name = await chat.ReadAsync(db, message.ThreadId, "sender-name",
+            c => db.Set<User>().AsNoTracking().Where(u => u.Id == me).Select(u => u.DisplayName).SingleAsync(c), ct);
         return View(new ChatMessageRow(message.Seq, message.SenderKind, message.SenderUserId, null, name, message.Body, message.SentAt), me);
     }
 

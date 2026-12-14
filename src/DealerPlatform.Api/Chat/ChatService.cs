@@ -91,10 +91,16 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     /// <summary>
     /// The thread if <paramref name="userId"/> may read it: a direct thread they are a member of, or the support thread when
     /// <paramref name="hasSupportPermission"/>. Null otherwise, and for an id that does not exist or belongs to another dealership (RLS).
+    /// Run again when chosen as a deadlock victim (<see cref="ReadAsync"/>).
     /// </summary>
-    public async Task<ChatThread?> FindReadableAsync(PlatformDbContext db, Guid threadId, Guid userId, bool hasSupportPermission, CancellationToken ct)
+    public Task<ChatThread?> FindReadableAsync(PlatformDbContext db, Guid threadId, Guid userId, bool hasSupportPermission, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        return ReadAsync(db, threadId, "find", c => FindReadableOnceAsync(db, threadId, userId, hasSupportPermission, c), ct);
+    }
+
+    private static async Task<ChatThread?> FindReadableOnceAsync(PlatformDbContext db, Guid threadId, Guid userId, bool hasSupportPermission, CancellationToken ct)
+    {
         var thread = await db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Id == threadId, ct);
         if (thread is null)
             return null;
@@ -175,27 +181,42 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
 
     /// <summary>
     /// Task 4: the dealership's support thread, or null when there is none; never creates one and never returns a direct thread. The staff
-    /// console finds a dealership's conversation only through this (untracked).
+    /// console finds a dealership's conversation only through this (untracked). Run again when chosen as a deadlock victim.
     /// </summary>
     public Task<ChatThread?> FindSupportAsync(PlatformDbContext db, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Kind == ChatThreadKind.Support, ct);
+        return ReadAsync(db, null, "find-support",
+            c => db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Kind == ChatThreadKind.Support, c), ct);
     }
 
-    /// <summary>The newest sequence <paramref name="userId"/> has read in the thread; 0 when they have no member row.</summary>
+    /// <summary>
+    /// The newest sequence <paramref name="userId"/> has read in the thread; 0 when they have no member row. Run again when chosen as a
+    /// deadlock victim.
+    /// </summary>
     public Task<long> LastReadSeqAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return db.Set<ChatThreadMember>().AsNoTracking().Where(m => m.ThreadId == threadId && m.UserId == userId)
-            .Select(m => m.LastReadSeq).FirstOrDefaultAsync(ct);
+        return ReadAsync(db, threadId, "last-read", c => LastReadSeqOnceAsync(db, threadId, userId, c), ct);
     }
 
-    /// <summary>The message <paramref name="sender"/> stored in the thread under <paramref name="clientMessageId"/>, if any (untracked).</summary>
+    private static Task<long> LastReadSeqOnceAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct) =>
+        db.Set<ChatThreadMember>().AsNoTracking().Where(m => m.ThreadId == threadId && m.UserId == userId)
+            .Select(m => m.LastReadSeq).FirstOrDefaultAsync(ct);
+
+    /// <summary>
+    /// The message <paramref name="sender"/> stored in the thread under <paramref name="clientMessageId"/>, if any (untracked). Outside a
+    /// transaction it is run again when chosen as a deadlock victim.
+    /// </summary>
     public Task<ChatMessage?> FindStoredAsync(PlatformDbContext db, Guid threadId, ChatSender sender, Guid clientMessageId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(sender);
+        return ReadAsync(db, threadId, "find-stored", c => FindStoredOnceAsync(db, threadId, sender, clientMessageId, c), ct);
+    }
+
+    private static Task<ChatMessage?> FindStoredOnceAsync(PlatformDbContext db, Guid threadId, ChatSender sender, Guid clientMessageId, CancellationToken ct)
+    {
         var kind = sender.Kind;
         var userId = sender.UserId;
         var subject = sender.StaffSubject;
@@ -304,7 +325,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                     throw new InvalidOperationException("Staff write only to a dealership's support conversation.");
 
                 // Authoritative replay check: a concurrent first send of this id held the thread lock until it committed.
-                if (await FindStoredAsync(db, threadId, sender, clientMessageId, ct) is { } stored)
+                if (await FindStoredOnceAsync(db, threadId, sender, clientMessageId, ct) is { } stored)
                 {
                     await tx.RollbackAsync(ct);
                     return new PostAttempt(null, null, stored);
@@ -335,7 +356,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                     // Only reachable if something wrote this id without the thread lock; the stored message is the answer all the same.
                     await tx.RollbackAsync(ct);
                     Detach(db, [message]);
-                    return new PostAttempt(null, null, await FindStoredAsync(db, threadId, sender, clientMessageId, ct)
+                    return new PostAttempt(null, null, await FindStoredOnceAsync(db, threadId, sender, clientMessageId, ct)
                         ?? throw new InvalidOperationException("A duplicate client message id could not be read back.", e));
                 }
                 finally
@@ -365,14 +386,24 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
 
     /// <summary>
     /// Moves <paramref name="userId"/>'s last-read sequence to <paramref name="seq"/> (null: the newest message), clamped to the thread's
-    /// newest sequence; never backwards. On the support thread a reader without a member row gets one.
+    /// newest sequence; never backwards. On the support thread a reader without a member row gets one. Each statement stands alone and
+    /// repeating them changes nothing more, so a deadlock victim (1205) is run again whole, as a read is (<see cref="ReadAsync"/>).
     /// </summary>
-    public async Task MarkReadAsync(PlatformDbContext db, ChatThread thread, Guid userId, long? seq, CancellationToken ct)
+    public Task MarkReadAsync(PlatformDbContext db, ChatThread thread, Guid userId, long? seq, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(thread);
         if (seq is < 0)
             throw new ArgumentOutOfRangeException(nameof(seq), "A sequence is never negative.");
+        return ReadAsync(db, thread.Id, "mark-read", async c =>
+        {
+            await MarkReadOnceAsync(db, thread, userId, seq, c);
+            return true;
+        }, ct);
+    }
+
+    private async Task MarkReadOnceAsync(PlatformDbContext db, ChatThread thread, Guid userId, long? seq, CancellationToken ct)
+    {
         // LastSeq only grows, so a value read now never clamps above what the thread holds.
         var lastSeq = await db.Set<ChatThread>().AsNoTracking().Where(t => t.Id == thread.Id).Select(t => t.LastSeq).SingleAsync(ct);
         var target = Math.Min(seq ?? lastSeq, lastSeq);
@@ -400,7 +431,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     private async Task<ChatPage> ListOnceAsync(PlatformDbContext db, Guid threadId, Guid? userId, long? before, long? after, int take, CancellationToken ct)
     {
         var lastSeq = await db.Set<ChatThread>().AsNoTracking().Where(t => t.Id == threadId).Select(t => t.LastSeq).SingleAsync(ct);
-        var lastRead = userId is { } reader ? await LastReadSeqAsync(db, threadId, reader, ct) : 0;
+        var lastRead = userId is { } reader ? await LastReadSeqOnceAsync(db, threadId, reader, ct) : 0;
         var messages = db.Set<ChatMessage>().AsNoTracking().Where(m => m.ThreadId == threadId);
         var page = after is { } a
             ? messages.Where(m => m.Seq > a).OrderBy(m => m.Seq).Take(take)
@@ -478,9 +509,10 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
 
     /// <summary>
     /// Runs a read, again when it was chosen as a deadlock victim (at most <see cref="MaxDeadlockRetries"/> more times). Only outside a
-    /// transaction: inside a caller's, the 1205 has rolled back the caller's work, which only the caller can redo.
+    /// transaction: inside a caller's, the 1205 has rolled back the caller's work, which only the caller can redo. Internal so the chat
+    /// endpoints run their own reads on the same request paths through it (final fix S1: a bare read chosen as victim answered 500).
     /// </summary>
-    private async Task<T> ReadAsync<T>(PlatformDbContext db, Guid? threadId, string operation, Func<CancellationToken, Task<T>> read, CancellationToken ct)
+    internal async Task<T> ReadAsync<T>(PlatformDbContext db, Guid? threadId, string operation, Func<CancellationToken, Task<T>> read, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
