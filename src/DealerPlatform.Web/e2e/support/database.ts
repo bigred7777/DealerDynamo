@@ -76,8 +76,10 @@ function runSql(query: string): string {
       "bash",
       "-c",
       // The password stays inside the container: expanded by its own shell, never on this machine's command line. -t 30: a query that
-      // waits on a lock longer than 30 seconds is stopped by sqlcmd itself (the docker timeout above is the backstop).
-      '/opt/mssql-tools18/bin/sqlcmd -C -b -t 30 -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DealerPlatform -h -1 -W -Q "$0"',
+      // waits on a lock longer than 30 seconds is stopped by sqlcmd itself (the docker timeout above is the backstop). -I: QUOTED_IDENTIFIER ON,
+      // which sqlcmd leaves OFF by default and SQL Server requires for any write to a table with a filtered index (platform.User has one
+      // since people data encryption Task 1).
+      '/opt/mssql-tools18/bin/sqlcmd -C -b -I -t 30 -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DealerPlatform -h -1 -W -Q "$0"',
       query,
     ],
     "The raw database set-up",

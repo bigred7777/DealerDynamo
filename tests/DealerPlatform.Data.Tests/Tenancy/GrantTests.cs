@@ -215,13 +215,14 @@ public class GrantTests(SqlServerFixture sql)
             "DENY UPDATE identity.Invite",
             "GRANT DELETE SCHEMA::identity",
             "GRANT EXECUTE platform.usp_AcceptInviteLink",
+            "GRANT EXECUTE platform.usp_AcceptInviteLinkV2",
             "GRANT INSERT SCHEMA::identity",
             "GRANT SELECT SCHEMA::identity",
             "GRANT UPDATE SCHEMA::identity",
         }.Order(StringComparer.Ordinal), permissions);
 
         // dp_app (and so dp_platform, its member) holds nothing in schema identity but the DENY on the ProcOnly invite table and EXECUTE on
-        // usp_CreateInvite and (account recovery Task 1) usp_ResetTwoFactor.
+        // usp_CreateInvite, (account recovery Task 1) usp_ResetTwoFactor and (people data encryption Task 1) usp_CreateInviteV2.
         var app = (await Db.QueryAsync(sql.AdminConnectionString, """
                 SELECT USER_NAME(p.grantee_principal_id) + ' ' + p.state_desc COLLATE DATABASE_DEFAULT + ' ' + p.permission_name COLLATE DATABASE_DEFAULT + ' ' + OBJECT_NAME(p.major_id)
                 FROM sys.database_permissions p
@@ -232,8 +233,50 @@ public class GrantTests(SqlServerFixture sql)
         Assert.Equal(
         [
             "dp_app DENY DELETE Invite", "dp_app DENY INSERT Invite", "dp_app DENY SELECT Invite", "dp_app DENY UPDATE Invite",
-            "dp_app GRANT EXECUTE usp_CreateInvite", "dp_app GRANT EXECUTE usp_ResetTwoFactor", "dp_platform GRANT EXECUTE usp_CreateInvite",
+            "dp_app GRANT EXECUTE usp_CreateInvite", "dp_app GRANT EXECUTE usp_CreateInviteV2", "dp_app GRANT EXECUTE usp_ResetTwoFactor",
+            "dp_platform GRANT EXECUTE usp_CreateInvite", "dp_platform GRANT EXECUTE usp_CreateInviteV2",
         ], app);
+    }
+
+    /// <summary>
+    /// People data encryption Task 1: the three successor procedures are executable by exactly the logins of the procedures they replace.
+    /// usp_CreateInviteV2 is in security.ProcAccess (dp_app and its members, dp_platform also by its inline grant); usp_AcceptInviteLinkV2 only
+    /// by dp_identity; usp_CreateTenantV2 only by dp_platform (never in the manifest, so dp_app cannot run it).
+    /// </summary>
+    [Fact]
+    public async Task Successor_procedures_are_executable_by_exactly_the_logins_of_their_predecessors()
+    {
+        Assert.Equal(1, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM security.ProcAccess WHERE SchemaName = N'identity' AND ProcName = N'usp_CreateInviteV2'"))!);
+        Assert.Equal(0, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM security.ProcAccess WHERE ProcName IN (N'usp_AcceptInviteLinkV2', N'usp_CreateTenantV2')"))!);
+
+        var expected = new Dictionary<string, string[]>
+        {
+            // dp_killswitch is a member of dp_app, so it holds every security.ProcAccess procedure (usp_CreateInvite too).
+            ["[identity].usp_CreateInviteV2"] = ["dp_app_test", "dp_platform_test", "dp_killswitch_test"],
+            ["platform.usp_AcceptInviteLinkV2"] = ["dp_identity_test"],
+            ["platform.usp_CreateTenantV2"] = ["dp_platform_test"],
+        };
+        string[] logins = ["dp_app_test", "dp_platform_test", "dp_identity_test", "dp_relay_test", "dp_scheduler_test", "dp_killswitch_test"];
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var problems = new List<string>();
+        foreach (var (procedure, allowed) in expected)
+        {
+            Assert.NotNull(await Db.ScalarAsync(conn, "SELECT OBJECT_ID(@p, N'P')", ("@p", procedure)));
+            foreach (var login in logins)
+            {
+                var can = Convert.ToInt32(await Db.ScalarAsync(conn, $"""
+                    EXECUTE AS USER = N'{login}';
+                    SELECT HAS_PERMS_BY_NAME(N'{procedure}', 'OBJECT', 'EXECUTE');
+                    REVERT;
+                    """), System.Globalization.CultureInfo.InvariantCulture);
+                if ((can == 1) != allowed.Contains(login))
+                    problems.Add($"{login}: EXECUTE on {procedure} is {can}");
+            }
+        }
+
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
     }
 
     [Fact]

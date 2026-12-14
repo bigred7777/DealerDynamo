@@ -41,8 +41,10 @@ Every such grant today (checked against its source):
 
 * `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus `SELECT ON platform.Tenant` (frozen `004_db_roles.sql`),
   plus:
-  * `GRANT EXECUTE` beside its procedure (repeatables): `platform.usp_CreateTenant`, `usp_SetTenantStatus`, `usp_SetFeatureFlag`,
-    `usp_LinkIdentity`, `identity.usp_CreateInvite`, `integration.usp_AssignInboundAddress`, `usp_RetireInboundAddress`,
+  * `GRANT EXECUTE` beside its procedure (repeatables): `platform.usp_CreateTenant`, `platform.usp_CreateTenantV2` (people data
+    encryption Task 1, `Repeatable/119`; never in `security.ProcAccess`), `usp_SetTenantStatus`, `usp_SetFeatureFlag`,
+    `usp_LinkIdentity`, `identity.usp_CreateInvite`, `identity.usp_CreateInviteV2` (`Repeatable/117`; also in `security.ProcAccess`, like
+    `usp_CreateInvite`), `integration.usp_AssignInboundAddress`, `usp_RetireInboundAddress`,
     `usp_PutProviderConnectionSecret`, `web.usp_VerifySiteDomain`, `chat.usp_ListSupportInbox` (chat plan Task 1, `Repeatable/830`:
     every dealership's row of the RLS-excluded, ProcOnly `chat.SupportInbox`, for the staff inbox; never in `security.ProcAccess`, so
     `dp_app` cannot run it). `chat.usp_TouchSupportInbox` is not an inline grant: it is in `security.ProcAccess`, so `dp_app` holds
@@ -68,7 +70,8 @@ Every such grant today (checked against its source):
   outbox message's `TenantId`, because its only `UPDATE` grants on the table are the three columns above.
 * `dp_identity` (the account store, frozen `006_identity_role.sql`; not a member of `dp_app`): `SELECT, INSERT, UPDATE, DELETE ON
   SCHEMA::identity` with `DENY INSERT, UPDATE, DELETE` on `identity.__AccountsMigrationsHistory` and `identity.Invite` (the
-  `AccountStore` migration of `DealerPlatform.Identity`), and `EXECUTE ON platform.usp_AcceptInviteLink` (`Repeatable/109`).
+  `AccountStore` migration of `DealerPlatform.Identity`), `EXECUTE ON platform.usp_AcceptInviteLink` (`Repeatable/109`) and
+  `EXECUTE ON platform.usp_AcceptInviteLinkV2` (`Repeatable/118`, people data encryption Task 1).
 * `dp_scheduler` (the Workers' scheduler, frozen `007_scheduled_jobs.sql`): `EXECUTE` on `platform.usp_ClaimDueJobs`,
   `usp_CompleteJob`, `usp_FailJob` and `usp_ReleaseJob` (`Repeatable/121`).
 * `dp_killswitch` (migration `CrmConsentCapturedBy`, the Workers' third-party consent kill switch login,

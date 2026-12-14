@@ -18,7 +18,7 @@ namespace DealerPlatform.Identity.Migrations
 #pragma warning disable 612, 618
             modelBuilder
                 .HasDefaultSchema("identity")
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -114,6 +114,9 @@ namespace DealerPlatform.Identity.Migrations
                         .IsRequired()
                         .HasMaxLength(320)
                         .HasColumnType("nvarchar(320)");
+
+                    b.Property<byte[]>("EmailFingerprint")
+                        .HasColumnType("binary(32)");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime2(3)");
