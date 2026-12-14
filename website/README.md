@@ -1,24 +1,52 @@
 # Dealer Dynamo website
 
-The public website for Dealer Dynamo: a landing page and a page of product screens. It is plain HTML and CSS with no build step.
+The public website for Dealer Dynamo: a landing page and pages of product screens. It is plain HTML and CSS with no build step.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `index.html` | The landing page |
-| `screens.html` | Screens: a picture and a short description of every designed screen of the product, in groups |
-| `css/styles.css` | All styles, the track and the racing animation, and the screens page |
+| `screens.html` | Screens overview: one card per group of screens, linking to the group's page |
+| `screens/<group>.html` | One page per group: a picture and a short description of each designed screen in it |
+| `css/styles.css` | All styles, the track and the racing animation, and the screens pages |
 | `images/` | The race car, flag tower, logo, favicon and icons (SVG), and the social share image (PNG) |
 | `images/mockups/` | Full-size pictures of the screens (PNG), and 640 px wide thumbnails in `thumbs/` (JPG) |
 | `robots.txt`, `sitemap.xml` | Search engine crawl files |
 
-## The screens page
+## The screens pages
 
-`screens.html` shows one picture per screen design, under headings that follow the product's areas: signing in, the staff console,
-viewing as a dealer, the dealership administration area and chat (built, not yet released). Each screen has
-a heading, one to three sentences on what it is for, and a thumbnail that links to the full-size picture. All data in the pictures is
-made-up demo data (Harbor Motors and other invented dealers, `example.com` addresses and fictional 555 phone numbers).
+The screens are shown with one picture per screen design, in nine groups that follow the product's areas: signing in, the staff
+console, viewing as a dealer, the dealership administration area, people and chat (people and chat are built, not yet released).
+Each screen has a heading, one to three sentences on what it is for, and a thumbnail that links to the full-size picture. All data in
+the pictures is made-up demo data (Harbor Motors and other invented dealers, `example.com` addresses and fictional 555 phone numbers).
+
+`screens.html` is the overview. It says how many screens there are in all, and has one card per group with the group's title, its
+short introduction, its number of screens and one of its thumbnails. Each group has its own page in `screens/`, named after the
+group's `id`:
+
+| Page | Group | Screens |
+|---|---|---|
+| `screens/signing-in.html` | Signing in | 8 |
+| `screens/staff-dealers.html` | Staff console: dealers | 12 |
+| `screens/staff-texting.html` | Staff console: setting up texting | 6 |
+| `screens/staff-email.html` | Staff console: setting up email | 6 |
+| `screens/staff-limits-settings.html` | Staff console: contract limits and settings | 3 |
+| `screens/viewing-as-a-dealer.html` | Viewing as a dealer | 6 |
+| `screens/dealer-administration.html` | Dealership administration | 7 |
+| `screens/people.html` | People | 32 |
+| `screens/chat.html` | Chat | 34 |
+| | In all | 114 |
+
+A group page has a breadcrumb back to the overview, the group's title and introduction, a heading with its number of screens, the
+screens themselves (each an `<article class="screen">` with an `id`), and links to the previous and next group at the bottom. The
+group pages sit one folder down, so their paths to the stylesheet, pictures and other pages start with `../`.
+
+Until 14 Dec 2026 all the screens were on `screens.html` itself, and links to `screens.html#<group>` or `screens.html#<screen>` were
+shared. A short script at the top of `screens.html` keeps those links working: it holds a list of every group and screen `id` of that
+time with the page it is now on, and sends the visitor there. Without JavaScript the visitor stays on the overview, and an old
+group link still lands on that group's card. A screen added later does not need to be added to the list; a screen moved to another
+group does.
 
 The pictures are taken from the HTML mockups made in the design tool (the `.dc.html` artboards; the earliest ones, including the
 dealer list, are in `docs/design/admin-console/mockups/`). Each artboard was opened in headless Chrome at the artboard's own width (1280 px, or 720 px for
@@ -28,13 +56,28 @@ the sign-in pages) and captured at its full height. The design tool's wrapper is
 ### Adding a screen
 
 1. Capture the screen as above and save it as `images/mockups/<name>.png` (or `.jpg` at about quality 88, whichever is smaller),
-   using a short kebab-case name such as `admin-usage`.
+   using a short kebab-case name such as `admin-usage`. All pictures stay in `images/mockups/`, whichever group they belong to.
 2. Save a thumbnail 640 px wide, keeping the proportions, as `images/mockups/thumbs/<name>.jpg`.
-3. In `screens.html`, copy an existing `<article class="screen">` into the right group and change its `id`, heading, description, the
-   two image paths, the `alt` text (one sentence on what the screen shows) and the thumbnail's `width` and `height`.
-4. Check the picture for anything that looks like real data (names, phone numbers, keys, ids, domains) before you publish it.
+3. Open the group's page in `screens/` (for example `screens/people.html` for a People screen), copy an existing
+   `<article class="screen">` and change its `id` (unique across all the screens pages), heading, description, the two image paths
+   (they start with `../images/mockups/`), the `alt` text (one sentence on what the screen shows) and the thumbnail's `width` and
+   `height`. Keep `loading="lazy"` and `decoding="async"`.
+4. Update the counts: the "N screens" heading on the group's page, the count on the group's card in `screens.html`, and the total in
+   the introduction of `screens.html` (and the table above).
+5. Check the picture for anything that looks like real data (names, phone numbers, keys, ids, domains) before you publish it.
 
-Keep `images/mockups/` under about 8 MB.
+A new group needs a new page in `screens/` (copy a short one such as `screens/staff-limits-settings.html` and change its title,
+description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
+next links of the groups on either side, and an entry in `sitemap.xml`.
+
+Keep `images/mockups/` under about 8 MB (it is about 7.98 MB with 114 screens). Before adding pictures, make room by saving large
+ones as JPG or trimming empty space, rather than going over.
+
+### Checking links
+
+There is no build step and no link checker in the repository. Before publishing, check by hand or with a short script that every
+`href` and `src` in every HTML file resolves to a file in this folder (and every `#anchor` to an `id` on its page), that each screen
+`id` appears once across the `screens/` pages, and that every picture in `images/mockups/` is used by a screen.
 
 ## Preview locally
 
@@ -50,8 +93,8 @@ Then open <http://localhost:8080>.
 
 Upload the contents of this folder to any static host. All paths are relative, so it also works from a sub-path.
 
-The page loads the Racing Sans One, JetBrains Mono and Inter typefaces from Google Fonts.
+The pages load the Racing Sans One, JetBrains Mono and Inter typefaces from Google Fonts.
 
 ## Before going live
 
-The canonical URL, Open Graph tags, structured data, `robots.txt` and `sitemap.xml` all assume the site is served at `https://dealerdynamo.com/`. If the address differs, search and replace that URL in `index.html`, `screens.html`, `robots.txt` and `sitemap.xml`.
+The canonical URL, Open Graph tags, structured data, `robots.txt` and `sitemap.xml` all assume the site is served at `https://dealerdynamo.com/`. If the address differs, search and replace that URL in `index.html`, `screens.html`, the pages in `screens/`, `robots.txt` and `sitemap.xml`.

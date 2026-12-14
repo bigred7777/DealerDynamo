@@ -9,7 +9,7 @@ import { isAdminAreaLeft } from "../area/adminKeys";
 import { useAdminAreaPaths } from "../area/useAdminAreaPaths";
 import { ReadFailed } from "../ReadFailed";
 import { shownName } from "./peopleModel";
-import { peopleNoticeState } from "./peopleNotice";
+import { peopleNoticeState } from "./peopleNoticeState";
 import { administratorWords, inviteLeftWords, inviteWords, openPersonPage, roleWords, tooManyLine, unconfirmedInvite } from "./peopleWords";
 import { refusalKind, useInvitePerson, type WriteOutcome, type InvitedPerson } from "./peopleWrites";
 import { emailProblem, nameProblem, serverTrim } from "./personRules";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { entitlement, fakeEntitlementId, usage } from "../../test/fixtures/limits";
 import { limitCatalog } from "./limitCatalog";
-import { limitChangeSchema, normalizeCount } from "./limitChangeForm";
+import { limitChangeSchema, normalizeCount } from "./limitChangeSchema";
 import {
   buildLimitTables,
   cancelOutcome,

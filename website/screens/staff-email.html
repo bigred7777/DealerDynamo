@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff console: setting up email | Screens | Dealer Dynamo</title>
+  <meta name="description" content="Designs of the Dealer Dynamo staff console steps that set up email for a dealer with SendGrid, including sending from the dealer's own domain.">
+  <meta name="author" content="Dealer Dynamo">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#FAFAF7">
+  <link rel="canonical" href="https://dealerdynamo.com/screens/staff-email.html">
+
+  <!-- Open Graph (Facebook, LinkedIn, Slack, iMessage) -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dealer Dynamo">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="https://dealerdynamo.com/screens/staff-email.html">
+  <meta property="og:title" content="Staff console: setting up email | Screens | Dealer Dynamo">
+  <meta property="og:description" content="Designs of the Dealer Dynamo staff console steps that set up email for a dealer with SendGrid, including sending from the dealer's own domain.">
+  <meta property="og:image" content="https://dealerdynamo.com/images/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Dealer Dynamo: CRM, Websites, DMS">
+
+  <!-- X / Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Staff console: setting up email | Screens | Dealer Dynamo">
+  <meta name="twitter:description" content="Designs of the Dealer Dynamo staff console steps that set up email for a dealer with SendGrid, including sending from the dealer's own domain.">
+  <meta name="twitter:image" content="https://dealerdynamo.com/images/og-image.png">
+  <meta name="twitter:image:alt" content="Dealer Dynamo: CRM, Websites, DMS">
+
+  <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Racing+Sans+One&family=JetBrains+Mono:wght@500;600&family=Inter:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="../css/styles.css">
+</head>
+<body>
+  <div class="page" id="top">
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="brand" href="../index.html">
+          <img src="../images/logo.svg" alt="" width="32" height="32">
+          <span>Dealer Dynamo</span>
+        </a>
+        <nav class="site-nav" aria-label="Main">
+          <a href="../index.html">Home</a>
+          <a href="../screens.html" aria-current="true">Screens</a>
+          <a href="https://github.com/bigred7777/DealerDynamo">GitHub</a>
+          <a class="nav-button" href="mailto:jeffrey.grizzle@dealerdynamo.com">Licensing</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="screens">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li>
+          <li><a href="../screens.html">Screens</a></li>
+          <li><span aria-current="page">Staff console: setting up email</span></li>
+        </ol>
+      </nav>
+
+      <div class="screens-intro screens-intro-group">
+        <p class="eyebrow">Product screens</p>
+        <h1 id="staff-email-title">Staff console: setting up email</h1>
+        <p>Email follows the same pattern, either in Dealer Dynamo&#x27;s own SendGrid account or in the dealer&#x27;s own, and a dealer can send from its own domain. Select a picture to open it at full size.</p>
+      </div>
+
+      <section class="screen-group" id="staff-email" aria-labelledby="staff-email-title">
+        <h2>6 screens</h2>
+        <article class="screen" id="email-sending-domain">
+          <div class="screen-text">
+            <h3>Sending domain</h3>
+            <p>With email run by Dealer Dynamo, this step sets up the dealer&#x27;s sending address so its email is trusted and delivery results come back. It is done here, and staff can run it again.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/email-sending-domain.png">
+            <img src="../images/mockups/thumbs/email-sending-domain.jpg" alt="Step 2 of the email set-up, marked done, with the list of email and own-domain steps on the left and a Run again button." width="640" height="560" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-verify-domain">
+          <div class="screen-text">
+            <h3>Verify the dealer&#x27;s domain</h3>
+            <p>When a dealer sends from its own domain, staff see the DNS records the dealer must publish, each with a copy button and whether it was found. Here the DMARC record is missing, and the page says what to ask the dealer for.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/email-verify-domain.png">
+            <img src="../images/mockups/thumbs/email-verify-domain.jpg" alt="The verify domain step needing attention, with a warning about a missing DMARC record and a table of four DNS records for a demo domain." width="640" height="950" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-sendgrid-account">
+          <div class="screen-text">
+            <h3>Dealer&#x27;s SendGrid account</h3>
+            <p>For a dealer with its own SendGrid account, the first step asks whether that account is in the EU region, which is not supported yet. Nothing is saved until staff have the answer.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/email-sendgrid-account.png">
+            <img src="../images/mockups/thumbs/email-sendgrid-account.jpg" alt="Step 1 of the email set-up for a demo dealer with seven stores, with a question about the EU region and a warning that nothing was saved." width="640" height="650" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-sendgrid-keys">
+          <div class="screen-text">
+            <h3>SendGrid key</h3>
+            <p>Lists the eight permissions the dealer&#x27;s SendGrid API key needs, and why each is needed. Here SendGrid has accepted the key and staff can switch the connection on.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/email-sendgrid-keys.png">
+            <img src="../images/mockups/thumbs/email-sendgrid-keys.jpg" alt="Step 2 of the email set-up, a table of eight SendGrid permissions with the reason for each, and a Switch the connection on button." width="640" height="800" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-connect-account">
+          <div class="screen-text">
+            <h3>Connect the account</h3>
+            <p>Before Dealer Dynamo adds its event webhook to the dealer&#x27;s SendGrid account, a confirmation window explains what will change and that the dealer&#x27;s other webhooks are not touched.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/email-connect-account.png">
+            <img src="../images/mockups/thumbs/email-connect-account.jpg" alt="Step 3 of the email set-up, with a confirmation window asking whether to connect the dealer&#x27;s SendGrid account." width="640" height="600" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-go-live">
+          <div class="screen-text">
+            <h3>Go live for email</h3>
+            <p>A checklist of what each store needs before it sends email, and where every store stands. Staff mark the step done to sign the group off.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/email-go-live.png">
+            <img src="../images/mockups/thumbs/email-go-live.jpg" alt="Step 8 of the email set-up, a go-live checklist with three items done and seven stores waiting for staff sign-off." width="640" height="620" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+
+      <nav class="group-pager" aria-label="Other screen groups">
+        <a class="group-pager-prev" href="staff-texting.html" rel="prev"><span>Previous group</span> Staff console: setting up texting</a>
+        <a class="group-pager-next" href="staff-limits-settings.html" rel="next"><span>Next group</span> Staff console: contract limits and settings</a>
+      </nav>
+
+      <p class="screens-back"><a href="#top">Back to the top</a> <span aria-hidden="true">/</span> <a href="../screens.html">All screens</a> <span aria-hidden="true">/</span> <a href="../index.html">Home</a></p>
+    </main>
+
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <span>Free under AGPL-3.0. Commercial licenses and full acquisition available.</span>
+        <div class="footer-contact">
+          <a class="footer-label" href="mailto:jeffrey.grizzle@dealerdynamo.com?subject=Feature%20request">Feature requests</a>
+          <img src="../images/icon-arrow.svg" alt="" width="18" height="18">
+          <a href="mailto:jeffrey.grizzle@dealerdynamo.com">jeffrey.grizzle@dealerdynamo.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
