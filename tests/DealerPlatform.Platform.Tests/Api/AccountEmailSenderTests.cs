@@ -94,7 +94,7 @@ public sealed class AccountEmailSenderTests
 
     public static TheoryData<SecurityNoticeKind, string, string> Notices => new()
     {
-        { SecurityNoticeKind.TwoFactorReset, "Your DealerDynamo two-factor sign-in was reset", "Your password has not changed." },
+        { SecurityNoticeKind.TwoFactorReset, "Your DealerDynamo two-factor sign-in was reset", "and you are being signed out everywhere." },
         { SecurityNoticeKind.MadeAdministrator, "You are now an administrator on DealerDynamo", "Nothing else about your account has changed." },
     };
 
@@ -143,6 +143,8 @@ public sealed class AccountEmailSenderTests
             Assert.DoesNotContain("<a", body, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("open this link", body, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("staff", body, StringComparison.OrdinalIgnoreCase);
+            // Sessions end within a minute, not at once (fix round 1, M3).
+            Assert.DoesNotContain("have been signed out", body, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain('—', body);
         }
         AssertNothingLeaked(logs);

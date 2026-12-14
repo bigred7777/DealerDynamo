@@ -53,6 +53,9 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
     {
         public volatile bool Fail;
 
+        /// <summary>What a failing send throws (default: the production sender's provider failure).</summary>
+        public Func<Exception> Failure = () => new AccountEmailSendException("sendgrid-timeout");
+
         public readonly System.Collections.Concurrent.ConcurrentQueue<AccountEmail> Failed = new();
 
         public async Task SendAsync(AccountEmail email, CancellationToken ct)
@@ -60,7 +63,7 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
             if (Fail)
             {
                 Failed.Enqueue(email);
-                throw new AccountEmailSendException("sendgrid-timeout");
+                throw Failure();
             }
             await inner.SendAsync(email, ct);
         }
@@ -597,5 +600,123 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
         for (var i = 0; i < texts.Count; i++)
             foreach (var secret in secrets)
                 Assert.False(texts[i].Contains(secret, StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds a key, a recovery code or the address.");
+    }
+
+    // ---------------------------------------------------------------- fix round 1: no stale session may enrol (C1)
+
+    /// <summary>Whether <paramref name="response"/> clears the application cookie (an expired <c>__Host-dp</c>).</summary>
+    private static bool ClearsSessionCookie(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var cookies)
+        && cookies.Any(c => c.StartsWith(AuthSetup.ApplicationCookieName + "=", StringComparison.Ordinal)
+                            && c.Contains("expires=Thu, 01 Jan 1970", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<(bool TwoFactorEnabled, string? Key, string Stamp)> AccountNowAsync(Guid accountId) =>
+        await WithUsersAsync(async users =>
+        {
+            var account = (await users.FindByIdAsync(accountId.ToString()))!;
+            return (account.TwoFactorEnabled, await users.GetAuthenticatorKeyAsync(account), account.SecurityStamp!);
+        });
+
+    /// <summary>The person's own next password sign-in is taken through enrolment, end to end.</summary>
+    private async Task EnrolsAfresh(SignedInUser person)
+    {
+        var client = _api.NewClient();
+        var login = await TestSignIn.LoginAsync(client, person.Email, person.Password);
+        Assert.Equal((false, true), (login.RequiresTwoFactor, login.MfaEnrollmentRequired));
+        var key = await TestSignIn.GetAuthenticatorKeyAsync(client);
+        Assert.NotEqual(person.AuthenticatorKey, key);
+        _api.Time.Advance(PastRevalidation);
+        Assert.Equal(10, (await TestSignIn.VerifyAuthenticatorAsync(client, Totp.Code(key, _api.Time.GetUtcNow()))).Count);
+        await TestSignIn.RefreshAntiforgeryAsync(client);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/me")).StatusCode);
+        // And the next sign-in asks for a code from the key the person chose.
+        var again = _api.NewClient();
+        Assert.True((await TestSignIn.LoginAsync(again, person.Email, person.Password)).RequiresTwoFactor);
+    }
+
+    [Fact]
+    public async Task A_full_session_opened_before_the_reset_cannot_enrol_an_authenticator_and_is_signed_out_at_once()
+    {
+        // The reviewer's takeover: a left-behind full session, within the 60 s before its stamp is revalidated (no clock advance here).
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales");
+        var accountId = await AccountIdAsync(d, sam.UserId);
+        var second = _api.NewClient(); // a second full session of Sam's, also opened before the reset
+        _api.Time.Advance(PastRevalidation);
+        await TestSignIn.SignInWithTotpAsync(second, sam.Email, sam.Password, sam.AuthenticatorKey, _api.Time.GetUtcNow());
+        Assert.Equal(HttpStatusCode.OK, (await sam.Client.GetAsync("/api/me")).StatusCode);
+
+        await ExpectAsync(HttpStatusCode.OK, ResetAsync(admin.Client, sam.UserId));
+        var afterReset = await AccountNowAsync(accountId);
+        Assert.Equal((false, (string?)null), (afterReset.TwoFactorEnabled, afterReset.Key));
+
+        var key = await sam.Client.GetAsync("/api/account/authenticator");
+        Assert.Equal(HttpStatusCode.Unauthorized, key.StatusCode);
+        Assert.True(ClearsSessionCookie(key), "getAuthenticator did not clear the stale session's cookie.");
+        Assert.DoesNotContain("sharedKey", await key.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        var verify = await PostAsync(second, "/api/account/authenticator/verify", new { code = "123456" });
+        Assert.Equal(HttpStatusCode.Unauthorized, verify.StatusCode);
+        Assert.True(ClearsSessionCookie(verify), "verifyAuthenticator did not clear the stale session's cookie.");
+
+        // No key was created and nothing changed by those calls; both sessions are gone.
+        Assert.Equal(afterReset, await AccountNowAsync(accountId));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await sam.Client.GetAsync("/api/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await second.GetAsync("/api/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await sam.Client.GetAsync("/api/account/authenticator")).StatusCode);
+        Assert.Equal(afterReset, await AccountNowAsync(accountId));
+
+        await EnrolsAfresh(sam);
+    }
+
+    [Fact]
+    public async Task An_enrolment_restricted_session_opened_before_the_reset_cannot_enrol_either()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        // Joined, never enrolled: two password sign-ins, each restricted to enrolment, both before the reset.
+        var (userId, email) = await TestSignIn.CreateInvitedUserAsync(Sql, d.TenantId, displayName: "Nia New");
+        await TestSignIn.AcceptInviteAsync(_api.NewClient(), await TestSignIn.InviteAsync(Sql, d.TenantId, userId));
+        var first = _api.NewClient();
+        Assert.True((await TestSignIn.LoginAsync(first, email, TestSignIn.Password)).MfaEnrollmentRequired);
+        var second = _api.NewClient();
+        Assert.True((await TestSignIn.LoginAsync(second, email, TestSignIn.Password)).MfaEnrollmentRequired);
+        var accountId = await AccountIdAsync(d, userId);
+
+        await ExpectAsync(HttpStatusCode.OK, ResetAsync(admin.Client, userId));
+        var afterReset = await AccountNowAsync(accountId);
+        Assert.Null(afterReset.Key);
+
+        var key = await first.GetAsync("/api/account/authenticator");
+        Assert.Equal(HttpStatusCode.Unauthorized, key.StatusCode);
+        Assert.True(ClearsSessionCookie(key));
+        var verify = await PostAsync(second, "/api/account/authenticator/verify", new { code = "123456" });
+        Assert.Equal(HttpStatusCode.Unauthorized, verify.StatusCode);
+        Assert.True(ClearsSessionCookie(verify));
+        Assert.Equal(afterReset, await AccountNowAsync(accountId));
+
+        await EnrolsAfresh(new SignedInUser(_api.NewClient(), d.TenantId, userId, email, TestSignIn.Password, "", []));
+    }
+
+    [Fact]
+    public async Task A_notice_whose_sender_is_cancelled_or_times_out_answers_not_sent_never_500()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales");
+        var pat = await PersonAsync(d, "Pat Sales");
+        _emails.Fail = true;
+        try
+        {
+            _emails.Failure = () => new OperationCanceledException("The provider call was cancelled.");
+            Assert.False(await NoticeSentAsync(ResetAsync(admin.Client, sam.UserId)));
+            _emails.Failure = () => new TaskCanceledException("The provider call timed out.", new TimeoutException());
+            Assert.False(await NoticeSentAsync(ResetAsync(admin.Client, pat.UserId)));
+        }
+        finally
+        {
+            _emails.Fail = false;
+        }
+        Assert.Equal(2, (await AuditAsync(d.TenantId)).Count(a => a.Action == "People:TwoFactorReset"));
     }
 }

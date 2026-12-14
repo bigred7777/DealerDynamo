@@ -240,12 +240,32 @@ public static partial class AccountEndpoints
         };
     }
 
+    /// <summary>
+    /// Account recovery fix round 1 (C1): the account behind an enrollment request, or null after the stale session was signed out. The cookie's
+    /// security stamp is checked against the database now, not at the cookie's next revalidation (up to 60 s away): a session opened before a
+    /// two-factor reset (or a password reset) must never reach enrollment, because enrolling re-issues the cookie with the new stamp and would
+    /// let that old session choose the authenticator. Then only a session restricted to enrollment (issued by a password sign-in to an account
+    /// without an authenticator) may enroll: a full session of an account whose two-factor is off can only be one from before a reset.
+    /// </summary>
+    private static async Task<IdentityAccount?> EnrollingAccountAsync(HttpContext context, SignInManager<IdentityAccount> signIn)
+    {
+        var user = await signIn.ValidateSecurityStampAsync(context.User);
+        if (user is not null && (user.TwoFactorEnabled || context.User.IsMfaPending()))
+            return user;
+        await signIn.SignOutAsync();
+        LogStaleEnrollment(signIn.Logger, user?.Id);
+        return null;
+    }
+
+    private static IResult StaleSession() =>
+        Problems.Result(StatusCodes.Status401Unauthorized, ProblemTypes.Unauthenticated, "Sign in again.",
+            "This session ended because the account changed. Sign in with your password.");
+
     private static async Task<IResult> GetAuthenticatorAsync(
         HttpContext context, SignInManager<IdentityAccount> signIn, UserManager<IdentityAccount> users, IOptions<AccountLinkOptions> links)
     {
-        var user = await users.GetUserAsync(context.User);
-        if (user is null)
-            return NoTwoFactorStep();
+        if (await EnrollingAccountAsync(context, signIn) is not { } user)
+            return StaleSession();
         // Only while enrolling: an enrolled key is never shown again (re-enrollment needs a step-up flow, not built yet).
         if (user.TwoFactorEnabled)
             return AlreadyEnrolled();
@@ -269,11 +289,10 @@ public static partial class AccountEndpoints
         CodeRequest body, HttpContext context, SignInManager<IdentityAccount> signIn, UserManager<IdentityAccount> users, AccountRateLimiter limits,
         ILoggerFactory loggers)
     {
+        if (await EnrollingAccountAsync(context, signIn) is not { } user)
+            return StaleSession();
         if (Missing(body.Code))
             return Problems.Validation("A code is required.");
-        var user = await users.GetUserAsync(context.User);
-        if (user is null)
-            return NoTwoFactorStep();
         if (user.TwoFactorEnabled)
             return AlreadyEnrolled();
         if (await limits.HitAsync(context, "enroll", user.Id.ToString("N")) is { } limited)
@@ -361,6 +380,9 @@ public static partial class AccountEndpoints
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Account {AccountId} is locked out")]
     private static partial void LogLocked(ILogger logger, Guid accountId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Enrollment refused to a stale session of account {AccountId}; the session was signed out")]
+    private static partial void LogStaleEnrollment(ILogger logger, Guid? accountId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Account {AccountId} enrolled an authenticator")]
     private static partial void LogEnrolled(ILogger logger, Guid accountId);

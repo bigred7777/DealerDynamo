@@ -55,8 +55,10 @@ public sealed partial class SecurityNotices(IAccountEmailSender emails, ILogger<
             await emails.SendAsync(AccountEmail.ForSecurityNotice(kind, person.Email), CancellationToken.None);
             return true;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e)
         {
+            // Every failure, a cancellation or timeout included: the change is committed and nothing cancels this send, so the caller is told
+            // "not sent", never 500 (fix round 1, M1).
             LogNotSent(log, kind, person.UserId, person.TenantId, e.GetType().Name); // not the exception: its message may name the recipient
             return false;
         }

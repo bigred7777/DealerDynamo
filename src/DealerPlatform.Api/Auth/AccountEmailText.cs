@@ -55,7 +55,7 @@ public static class AccountEmailText
             SecurityNoticeKind.TwoFactorReset => new(
                 $"Your {Product} two-factor sign-in was reset",
                 [
-                    $"The two-factor sign-in on your {Product} account was reset. Your authenticator app and your recovery codes no longer work, and you have been signed out everywhere.",
+                    $"The two-factor sign-in on your {Product} account was reset. Your authenticator app and your recovery codes no longer work, and you are being signed out everywhere.",
                     "Your password has not changed. The next time you sign in, enter your password as usual and you will be asked to set up your authenticator app again and save new recovery codes.",
                 ],
                 null,
