@@ -92,7 +92,7 @@ function ForbiddenWrites({ onOutcome }: { onOutcome: (outcome: unknown) => void 
       });
     },
   });
-  // The five People writes (user management): none is on the allow-list, so none leaves the browser while viewing as the dealer.
+  // The six People writes (user management, and the two-factor reset): none is on the allow-list, so none leaves the browser while viewing as the dealer.
   const person = "00000000-0000-4000-8000-0000000f0002";
   const people = useAdminMutation({
     mutationFn: async (_: null, { api }) => {
@@ -102,6 +102,7 @@ function ForbiddenWrites({ onOutcome }: { onOutcome: (outcome: unknown) => void 
         api.POST("/api/admin/people/{id}/invitation", { params: { path: { id: person } } }),
         api.POST("/api/admin/people/{id}/deactivate", { params: { path: { id: person } } }),
         api.POST("/api/admin/people/{id}/reactivate", { params: { path: { id: person } } }),
+        api.POST("/api/admin/people/{id}/two-factor-reset", { params: { path: { id: person } } }),
       ]);
       throw outcomes.every((o) => o.status === "rejected" && o.reason instanceof NotWhileViewingError) ? new NotWhileViewingError() : new Error("A People write was not refused.");
     },

@@ -66,7 +66,8 @@ export function refusalKind(error: ApiError): RefusalKind {
 }
 
 /**
- * The toast for a write whose answer came after its page was left (the page can no longer say it): its `done` words when it worked; a new
+ * The toast for a write whose answer came after its page was left (the page can no longer say it): its `done` words when it worked (in
+ * `doneTone`: a warning for a two-factor reset whose email could not be sent, which still stands); a new
  * invitation whose email failed (only for `invitation`, a 502 `invite-email-failed`); not made for a definite refusal (4xx, and a 503
  * `service-unavailable`, the server's only 503 here: the People lock timed out or three deadlocks, both rolled back); otherwise
  * (no answer, or a server error, whose change may have been committed) that it could not be confirmed.
@@ -76,8 +77,9 @@ export function leftPageToast(
   name: string,
   done: string,
   invitation: boolean,
+  doneTone: "neutral" | "warn" = "neutral",
 ): { text: string; tone: "neutral" | "warn" | "bad" } {
-  if (outcome?.ok === true) return { text: done, tone: "neutral" };
+  if (outcome?.ok === true) return { text: done, tone: doneTone };
   if (outcome === undefined) return { text: refusalWords.leftUnknown(name), tone: "bad" };
   if (invitation && refusalKind(outcome.error) === "emailFailed") return { text: refusalWords.leftEmailFailed(name), tone: "warn" };
   if (outcome.error.status >= 400 && outcome.error.status < 500) return { text: refusalWords.left(name), tone: "bad" };
@@ -121,14 +123,24 @@ export function useUpdatePerson() {
   });
 }
 
-/** The writes without a body: send the invitation (send again, invite again), deactivate (withdraw), reactivate. */
-export type PersonAction = "invitation" | "deactivate" | "reactivate";
+/**
+ * The writes without a body: send the invitation (send again, invite again), deactivate (withdraw), reactivate, and reset two-factor
+ * (`POST .../two-factor-reset`, whose answer says whether the email telling the person was sent; the others answer nothing).
+ */
+export type PersonAction = "invitation" | "deactivate" | "reactivate" | "twoFactorReset";
+export type PersonNotice = components["schemas"]["AdminPersonNoticeView"];
+/** What a person action answered when it worked: the reset's notice, else nothing. */
+export type PersonActionData = PersonNotice | null;
 
 export function usePersonAction() {
   const reread = useRereadPeople();
   return useAdminMutation({
-    mutationFn: async ({ id, action }: { id: string; action: PersonAction }, { api }): Promise<WriteOutcome<null>> => {
+    mutationFn: async ({ id, action }: { id: string; action: PersonAction }, { api }): Promise<WriteOutcome<PersonActionData>> => {
       const init = { params: { path: { id } } };
+      if (action === "twoFactorReset") {
+        const { data, error, response } = await api.POST("/api/admin/people/{id}/two-factor-reset", init);
+        return response.ok && data !== undefined ? { ok: true, data } : refused(response, error);
+      }
       const { error, response } =
         action === "invitation"
           ? await api.POST("/api/admin/people/{id}/invitation", init)

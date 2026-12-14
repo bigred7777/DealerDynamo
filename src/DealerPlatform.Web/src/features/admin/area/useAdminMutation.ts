@@ -17,14 +17,15 @@ import { sessionEndReasonOf, type SessionEndReason } from "./sessionEnd";
 
 /**
  * The area's writes: a setting change, the dealer's clear of a store's value, the dealer's provider keys, and the People writes (user
- * management: invite, change, send an invitation, deactivate, reactivate). Only the setting change is on the impersonation allow-list.
+ * management: invite, change, send an invitation, deactivate, reactivate; account recovery: reset two-factor). Only the setting change is on the impersonation allow-list.
  */
 export type AdminPutPath = "/api/settings/{key}" | "/api/admin/connections/{connectionId}/secret" | "/api/admin/people/{id}";
 export type AdminPostPath =
   | "/api/admin/people"
   | "/api/admin/people/{id}/invitation"
   | "/api/admin/people/{id}/deactivate"
-  | "/api/admin/people/{id}/reactivate";
+  | "/api/admin/people/{id}/reactivate"
+  | "/api/admin/people/{id}/two-factor-reset";
 export type AdminDeletePath = "/api/settings/{key}";
 
 const areaWrites: readonly { method: "PUT" | "POST" | "DELETE"; path: string }[] = [
@@ -36,6 +37,7 @@ const areaWrites: readonly { method: "PUT" | "POST" | "DELETE"; path: string }[]
   { method: "POST", path: "/api/admin/people/{id}/invitation" },
   { method: "POST", path: "/api/admin/people/{id}/deactivate" },
   { method: "POST", path: "/api/admin/people/{id}/reactivate" },
+  { method: "POST", path: "/api/admin/people/{id}/two-factor-reset" },
 ];
 
 type AnyMedia = `${string}/${string}`;
