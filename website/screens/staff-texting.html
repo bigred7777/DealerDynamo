@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff console: setting up texting | Screens | Dealer Dynamo</title>
+  <meta name="description" content="Designs of the Dealer Dynamo staff console steps that set up texting for a dealer with its own Twilio account, from its keys to going live.">
+  <meta name="author" content="Dealer Dynamo">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#FAFAF7">
+  <link rel="canonical" href="https://dealerdynamo.com/screens/staff-texting.html">
+
+  <!-- Open Graph (Facebook, LinkedIn, Slack, iMessage) -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dealer Dynamo">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="https://dealerdynamo.com/screens/staff-texting.html">
+  <meta property="og:title" content="Staff console: setting up texting | Screens | Dealer Dynamo">
+  <meta property="og:description" content="Designs of the Dealer Dynamo staff console steps that set up texting for a dealer with its own Twilio account, from its keys to going live.">
+  <meta property="og:image" content="https://dealerdynamo.com/images/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Dealer Dynamo: CRM, Websites, DMS">
+
+  <!-- X / Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Staff console: setting up texting | Screens | Dealer Dynamo">
+  <meta name="twitter:description" content="Designs of the Dealer Dynamo staff console steps that set up texting for a dealer with its own Twilio account, from its keys to going live.">
+  <meta name="twitter:image" content="https://dealerdynamo.com/images/og-image.png">
+  <meta name="twitter:image:alt" content="Dealer Dynamo: CRM, Websites, DMS">
+
+  <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Racing+Sans+One&family=JetBrains+Mono:wght@500;600&family=Inter:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="../css/styles.css">
+</head>
+<body>
+  <div class="page" id="top">
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="brand" href="../index.html">
+          <img src="../images/logo.svg" alt="" width="32" height="32">
+          <span>Dealer Dynamo</span>
+        </a>
+        <nav class="site-nav" aria-label="Main">
+          <a href="../index.html">Home</a>
+          <a href="../screens.html" aria-current="true">Screens</a>
+          <a href="https://github.com/bigred7777/DealerDynamo">GitHub</a>
+          <a class="nav-button" href="mailto:jeffrey.grizzle@dealerdynamo.com">Licensing</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="screens">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li>
+          <li><a href="../screens.html">Screens</a></li>
+          <li><span aria-current="page">Staff console: setting up texting</span></li>
+        </ol>
+      </nav>
+
+      <div class="screens-intro screens-intro-group">
+        <p class="eyebrow">Product screens</p>
+        <h1 id="staff-texting-title">Staff console: setting up texting</h1>
+        <p>Texting is set up for each dealer in numbered steps, and each step says what it does and what completes it. These pictures follow a dealer that uses its own Twilio account. Select a picture to open it at full size.</p>
+      </div>
+
+      <section class="screen-group" id="staff-texting" aria-labelledby="staff-texting-title">
+        <h2>6 screens</h2>
+        <article class="screen" id="texting-twilio-account">
+          <div class="screen-text">
+            <h3>Twilio account</h3>
+            <p>Staff enter the dealer&#x27;s Twilio Account SID and say whether Twilio already answers STOP messages for that account. The page explains what each choice means for the dealer&#x27;s customers.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/texting-twilio-account.png">
+            <img src="../images/mockups/thumbs/texting-twilio-account.jpg" alt="Step 1 of the texting set-up, with the list of seven steps on the left and a form for the dealer&#x27;s Twilio account and its STOP replies." width="640" height="650" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-keys">
+          <div class="screen-text">
+            <h3>Twilio keys</h3>
+            <p>Staff enter the keys Dealer Dynamo uses in the dealer&#x27;s Twilio account. Twilio checks them before they are stored, and staff then switch the connection on.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/texting-keys.png">
+            <img src="../images/mockups/thumbs/texting-keys.jpg" alt="Step 2 of the texting set-up, an empty form for the Auth Token and an optional API key." width="640" height="670" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-messaging-service">
+          <div class="screen-text">
+            <h3>Messaging service</h3>
+            <p>Staff load the dealer&#x27;s Twilio messaging services and connect one that has an approved campaign and phone numbers. A confirmation window says exactly which two webhook addresses will be replaced before anything changes.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/texting-messaging-service.png">
+            <img src="../images/mockups/thumbs/texting-messaging-service.jpg" alt="Step 3 of the texting set-up, a table of three demo messaging services under a confirmation window about replacing two webhook addresses." width="640" height="780" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-choose-number">
+          <div class="screen-text">
+            <h3>Choose a number</h3>
+            <p>Staff choose which of the messaging service&#x27;s numbers a store texts from. Here the number is already used by another store, so the step needs attention and says what to do.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/texting-choose-number.png">
+            <img src="../images/mockups/thumbs/texting-choose-number.jpg" alt="Step 5 of the texting set-up marked as needing attention, with a warning and a table of three fictional 555 numbers to choose from." width="640" height="650" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-test-text">
+          <div class="screen-text">
+            <h3>Test text</h3>
+            <p>A test text goes from the store&#x27;s number to a real phone, and the step waits until the phone company reports it delivered. Staff can refresh to check.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/texting-test-text.png">
+            <img src="../images/mockups/thumbs/texting-test-text.jpg" alt="Step 6 of the texting set-up, waiting for the test text to be delivered, with when it last changed and a Refresh now button." width="640" height="620" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-go-live">
+          <div class="screen-text">
+            <h3>Go live</h3>
+            <p>Staff sign a store off for texting, and from then on it sends texts. The same step can take the store out of live again.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/texting-go-live.png">
+            <img src="../images/mockups/thumbs/texting-go-live.jpg" alt="Step 7 of the texting set-up, done, saying the store is live for texting, with a button to take it out of live." width="640" height="600" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+
+      <nav class="group-pager" aria-label="Other screen groups">
+        <a class="group-pager-prev" href="staff-dealers.html" rel="prev"><span>Previous group</span> Staff console: dealers</a>
+        <a class="group-pager-next" href="staff-email.html" rel="next"><span>Next group</span> Staff console: setting up email</a>
+      </nav>
+
+      <p class="screens-back"><a href="#top">Back to the top</a> <span aria-hidden="true">/</span> <a href="../screens.html">All screens</a> <span aria-hidden="true">/</span> <a href="../index.html">Home</a></p>
+    </main>
+
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <span>Free under AGPL-3.0. Commercial licenses and full acquisition available.</span>
+        <div class="footer-contact">
+          <a class="footer-label" href="mailto:jeffrey.grizzle@dealerdynamo.com?subject=Feature%20request">Feature requests</a>
+          <img src="../images/icon-arrow.svg" alt="" width="18" height="18">
+          <a href="mailto:jeffrey.grizzle@dealerdynamo.com">jeffrey.grizzle@dealerdynamo.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
