@@ -26,6 +26,12 @@ public class IdentityInvite
     /// <summary>The user's address when the invite was created; the account gets this address, and the invite is void if the user's address changes.</summary>
     public string Email { get; set; } = "";
 
+    /// <summary>
+    /// The person's address fingerprint when the invite was created (<c>identity.usp_CreateInviteV2</c>); null for invites made before the
+    /// person was converted, or by <c>identity.usp_CreateInvite</c>. Acceptance compares it where present.
+    /// </summary>
+    public byte[]? EmailFingerprint { get; set; }
+
     public DateTime ExpiresAt { get; set; }
 
     public DateTime? UsedAt { get; set; }
@@ -43,6 +49,7 @@ public class IdentityInviteConfiguration : IEntityTypeConfiguration<IdentityInvi
         b.HasIndex(x => x.TokenHash).IsUnique().HasDatabaseName("UX_Invite_TokenHash");
         b.HasIndex(x => new { x.TenantId, x.UserId }).HasDatabaseName("IX_Invite_Tenant_User");
         b.Property(x => x.Email).HasMaxLength(320).IsRequired();
+        b.Property(x => x.EmailFingerprint).HasColumnType("binary(32)");
         b.Property(x => x.ExpiresAt).HasColumnType("datetime2(3)").HasConversion<UtcDateTimeConverter>();
         b.Property(x => x.UsedAt).HasColumnType("datetime2(3)").HasConversion<NullableUtcDateTimeConverter>();
         b.Property(x => x.CreatedAt).HasColumnType("datetime2(3)").HasConversion<UtcDateTimeConverter>();

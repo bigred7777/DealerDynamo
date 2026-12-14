@@ -10782,6 +10782,66 @@ namespace DealerPlatform.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Platform.TenantFingerprintKey", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("ActivatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("KekId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("KeyId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("WrappedKey")
+                        .IsRequired()
+                        .HasColumnType("varbinary(512)");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_TenantFingerprintKey_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_TenantFingerprintKey_Tenant");
+
+                    b.ToTable("TenantFingerprintKey", "platform");
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Platform.TenantSetting", b =>
                 {
                     b.Property<Guid>("Id")
@@ -10860,10 +10920,23 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<byte[]>("DisplayNameEncrypted")
+                        .HasColumnType("varbinary(max)");
+
                     b.Property<string>("Email")
                         .IsRequired()
                         .HasMaxLength(320)
                         .HasColumnType("nvarchar(320)");
+
+                    b.Property<byte[]>("EmailEncrypted")
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<byte[]>("EmailFingerprint")
+                        .HasColumnType("binary(32)");
+
+                    b.Property<string>("EncryptionKeyId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.Property<string>("IdentityProviderSubject")
                         .HasMaxLength(200)
@@ -10900,6 +10973,11 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "Email")
                         .IsUnique();
+
+                    b.HasIndex("TenantId", "EmailFingerprint")
+                        .IsUnique()
+                        .HasDatabaseName("UX_User_Tenant_EmailFingerprint")
+                        .HasFilter("[EmailFingerprint] IS NOT NULL");
 
                     b.ToTable("User", "platform", t =>
                         {
