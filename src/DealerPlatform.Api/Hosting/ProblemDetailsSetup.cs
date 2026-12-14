@@ -6,13 +6,22 @@ namespace DealerPlatform.Api.Hosting;
 /// <summary>RFC 9457 problem details for every error the API returns (<c>application/problem+json</c>), carrying the correlation id.</summary>
 public static class ProblemDetailsSetup
 {
-    public static IServiceCollection AddPlatformProblemDetails(this IServiceCollection services) =>
-        services.AddProblemDetails(o => o.CustomizeProblemDetails = c =>
+    /// <summary>
+    /// Problem details with the correlation id, and (final fix S2) one answer for a request the framework cannot read: a missing, null or
+    /// wrongly typed JSON body, a query or route value of the wrong type, or a body Kestrel refuses. Route handlers throw on such a request
+    /// in every environment (<see cref="RouteHandlerOptions.ThrowOnBadRequest"/>), and <see cref="BadRequestExceptionHandler"/> answers it.
+    /// </summary>
+    public static IServiceCollection AddPlatformProblemDetails(this IServiceCollection services)
+    {
+        services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
+        services.AddExceptionHandler<BadRequestExceptionHandler>();
+        return services.AddProblemDetails(o => o.CustomizeProblemDetails = c =>
         {
             var request = c.HttpContext.RequestServices.GetService<RequestTenantContext>();
             if (request is { CorrelationId: var id } && id != Guid.Empty)
                 c.ProblemDetails.Extensions["correlationId"] = id.ToString("D");
         });
+    }
 
     /// <summary>Unhandled exceptions become a bare 500 problem: no exception text, stack or inner detail reaches the caller.</summary>
     public static WebApplication UsePlatformExceptionHandler(this WebApplication app)
@@ -42,6 +51,30 @@ public static class ProblemDetailsSetup
             if (e is ImpersonationReadOnlyException)
                 return true;
         return false;
+    }
+}
+
+/// <summary>
+/// Final fix S2: a <see cref="BadHttpRequestException"/> (the framework could not read the request) answers its own 4xx status, else 400, as
+/// a <c>validation-failed</c> problem (a 413 as <c>payload-too-large</c>) with a fixed detail. The exception's message names parameters and
+/// types and is never echoed; nothing was handled, so nothing was written. Handled here, it is not logged as an unhandled error.
+/// </summary>
+public sealed class BadRequestExceptionHandler : IExceptionHandler
+{
+    /// <summary>The detail of every such answer: fixed, whatever the exception says.</summary>
+    public const string Detail = "The request could not be read. Check that its body is the expected JSON and its parameters have the expected types.";
+
+    public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+        if (exception is not BadHttpRequestException bad)
+            return false;
+        var status = bad.StatusCode is >= 400 and < 500 ? bad.StatusCode : StatusCodes.Status400BadRequest;
+        var result = status == StatusCodes.Status413PayloadTooLarge
+            ? Problems.Result(status, ProblemTypes.PayloadTooLarge, "The body is too large.", Detail)
+            : Problems.Result(status, ProblemTypes.ValidationFailed, "The request is not valid.", Detail);
+        await result.ExecuteAsync(httpContext);
+        return true;
     }
 }
 

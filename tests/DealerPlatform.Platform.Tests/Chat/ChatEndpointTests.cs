@@ -5,6 +5,7 @@ using DealerPlatform.Api.Chat;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace DealerPlatform.Platform.Tests.Chat;
 
@@ -436,6 +437,19 @@ public sealed class ChatEndpointTests : IAsyncLifetime
             var problem = await ProblemAsync(await ListAsync(d[0], thread, query), HttpStatusCode.BadRequest, ValidationType);
             Assert.True(problem.GetProperty("errors").TryGetProperty(field, out _), $"{query}: {problem}");
         }
+
+        // Final fix S2: a value of the wrong type is a 400 validation-failed too (not a 500), with the fixed detail and no Error logged.
+        foreach (var query in new[] { "?take=abc", "?before=x1", "?after=9999999999999999999999" })
+        {
+            var response = await ListAsync(d[0], thread, query);
+            var text = await response.Content.ReadAsStringAsync();
+            var problem = await ProblemAsync(response, HttpStatusCode.BadRequest, ValidationType);
+            Assert.Equal(DealerPlatform.Api.Hosting.BadRequestExceptionHandler.Detail, problem.GetProperty("detail").GetString());
+            Assert.False(problem.TryGetProperty("errors", out _), text);
+            Assert.DoesNotContain("abc", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Int", text, StringComparison.Ordinal);
+        }
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.Level >= LogLevel.Error);
     }
 
     [Fact]
