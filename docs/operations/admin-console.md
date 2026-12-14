@@ -228,18 +228,18 @@ cannot open it, and neither can an administrator of only some of the stores.
 ### 4.1 People (user management)
 
 A dealer's administrators add and manage the dealership's own people on the "People" page of the dealer administration area (how they
-use it: the [dealer administration guide](dealer-admin.md), "People"). Staff do not manage a dealer's people: the staff console only
-creates the first administrator with the dealer and can send an administrator's invitation again from the dealer's page, under
-"Administrator invitations" ([staff console guide](staff-console.md), "Sending an administrator's invitation again"; `resendInvite`; it
-shows in the dealer's History as "DealerDynamo staff sent {name}'s invitation again"). While viewing as the dealer, staff see People and
-each person read only.
+use it: the [dealer administration guide](dealer-admin.md), "People"). Staff do not manage a dealer's people. The staff console creates
+the first administrator with the dealer, and its dealer page has "People and access" ([staff console guide](staff-console.md), "People and
+access") for a dealer that cannot help itself: staff can send an administrator's invitation again, invite a new administrator, make an
+Active person an administrator, and reset the two-factor of anyone who has joined. Nothing else: staff cannot edit names or roles,
+deactivate, reactivate or withdraw. While viewing as the dealer, staff see People and each person read only, and none of these tools
+works there.
 
-**What staff see of a dealer's people.** The staff console's dealer read (`GET /ops/tenants/{id}`, `getTenant`) carries
-`pendingAdministrators: [{userId, displayName}]`: the dealership's people who are Invited, have never joined and hold Group Admin at
-every store (invited as administrators). No address, and nothing else about the dealer's people. The dealer's page lists them, each with
-"Send invitation again" (not on a Closed dealer's page). `resendInvite` takes the dealership's People lock, as the dealer's own People writes do, so a staff re-send and
-the dealer's "Send again" for the same dealership run one at a time (503 `service-unavailable` if the lock is not granted within 10
-seconds).
+**What staff see of a dealer's people.** `GET /ops/tenants/{id}/people` (`listTenantPeople`) lists every person of the dealership with
+`userId`, `displayName`, `state` (Invited, Active, Deactivated, as the dealer reads it), `isAdministrator` and `joined` (whether they have
+a sign-in account), and nothing else: never an address or a role. It reads a Closed dealer like any other. The dealer read
+(`GET /ops/tenants/{id}`, `getTenant`) still carries `pendingAdministrators: [{userId, displayName}]` (Invited, never joined, Group Admin
+at every store); the web uses the list instead.
 
 **Endpoints** (under `/api/admin`, so the caller must be an administrator, Group Admin, at every store; none is allowed while viewing as
 the dealer):
@@ -253,6 +253,23 @@ the dealer):
 | `POST /api/admin/people/{id}/invitation` | `adminSendInvitation` | Send again (a new link; the earlier one stops working), or invite again after a withdrawal. 204. |
 | `POST /api/admin/people/{id}/deactivate` | `adminDeactivatePerson` | Deactivates a person who joined, or withdraws an invitation. 204, also when nothing changes. |
 | `POST /api/admin/people/{id}/reactivate` | `adminReactivatePerson` | Makes a deactivated person who had joined Active again, with the same roles. 204. |
+| `POST /api/admin/people/{id}/two-factor-reset` | `adminResetPersonTwoFactor` | Resets the two-factor of a colleague who joined (see "Two-factor reset" below). 200 `{noticeSent}`. The screens offer it for an Active colleague only; the endpoint also takes a Deactivated one. |
+
+**Staff endpoints** (under `/ops/tenants/{tenantId}`: operators only, with two-factor; a dealership user gets 403. The list and the three
+writes that take a reason also refuse, with 403, a request that carries the "view as" header):
+
+| Endpoint | Operation | What it does |
+|---|---|---|
+| `GET .../people` | `listTenantPeople` | The list above. Not audited. |
+| `POST .../users/{userId}/invite` | `resendInvite` | Sends an Invited person's invitation again (a new link; the earlier one stops working). 204. No reason asked. |
+| `POST .../administrators` | `inviteTenantAdministrator` | `{email, displayName, reason}`: a new Invited person with Group Admin at every store and a 7-day invitation, through the dealer's own address and name rules. 201 `{userId, invitationSent}` (false when the email failed: the invitation stands). |
+| `POST .../people/{userId}/administrator` | `makeTenantAdministrator` | `{reason}`: an Active person gets Group Admin at every store (their other roles stay). 200 `{noticeSent, alreadyAdministrator}`; for someone who already is one, `alreadyAdministrator: true` and nothing is changed, recorded or emailed. |
+| `POST .../people/{userId}/two-factor-reset` | `resetTenantPersonTwoFactor` | `{reason}`: resets the two-factor of a person who joined, Active or Deactivated. 200 `{noticeSent}`. |
+
+Every staff people write (these four) takes the dealership's People lock, as the dealer's own People writes do, so staff and the dealer's
+administrators change a dealership's people one at a time (503 `service-unavailable` if the lock is not granted within 10 seconds). Each
+refuses a Closed dealer with 409 `tenant-closed` and an unknown one with 404. The three that take a `reason` need it 1 to 500 characters
+after trimming (400 `validation-failed` otherwise, checked before anything is read).
 
 The "view as" header allow-list in the web app is twelve operations: the ten from before and the two People reads. No People write is
 on it, and the server refuses them under impersonation anyway.
@@ -275,6 +292,18 @@ on it, and the server refuses them under impersonation anyway.
   takes a lock for the dealership and then re-reads the caller from the database: a caller who is no longer an Active administrator is
   refused (403) and nothing changes. Because of that re-check, `last-administrator` cannot be reached through the screens or the API
   today (the caller is always a remaining Active administrator); it stays as an invariant inside the transaction.
+- **Two-factor reset.** It removes the person's authenticator and every recovery code, switches two-factor off on their account and
+  changes its security stamp, so every session and live chat connection of the account ends at its next check (within 60 seconds). It
+  never changes the password. At the next sign-in the person enters their password and is taken through setting up an authenticator app
+  and saving ten new recovery codes, as a new person is. It is refused for a person who never joined (409 `person-not-joined`) and, on the
+  dealer's side, for the caller themselves (409 `cannot-change-yourself`: another administrator or staff do it). It is refused as
+  `person-not-joined` too when the person's account link is broken or names a staff account; nothing changes, and an Error is logged with
+  the ids only. No key, code or token is returned, logged or audited.
+- At most **10 two-factor resets per dealership per hour**, the dealer's administrators and staff together (one counter). Over it: 429
+  `rate-limited` with `Retry-After`. A request is counted once the caller and person checks have passed, just before the reset is made
+  (a request those checks refuse, or one refused by the limit itself, is not counted; one refused afterwards because of a broken account
+  link is), and the limit fails open if Redis is down.
+  Staff invitations do not count toward the 20 invitation emails an hour.
 - Permission changes reach a signed-in person within 60 seconds (the permission cache; the change also evicts the person's cached
   permissions after it commits). A person **made** an administrator while signed in must reload the page or sign in again before
   "Administration" appears in their menu (the server lets them in within a minute; the page reads who they are once). A person who
@@ -291,17 +320,30 @@ store listed twice, nothing assigned; `administrator` when Administrator is aske
 not exist). 409 `person-address-in-use` (with `personId`), `cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending
 an invitation to someone who has joined), `person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send
 again: the new invitation stands, its email failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People
-lock was not granted within 10 seconds, or after three deadlocks in a row.
+lock was not granted within 10 seconds, or after three deadlocks in a row. A reset: 409 `person-not-joined` or `cannot-change-yourself`,
+429 over the reset limit. Staff writes also: 409 `tenant-closed` (the dealer is Closed), `person-not-active` (making an Invited or
+Deactivated person, or a withdrawn invitation, an administrator), `person-address-in-use` (with `personId`), `conflict` (the dealership has
+no administrator role), `person-not-joined` (a reset); 404 for an unknown dealer or person; for `resendInvite`, 409 when the person is
+no longer waiting for an invitation and 502 `invite-email-failed`.
 
 **History and audit.** Each change is one History entry in the dealer's words: invited (and as what), invitation sent again, invitation
 withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,
-deactivated, reactivated, with who did it; and a staff re-send as "DealerDynamo staff sent {name}'s invitation again". The People History
+deactivated, reactivated, two-factor reset ("{actor} reset {name}'s two-factor."), with who did it. Staff changes read the same with
+"DealerDynamo staff" as who: "DealerDynamo staff sent {name}'s invitation again", "DealerDynamo staff invited {name} as an
+administrator.", "DealerDynamo staff made {name} an administrator.", "DealerDynamo staff reset {name}'s two-factor." Each staff people
+write records two rows: the dealer's People row, which History shows and which holds no reason, and an `Ops:` row
+(`Ops:InviteAdministrator`, `Ops:MakeAdministrator`, `Ops:ResetTwoFactor`) holding the reason and the operator's account id, which the
+dealer never sees. The People History
 rows hold ids, role names and the Administrator flag. The ordinary change rows for the person and their roles (written for every audited
 record) hold the address, the name and, once the person has joined, their sign-in account's subject id, as for any other record, and are
 not shown in History. No token is ever audited. History shows the person's current name.
 
 **Account emails.** Invitations go through the same sender as the staff console's (section 8, "Account emails"): in development to the
-mail folder, elsewhere through the platform's own SendGrid account.
+mail folder, elsewhere through the platform's own SendGrid account. A two-factor reset and being made an administrator by staff each send
+the person a security notice through the same sender: what changed, no link, nobody named, and "If you did not expect this, contact your
+dealership's administrator or DealerDynamo straight away." It is sent after the change is committed. If it cannot be sent, the change
+stands, the answer says `noticeSent: false` (the screens say the email could not be sent), nothing is retried, and an Error is logged with
+the ids and the error type only.
 
 **What is not tested.**
 
@@ -314,23 +356,14 @@ mail folder, elsewhere through the platform's own SendGrid account.
 
 **Known gaps.**
 
-- **The only administrator is gone.** If a dealership's only Active administrator can no longer act (they left the business, or lost
-  their sign-in and recovery codes; another administrator cannot deactivate them, because there is none), nobody at the dealer can open
-  People, and the staff console has no tool to make someone an administrator. Recovery today is a database change by an engineer. The
-  dealer guide advises keeping at least two administrators. (If they never accepted their invitation, staff can send it again from the
-  dealer's page.)
-- **`resendInvite` does not refuse a Closed dealer.** The staff console hides "Administrator invitations" on a Closed dealer's page, but
-  the operation itself still sends; an invitation accepted there leads only to "You cannot use this page" (a Closed dealer's people
-  cannot use DealerDynamo).
-- **No two-factor reset.** Resetting a dealership user's two-factor (someone who lost their phone and their recovery codes) is not
-  built: the account endpoints have no re-enrollment yet. Today it is a database change by an engineer, on request through DealerDynamo.
 - Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
   if two administrators save at about the same time, the last save wins.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
 a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a
-colleague's password or two-factor (the person uses "Forgot your password?"; a lost two-factor is the known gap above). There are no seat
-limits.
+colleague's password (the person uses "Forgot your password?"). A two-factor reset still needs the person to know their password, by
+design. There is no self-service two-factor reset, and no tool to reset a staff member's two-factor. An administrator with no other
+administrator who can sign in cannot reset their own two-factor: staff do it from "People and access". There are no seat limits.
 
 ---
 
@@ -683,8 +716,8 @@ live, check these with real provider accounts (some items need only a test deale
       link: a STOP, an unsubscribe event and an unsubscribe link while a test dealer is Suspended, each recorded (and the STOP confirmed).
 - [ ] **Two Workers releasing at once.** With two Workers running, reactivate a test dealer with held leads and held texts from a new
       number, and confirm each lead appears exactly once, in arrival order, with one customer per new number.
-- [ ] **Account emails.** Invitations (from the staff console and from a dealer's People page) and password resets are sent through the
-      platform's own SendGrid account. Set
+- [ ] **Account emails.** Invitations (from the staff console and from a dealer's People page), password resets and security notices (a
+      two-factor reset, being made an administrator by staff) are sent through the platform's own SendGrid account. Set
       `Account:Email:Provider` to `SendGrid`, `Account:Email:FromAddress` to an address on a domain that account has authenticated,
       and `Account:Email:ApiKey` (Key Vault or environment, `Account__Email__ApiKey`) to a key with the **Mail Send** permission only, not
       the parent key. Optional: `Account:Email:FromName` (default `DealerDynamo`) and `Account:Email:Region` (`Global` or `Eu`, default
@@ -706,6 +739,8 @@ live, check these with real provider accounts (some items need only a test deale
           - `The account email queue stopped unexpectedly: queued account emails are no longer sent until the API restarts.` (Critical:
             restart the API)
           - `The invitation email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error)
+          - `The {Notice} security notice of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error; the change stands and
+            the screen said the email could not be sent)
           - `Account email of kind {Kind} to a recipient at {RecipientDomain} was not sent ({Code}, {ExceptionType}).` (Warning, from the
             SendGrid sender; a code of `sendgrid-http-401` or `sendgrid-http-403` means the key is wrong, revoked or lacks Mail Send)
           - `An account email of kind {Kind} was dropped: the API is shutting down.` (Warning, expected around a deploy)

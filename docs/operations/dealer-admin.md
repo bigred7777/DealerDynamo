@@ -35,8 +35,9 @@ After that, each sign-in asks for the current code from the app. A code can be u
 next one.
 
 **If you forget your password**, choose "Forgot your password?" on the sign-in page. **If you lose your authenticator app and your
-recovery codes**, contact DealerDynamo: there is no way to do it yourself, and putting it right takes DealerDynamo's engineers, so
-it can take a while.
+recovery codes**, ask another administrator of your dealership to reset your two-factor (see "Reset two-factor" under People). If no
+other administrator can, contact DealerDynamo: they can reset it for you. There is no way to do it yourself. After a reset you sign in
+with your usual password and set up your authenticator app again, as on your first sign-in, with new recovery codes.
 
 Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the eight pages and
 "Chat" (see "Chat" below). "Sign out" is at the bottom of the menu.
@@ -84,7 +85,7 @@ depends on their status:
 
 - **Invited:** "Send again" emails a new link (the earlier link stops working); "Withdraw invitation" stops the link working and moves
   them to Deactivated as "Invitation withdrawn"; "Edit".
-- **Active:** "Edit" and "Deactivate".
+- **Active:** "Edit", "Reset two-factor" and "Deactivate" (on your own page, only "Edit").
 - **Deactivated, after they had joined:** "Reactivate" makes them Active again with the same roles as before; "Edit".
 - **Invitation withdrawn:** "Invite again" emails them a new link and makes them Invited again; "Edit".
 
@@ -101,14 +102,39 @@ that tab is open in front of them; if it is in the background, they see it when 
 see it at their next action or when they come back to the tab. Their roles and history are kept. In chat, colleagues
 can still read their conversations with them but cannot send new messages.
 
+**Reset two-factor** is for an Active colleague who lost their phone or their authenticator app and their recovery codes. It asks you to
+confirm: "Their authenticator app and recovery codes stop working, and they are signed out everywhere within a minute. Their password
+does not change. The next time they sign in, they set up their authenticator app again and save new recovery codes. We email them to
+tell them. Do this only when you are sure it is really them asking." Anyone who knows their password can then set up an authenticator in
+their place, so check that the request really comes from them.
+
+- "{Name}'s two-factor is reset. They will be signed out within a minute.": done, and we emailed them.
+- "{Name}'s two-factor is reset, but the email to tell them could not be sent.": the reset stands; let them know yourself.
+- "Your dealership can reset two-factor up to 10 times an hour. Try again in about ...": the limit counts resets by your administrators
+  and by DealerDynamo together. Nothing was changed.
+
+You cannot reset your own two-factor: another administrator, or DealerDynamo, does it. History shows "{your name} reset {name}'s
+two-factor."
+
+**What your colleague experiences.** They get an email, "Your DealerDynamo two-factor sign-in was reset", saying that their authenticator
+app and recovery codes no longer work and that they are being signed out everywhere; that their password has not changed; and to contact
+your administrator or DealerDynamo straight away if they did not expect it. The email names nobody. Within a minute their session stops
+working: their next action takes them to the sign-in page (a chat page open in front of them goes there by itself shortly after), which
+says "Your session has ended. Sign in again to carry on where you were." They sign in with their usual password and are taken straight
+to "Set up your authenticator app": there is no code step, and a code from their old authenticator does not work. They scan the new QR
+code (or type the key), enter the code, and are shown ten new recovery codes to save. Their roles, conversations and history are
+unchanged.
+
 **Two rules keep your dealership safe.** You cannot deactivate yourself or switch off your own Administrator: another administrator must
 do it. And your dealership always keeps at least one active administrator: if someone is your only active administrator, their
 Administrator stays on (the page says why) until you make someone else an administrator. An invited administrator does not count until
 they have joined.
 
 **Keep at least two administrators.** If your only administrator leaves, or loses their phone and recovery codes, nobody at your
-dealership can open People to make someone else an administrator. Contact DealerDynamo: there is no quick way to do it for you today,
-and putting it right takes DealerDynamo's engineers. A second administrator can always step in.
+dealership can open People to make someone else an administrator or reset their two-factor. A second administrator can always step in.
+If none can, contact DealerDynamo: they can make someone already active at your dealership an administrator, invite a new
+administrator, send an administrator's invitation again, or reset an administrator's two-factor. Each shows in your History as done by
+"DealerDynamo staff", and the person concerned is emailed.
 
 ### Onboarding progress
 
@@ -146,7 +172,7 @@ allowance, because you pay the provider yourself.
 
 Every change to your account, newest first: settings, contract limits, provider connections and keys, your account status, staff
 viewing your area, and your people (who invited whom and as what, invitations sent again or withdrawn, names, roles and Administrator
-changed, people deactivated and reactivated). Each entry says what changed, where, when and who. The page shows the latest 50 entries; "Show more" shows up to 200.
+changed, people deactivated and reactivated, two-factor reset). Each entry says what changed, where, when and who. The page shows the latest 50 entries; "Show more" shows up to 200.
 It never shows a setting's value or a key, and it names
 people by their name, never by email address.
 
@@ -154,6 +180,11 @@ people by their name, never by email address.
 settings or to change one for you. Every time they do, History shows when the visit started and, if they ended it, when it ended. Any
 change they make shows "DealerDynamo staff" as who made it. It does not show the staff member's name; if you want to know more about a
 change, contact DealerDynamo. "DealerDynamo" on its own (without "staff") means a change the platform made by itself.
+
+When you ask DealerDynamo for help with your people (above, "Keep at least two administrators"), staff act from their own console, not
+from your area. History then shows, for example, "DealerDynamo staff invited {name} as an administrator.", "DealerDynamo staff made
+{name} an administrator.", "DealerDynamo staff reset {name}'s two-factor." or "DealerDynamo staff sent {name}'s invitation again". Staff
+record a reason for each with their name, but History does not show the reason or who it was.
 
 While viewing as you, staff can change your messaging settings and nothing else. They cannot see, enter or replace your keys, and
 they cannot clear a store's own value from your area. They can see your People page and each person's page, but cannot invite,
@@ -236,9 +267,10 @@ Contact DealerDynamo to:
 - reactivate a suspended account;
 - a new invitation link for an administrator who has not joined yet, for example if your first administrator's link expired before
   anyone else at your dealership became an administrator (DealerDynamo can send it again);
-- get back into your account if you have lost your authenticator app and your recovery codes (there is no way to do this yourself,
-  and it takes DealerDynamo's engineers, so it can take a while);
-- help if none of your administrators can sign in any more (see "Keep at least two administrators" under People);
+- reset your two-factor if you have lost your authenticator app and your recovery codes and no other administrator of your dealership
+  can do it (there is no way to do this yourself);
+- make someone an administrator, or invite a new one, if none of your administrators can sign in any more (see "Keep at least two
+  administrators" under People);
 - look into it if "the email could not be sent" keeps appearing when you invite people.
 
 Settings that show "DealerDynamo sets this." are not yours to change; ask DealerDynamo if one needs a different value.
