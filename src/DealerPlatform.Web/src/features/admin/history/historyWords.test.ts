@@ -84,15 +84,23 @@ describe("historySentence", () => {
         ["People:Reactivated", "Dana Example reactivated Sam Example."],
         ["People:Invited", "Dana Example invited Sam Example."],
         ["People:RolesChanged", "Dana Example changed Sam Example's roles."],
+        ["People:TwoFactorReset", "Dana Example reset Sam Example's two-factor."],
         ["People:Promoted", "Dana Example made a change to Sam Example (People:Promoted)."],
       ];
       for (const [action, expected] of cases) expect(about(action)).toBe(expected);
       // The staff console's re-send: an invitation sent again by DealerDynamo staff.
       expect(about("Ops:ResendInvite", {}, staffActor)).toBe("DealerDynamo staff sent Sam Example's invitation again.");
+      // Staff resetting two-factor, making an administrator and inviting one: the same sentences, with the staff actor.
+      expect(about("People:TwoFactorReset", {}, staffActor)).toBe("DealerDynamo staff reset Sam Example's two-factor.");
+      expect(about("People:MadeAdministrator", {}, staffActor)).toBe("DealerDynamo staff made Sam Example an administrator.");
+      expect(about("People:Invited", { administrator: true, after: [] }, staffActor)).toBe(
+        "DealerDynamo staff invited Sam Example as an administrator.",
+      );
       // A person not found any more, or with a blank name, is "someone".
       expect(about("People:Deactivated", { personName: null })).toBe("Dana Example deactivated someone.");
       expect(about("People:Invited", { personName: "" })).toBe("Dana Example invited someone.");
       expect(about("People:NameChanged", { personName: "   " })).toBe("Dana Example changed someone's name.");
+      expect(about("People:TwoFactorReset", { personName: null }, staffActor)).toBe("DealerDynamo staff reset someone's two-factor.");
     });
 
     it("An_invitation_says_as_what", () => {

@@ -41,6 +41,9 @@ builder.Services.AddSingleton<InvitationSender>();
 // User management Task 3: the People writes' hourly invitation limit and their cache evictions after a change.
 builder.Services.AddSingleton<PeopleInvitationLimit>();
 builder.Services.AddSingleton<PeopleCacheEvictions>();
+// Account recovery Task 1: the two-factor reset limit (dealer and staff together) and the security notice emails.
+builder.Services.AddSingleton<PeopleResetLimit>();
+builder.Services.AddSingleton<SecurityNotices>();
 // Plan 7 Task 11: in Development only, account emails go to the folder the AppHost names (for the local end-to-end tests).
 builder.Services.AddDevelopmentMailFolder(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformProblemDetails();
@@ -83,6 +86,7 @@ app.MapOpsAdoptionEndpoints();
 app.MapOpsImpersonationEndpoints();
 app.MapOpsTenantListEndpoints();
 app.MapOpsChatEndpoints();
+app.MapOpsPeopleEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
 app.MapAdminEndpoints();

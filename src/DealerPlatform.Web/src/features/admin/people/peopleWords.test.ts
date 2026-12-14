@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as words from "./peopleWords";
-import { aboutMinutes, tooManyLine } from "./peopleWords";
+import { aboutMinutes, resetTooManyLine, tooManyLine } from "./peopleWords";
 
 /** Every sentence of the People pages, with "Sam Example" for a name and 1 Dec 2026 for a day. */
 function everySentence(): string[] {
@@ -22,6 +22,9 @@ describe("peopleWords", () => {
     expect(aboutMinutes(3600)).toBe("about 60 minutes");
     expect(tooManyLine(600)).toBe("Your dealership can send up to 20 invitation emails an hour. Try again in about 10 minutes.");
     expect(tooManyLine(undefined)).toBe("Your dealership can send up to 20 invitation emails an hour. Try again later.");
+    expect(resetTooManyLine(30)).toBe("Your dealership can reset two-factor up to 10 times an hour. Try again in about a minute.");
+    expect(resetTooManyLine(720)).toBe("Your dealership can reset two-factor up to 10 times an hour. Try again in about 12 minutes.");
+    expect(resetTooManyLine(undefined)).toBe("Your dealership can reset two-factor up to 10 times an hour. Try again later.");
   });
 
   it("Is_in_the_dealers_voice", () => {

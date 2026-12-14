@@ -82,7 +82,7 @@ public sealed class InvitationSenderTests(PlatformFixture platform)
         var sent = Assert.Single(emails.Sent);
         Assert.Equal((AccountEmailKind.Invite, email), (sent.Kind, sent.To));
         Assert.StartsWith(InviteUrl + "?token=", sent.Link, StringComparison.Ordinal);
-        var token = QueryHelpers.ParseQuery(new Uri(sent.Link).Query)["token"].ToString();
+        var token = QueryHelpers.ParseQuery(new Uri(sent.Link!).Query)["token"].ToString();
         Assert.Equal(43, token.Length); // 32 bytes, base64url without padding
 
         // The prepared invitation never prints its address or token.

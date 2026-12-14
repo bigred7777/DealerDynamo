@@ -19,6 +19,12 @@ export interface PeopleWriteControls {
   refuseNextPeopleWrite: (status: number, slug: string, title?: string) => void;
   /** `count` invitation emails were already sent in this hour's window (it starts now if none was open). */
   spendInvitationEmails: (count: number) => void;
+  /** The next security notice (a two-factor reset's email) is not sent: the reset stands and answers `noticeSent: false`. */
+  failNextSecurityNotice: () => void;
+  /** `count` two-factor resets were already made in this hour's window (it starts now if none was open). */
+  spendTwoFactorResets: (count: number) => void;
+  /** The ids of the people whose two-factor was reset, oldest first. */
+  twoFactorResets: () => readonly string[];
 }
 
 export interface PeopleWriteContext {
@@ -34,6 +40,8 @@ export interface PeopleWriteContext {
 
 /** `PeopleInvitationLimit`: 20 invitation emails per dealership in a fixed one-hour window; a refused hit counts but never extends it. */
 const limit = 20;
+/** `PeopleResetLimit`: 10 two-factor resets per dealership in its own fixed one-hour window, counted after every refusal. */
+const resetLimit = 10;
 const windowMs = 60 * 60_000;
 const invitationLifeMs = 7 * 24 * 60 * 60_000;
 const guid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -99,7 +107,7 @@ interface Assignment {
 
 /**
  * The fake's People writes (`POST /api/admin/people`, `PUT /api/admin/people/{id}`, `POST .../invitation`, `.../deactivate`,
- * `.../reactivate`), in the server's order of checks (`AdminEndpoints.PeopleWrites`): the pipeline (antiforgery, view-as refused, the
+ * `.../reactivate`, `.../two-factor-reset`), in the server's order of checks (`AdminEndpoints.PeopleWrites`): the pipeline (antiforgery, view-as refused, the
  * administrator filter), the body's validation with the server's sentences, then what the server checks under its lock, then the change,
  * its history rows and the invitation email. Never more permissive than the server: what it accepts, the server accepts (addresses: the
  * page's rule plus `serverEmailProblem`, which refuses at least what the server refuses; it may refuse a few odd addresses the server
@@ -109,6 +117,9 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
   let failEmail = false;
   let refusal: { status: number; slug: string; title: string } | undefined;
   let window: { start: number; count: number } | undefined;
+  let failNotice = false;
+  let resetWindow: { start: number; count: number } | undefined;
+  const resets: string[] = [];
 
   const nowMs = () => ctx.now().getTime();
   const find = (id: string) => ctx.people.people().find((p) => same(p.id, id));
@@ -129,6 +140,20 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
       "rate-limited",
       "Too many invitations. Try again later.",
       { detail: `A dealership can send at most ${String(limit)} invitations an hour.` },
+      { "Retry-After": String(retryAfter) },
+    );
+  };
+  /** A hit of the hourly two-factor reset limit, counted only once every other check has passed; undefined when allowed. */
+  const resetHit = (): Response | undefined => {
+    if (resetWindow === undefined || nowMs() >= resetWindow.start + windowMs) resetWindow = { start: nowMs(), count: 0 };
+    resetWindow.count += 1;
+    if (resetWindow.count <= resetLimit) return undefined;
+    const retryAfter = Math.max(1, Math.ceil((resetWindow.start + windowMs - nowMs()) / 1000));
+    return problemResponse(
+      429,
+      "rate-limited",
+      "Too many two-factor resets. Try again later.",
+      { detail: `A dealership can reset two-factor at most ${String(resetLimit)} times an hour.` },
       { "Retry-After": String(retryAfter) },
     );
   };
@@ -338,6 +363,29 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
       record(person, "People:Reactivated");
       return new HttpResponse(null, { status: 204 });
     }),
+
+    // `adminResetPersonTwoFactor`: under the lock (and the caller re-check), the person, yourself, not joined (a joined Deactivated person
+    // can be reset, as on the server), then the limit; the notice is sent after the change and only says whether it went.
+    write("post", "/api/admin/people/:id/two-factor-reset", (_request, id) => {
+      const refused = takeRefusal();
+      if (refused !== undefined) return refused;
+      const person = find(id);
+      if (person === undefined) return notFound();
+      if (same(person.id, ctx.people.youId))
+        return cannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo can do it.");
+      if (!joined(person)) {
+        return problemResponse(409, "person-not-joined", "This person has not joined.", {
+          detail: "Only a person who accepted their invitation and signs in has two-factor to reset.",
+        });
+      }
+      const limited = resetHit();
+      if (limited !== undefined) return limited;
+      resets.push(person.id);
+      record(person, "People:TwoFactorReset");
+      const noticeSent = !failNotice;
+      failNotice = false;
+      return HttpResponse.json({ noticeSent });
+    }),
   ];
 
   return {
@@ -353,6 +401,14 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
         if (window === undefined || nowMs() >= window.start + windowMs) window = { start: nowMs(), count: 0 };
         window.count += count;
       },
+      failNextSecurityNotice: () => {
+        failNotice = true;
+      },
+      spendTwoFactorResets: (count) => {
+        if (resetWindow === undefined || nowMs() >= resetWindow.start + windowMs) resetWindow = { start: nowMs(), count: 0 };
+        resetWindow.count += count;
+      },
+      twoFactorResets: () => [...resets],
     },
   };
 }

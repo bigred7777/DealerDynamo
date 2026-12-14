@@ -50,7 +50,8 @@ public sealed class CapturingAccountEmailSender : IAccountEmailSender
         }
     }
 
-    /// <summary>The link of the last message of <paramref name="kind"/> sent to <paramref name="to"/>.</summary>
+    /// <summary>The link of the last message of <paramref name="kind"/> sent to <paramref name="to"/> (a security notice has none: throws).</summary>
     public string LastLink(AccountEmailKind kind, string to) =>
-        _sent.Last(e => e.Kind == kind && string.Equals(e.To, to, StringComparison.OrdinalIgnoreCase)).Link;
+        _sent.Last(e => e.Kind == kind && string.Equals(e.To, to, StringComparison.OrdinalIgnoreCase)).Link
+        ?? throw new InvalidOperationException("That message carries no link.");
 }

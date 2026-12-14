@@ -36,6 +36,18 @@ public class MigrationRoundTripTests(SqlServerFixture sql)
                 Assert.NotEmpty(all);
                 Assert.Equal(all, await accounts.Database.GetAppliedMigrationsAsync());
 
+                // Account recovery Task 1: one step down removes identity.usp_ResetTwoFactor and its security.ProcAccess row, and grants
+                // are re-applied (usp_ApplyGrants would refuse a ProcAccess row for a procedure that does not exist).
+                Assert.Equal(1, (int)(await Db.ScalarAsync(target,
+                    "SELECT COUNT(*) FROM security.ProcAccess WHERE SchemaName = N'identity' AND ProcName = N'usp_ResetTwoFactor'"))!);
+                Assert.NotNull(await Db.ScalarAsync(target, "SELECT OBJECT_ID(N'[identity].usp_ResetTwoFactor', N'P')"));
+                await accounts.GetService<IMigrator>().MigrateAsync("20261205162145_AccountStore");
+                Assert.Equal(0, (int)(await Db.ScalarAsync(target,
+                    "SELECT COUNT(*) FROM security.ProcAccess WHERE SchemaName = N'identity' AND ProcName = N'usp_ResetTwoFactor'"))!);
+                Assert.Null(await Db.ScalarAsync(target, "SELECT OBJECT_ID(N'[identity].usp_ResetTwoFactor', N'P')"));
+                Assert.Equal(1, (int)(await Db.ScalarAsync(target,
+                    "SELECT COUNT(*) FROM security.ProcAccess WHERE SchemaName = N'identity' AND ProcName = N'usp_CreateInvite'"))!);
+
                 await accounts.GetService<IMigrator>().MigrateAsync(Migration.InitialDatabase);
                 Assert.Empty(await accounts.Database.GetAppliedMigrationsAsync());
             }

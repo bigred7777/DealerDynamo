@@ -1,5 +1,6 @@
 import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
+import { emailProblem, nameProblem, serverTrim } from "../../features/admin/people/personRules";
 import { problemResponse } from "../handlers";
 
 export type TenantSummary = components["schemas"]["OpsTenantSummary"];
@@ -139,11 +140,44 @@ export function tenantDetail(overrides: Partial<TenantDetail> & { name: string }
 /** The server's clock in `fakeDealer` unless a test gives its own: 10 Dec 2026, 3 pm UTC (10 am in New York, the tests' zone). */
 export const fakeServerNow = new Date("2026-12-10T15:00:00Z");
 
+export type OpsTenantPerson = components["schemas"]["OpsTenantPerson"];
+
+/**
+ * A person of the dealer as the fake keeps them: what `listTenantPeople` returns plus the address, which the fake keeps for the
+ * "address in use" rule and never returns. Addresses are example.com ones.
+ */
+export interface OpsPersonFixture extends OpsTenantPerson {
+  email: string;
+}
+
+/** A made-up person of a dealer: Active, joined, not an administrator, with an example.com address from the name. */
+export function opsPerson(overrides: Partial<OpsPersonFixture> & { userId: string; displayName: string }): OpsPersonFixture {
+  return {
+    state: "Active",
+    isAdministrator: false,
+    joined: true,
+    email: `${overrides.displayName.toLowerCase().replace(/[^a-z0-9]+/g, ".")}@example.com`,
+    ...overrides,
+  };
+}
+
+/** One staff people write the fake received: its operation, the person (none for an invitation) and its body. */
+export interface OpsPeopleCall {
+  operation: "make" | "invite" | "reset" | "resend";
+  userId: string | undefined;
+  body: Record<string, unknown> | undefined;
+}
+
 export interface FakeDealerOptions {
   /** The server's clock, for the "trial end must be in the future" rule. Default `fakeServerNow`. */
   now?: () => Date;
   /** Milliseconds to wait before answering a status change. Default 0. */
   statusDelay?: number;
+  /**
+   * The dealer's people (`listTenantPeople`). Default: one Invited administrator per `pendingAdministrators` entry of the dealer, as
+   * the server derives that list.
+   */
+  people?: OpsPersonFixture[];
 }
 
 export interface FakeDealer {
@@ -158,7 +192,30 @@ export interface FakeDealer {
   setTenant: (next: TenantDetail) => void;
   /** Answer the next status changes with this instead of the server's rules (until set back to undefined). */
   answerStatusWith: (respond: (() => Response) | undefined) => void;
+  /** The dealer's people as the server holds them now (addresses included: the fake's own record). */
+  people: () => OpsPersonFixture[];
+  /** How many times `GET .../people` was answered for this dealer. */
+  peopleRequests: () => number;
+  /** Every staff people write received (make, invite, reset, resend), in order, answered or refused. */
+  peopleCalls: OpsPeopleCall[];
+  /**
+   * Answer the people writes with this instead of the server's rules (until set back to undefined). `operation` says which write it
+   * is; return undefined to let the fake's rules answer it.
+   */
+  answerPeopleWith: (respond: ((operation: OpsPeopleCall["operation"]) => Response | undefined | Promise<Response | undefined>) | undefined) => void;
+  /** The next make-administrator or reset notice email fails (the change stands: `noticeSent: false`). */
+  failNextNotice: () => void;
+  /** The next invitation email fails (the invitation stands: `invitationSent: false`; a resend answers 502 `invite-email-failed`). */
+  failNextInvitation: () => void;
+  /** The dealership has no administrator role (make and invite answer 409 `conflict`). */
+  setNoAdministratorRole: (none: boolean) => void;
+  /** Count `n` two-factor resets toward the hourly limit (as if the dealer's own administrators had made them). */
+  spendResets: (n: number) => void;
 }
+
+/** The server's two-factor reset limit per dealership per hour (dealer and staff together), and the fake's Retry-After. */
+export const opsResetLimit = 10;
+export const opsResetRetryAfterSeconds = 1500;
 
 const tenantStatuses = ["Trial", "Active", "Suspended", "Closed"] as const;
 
@@ -169,14 +226,36 @@ const tenantStatuses = ["Trial", "Active", "Suspended", "Closed"] as const;
  * change needs a status name (any letter case) and a reason of 1 to 500 characters after trimming (400 with `errors`); a trial end
  * only with Trial and after the server's clock (400); a Closed dealer gets 409 `tenant-closed`; otherwise the change is stored
  * (the trial end kept for Trial, cleared for every other status) and answered 204. No `If-Match` is involved.
+ *
+ * The dealer's people, with the server's rules (OpsPeopleEndpoints, account recovery Task 2): `GET .../people` lists everyone by name
+ * then id with only `{userId, displayName, state, isAdministrator, joined}` (never the address it keeps). The writes check in the
+ * server's order: the fields first (reason 1 to 500 characters after trimming; for an invitation the dealer's own name and address
+ * rules, `personRules`), then `answerPeopleWith` (standing in for the People lock: 503, or any other answer), a Closed dealer (409
+ * `tenant-closed`), the person (404), the write's own refusals (409 `person-not-active`; already an administrator: 200
+ * `{noticeSent: false, alreadyAdministrator: true}`; 409 `conflict` without an administrator role; 409 `person-address-in-use` with
+ * `personId`, the address compared trimmed and ignoring case; 409 `person-not-joined`), and last the reset limit (10 an hour with
+ * `opsResetRetryAfterSeconds`, counted only for a reset that is made). `resendInvite` answers only for the fake's own people.
  */
-export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, statusDelay = 0 }: FakeDealerOptions = {}): FakeDealer {
+export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, statusDelay = 0, people: initialPeople }: FakeDealerOptions = {}): FakeDealer {
   let tenant = initial;
+  let people: OpsPersonFixture[] =
+    initialPeople ??
+    initial.pendingAdministrators.map((pending) =>
+      opsPerson({ userId: pending.userId, displayName: pending.displayName, state: "Invited", isAdministrator: true, joined: false }),
+    );
+  let peopleCount = 0;
+  const peopleCalls: OpsPeopleCall[] = [];
+  let peopleOverride: ((operation: OpsPeopleCall["operation"]) => Response | undefined | Promise<Response | undefined>) | undefined;
+  let noticeFails = false;
+  let invitationFails = false;
+  let noAdministratorRole = false;
+  let resets = 0;
+  let nextUser = 1;
   let detailCount = 0;
   let override: (() => Response) | undefined;
   const statusBodies: StatusRequest[] = [];
   const same = (id: unknown) => typeof id === "string" && id.toLowerCase() === tenant.id.toLowerCase();
-  const handlers = [
+  const handlers: HttpHandler[] = [
     http.get("/ops/tenants/:tenantId", ({ params }) => {
       if (!same(params["tenantId"])) return undefined;
       detailCount += 1;
@@ -209,6 +288,147 @@ export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, s
       return new HttpResponse(null, { status: 204 });
     }),
   ];
+  // ------------------------------------------------------------------ people (OpsPeopleEndpoints, and resendInvite)
+
+  const readBody = async (request: Request): Promise<Record<string, unknown> | undefined> => {
+    try {
+      const body: unknown = await request.json();
+      return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const textOf = (value: unknown) => (typeof value === "string" ? value : "");
+  const invalid = (errors: Record<string, string>) =>
+    problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors });
+  const reasonError = (body: Record<string, unknown> | undefined, errors: Record<string, string>) => {
+    const reason = textOf(body?.["reason"]).trim();
+    if (reason.length === 0 || reason.length > 500) errors["reason"] = "Required, 1 to 500 characters.";
+  };
+  /** Inside the People lock: unknown dealer 404 (the handler only answers this dealer), Closed 409. */
+  const tenantRefusal = () =>
+    tenant.status === "Closed"
+      ? problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed dealership can only be viewed, never changed." })
+      : undefined;
+  const personNotFound = () => problemResponse(404, "not-found", "The person was not found.");
+  const findPerson = (id: unknown) => people.find((p) => typeof id === "string" && p.userId.toLowerCase() === id.toLowerCase());
+  const replace = (next: OpsPersonFixture) => {
+    people = people.map((p) => (p.userId === next.userId ? next : p));
+  };
+  const takeNotice = () => {
+    const sent = !noticeFails;
+    noticeFails = false;
+    return sent;
+  };
+  const takeInvitation = () => {
+    const sent = !invitationFails;
+    invitationFails = false;
+    return sent;
+  };
+  const sorted = () =>
+    [...people].sort((a, b) => a.displayName.localeCompare(b.displayName, "en") || a.userId.localeCompare(b.userId));
+  const record = async (operation: OpsPeopleCall["operation"], userId: unknown, request: Request) => {
+    const body = operation === "resend" ? undefined : await readBody(request);
+    peopleCalls.push({ operation, userId: typeof userId === "string" ? userId : undefined, body });
+    return body;
+  };
+
+  handlers.push(
+    http.get("/ops/tenants/:tenantId/people", ({ params }) => {
+      if (!same(params["tenantId"])) return undefined;
+      peopleCount += 1;
+      // Only these fields: never the address.
+      return HttpResponse.json(
+        sorted().map(({ userId, displayName, state, isAdministrator, joined }) => ({ userId, displayName, state, isAdministrator, joined })),
+      );
+    }),
+    http.post("/ops/tenants/:tenantId/people/:userId/administrator", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = await record("make", params["userId"], request);
+      const errors: Record<string, string> = {};
+      reasonError(body, errors);
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      const overridden = await peopleOverride?.("make");
+      if (overridden !== undefined) return overridden;
+      const closed = tenantRefusal();
+      if (closed !== undefined) return closed;
+      const person = findPerson(params["userId"]);
+      if (person === undefined) return personNotFound();
+      if (person.state !== "Active") {
+        return problemResponse(409, "person-not-active", "This person is not active.", {
+          detail: "Only an Active person can be made an administrator. Invite a new administrator instead.",
+        });
+      }
+      if (person.isAdministrator) return HttpResponse.json({ noticeSent: false, alreadyAdministrator: true });
+      if (noAdministratorRole) return problemResponse(409, "conflict", "This dealership has no administrator role.");
+      replace({ ...person, isAdministrator: true });
+      return HttpResponse.json({ noticeSent: takeNotice(), alreadyAdministrator: false });
+    }),
+    http.post("/ops/tenants/:tenantId/administrators", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = await record("invite", undefined, request);
+      const errors: Record<string, string> = {};
+      const emailError = emailProblem(textOf(body?.["email"]));
+      if (emailError !== undefined) errors["email"] = emailError;
+      const nameError = nameProblem(textOf(body?.["displayName"]));
+      if (nameError !== undefined) errors["displayName"] = nameError;
+      reasonError(body, errors);
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      const overridden = await peopleOverride?.("invite");
+      if (overridden !== undefined) return overridden;
+      const closed = tenantRefusal();
+      if (closed !== undefined) return closed;
+      const email = serverTrim(textOf(body?.["email"]));
+      const taken = people.find((p) => p.email.toLowerCase() === email.toLowerCase());
+      if (taken !== undefined) {
+        return problemResponse(409, "person-address-in-use", "Someone at this dealership already has this address.", { personId: taken.userId });
+      }
+      if (noAdministratorRole) return problemResponse(409, "conflict", "This dealership has no administrator role.");
+      const userId = `00000000-0000-4000-a000-${(0xf00 + nextUser).toString(16).padStart(12, "0")}`;
+      nextUser += 1;
+      people = [...people, { userId, displayName: serverTrim(textOf(body?.["displayName"])), email, state: "Invited", isAdministrator: true, joined: false }];
+      return HttpResponse.json({ userId, invitationSent: takeInvitation() }, { status: 201 });
+    }),
+    http.post("/ops/tenants/:tenantId/people/:userId/two-factor-reset", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = await record("reset", params["userId"], request);
+      const errors: Record<string, string> = {};
+      reasonError(body, errors);
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      const overridden = await peopleOverride?.("reset");
+      if (overridden !== undefined) return overridden;
+      const closed = tenantRefusal();
+      if (closed !== undefined) return closed;
+      const person = findPerson(params["userId"]);
+      if (person === undefined) return personNotFound();
+      if (!person.joined) {
+        return problemResponse(409, "person-not-joined", "This person has not joined yet.", {
+          detail: "Only a person who has joined has two-factor to reset.",
+        });
+      }
+      // Counted after every refusal (spec R10), shared with the dealer's own resets.
+      if (resets >= opsResetLimit) {
+        return problemResponse(429, "rate-limited", "Too many two-factor resets.", {}, { "Retry-After": String(opsResetRetryAfterSeconds) });
+      }
+      resets += 1;
+      return HttpResponse.json({ noticeSent: takeNotice() });
+    }),
+    http.post("/ops/tenants/:tenantId/users/:userId/invite", async ({ params, request }) => {
+      // Only for the fake's own people: a test with its own resend handler for someone else (the new-dealer page) keeps it.
+      if (!same(params["tenantId"]) || findPerson(params["userId"]) === undefined) return undefined;
+      await record("resend", params["userId"], request);
+      const overridden = await peopleOverride?.("resend");
+      if (overridden !== undefined) return overridden;
+      const closed = tenantRefusal();
+      if (closed !== undefined) return closed;
+      const person = findPerson(params["userId"]);
+      if (person === undefined) return personNotFound();
+      if (person.joined || person.state !== "Invited") return problemResponse(409, "conflict", "The user is not awaiting an invite.");
+      if (!takeInvitation()) return problemResponse(502, "invite-email-failed", "The invite email could not be sent.");
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+
   return {
     handlers,
     detailRequests: () => detailCount,
@@ -219,6 +439,24 @@ export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, s
     },
     answerStatusWith: (respond) => {
       override = respond;
+    },
+    people: () => people,
+    peopleRequests: () => peopleCount,
+    peopleCalls,
+    answerPeopleWith: (respond) => {
+      peopleOverride = respond;
+    },
+    failNextNotice: () => {
+      noticeFails = true;
+    },
+    failNextInvitation: () => {
+      invitationFails = true;
+    },
+    setNoAdministratorRole: (none) => {
+      noAdministratorRole = none;
+    },
+    spendResets: (n) => {
+      resets += n;
     },
   };
 }

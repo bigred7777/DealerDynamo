@@ -220,7 +220,7 @@ describe("checkImpersonationHeaders on a final request", () => {
     expect(isImpersonationAllowed("DELETE", "/api/settings/x")).toBe(false);
   });
 
-  it("allows the two People reads and none of the five People writes", () => {
+  it("allows the two People reads and none of the six People writes", () => {
     const id = "00000000-0000-4000-8000-0000000f0001";
     expect(isImpersonationAllowed("GET", "/api/admin/people")).toBe(true);
     expect(isImpersonationAllowed("GET", "/api/admin/people/options")).toBe(true);
@@ -229,6 +229,7 @@ describe("checkImpersonationHeaders on a final request", () => {
     expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/invitation`)).toBe(false);
     expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/deactivate`)).toBe(false);
     expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/reactivate`)).toBe(false);
+    expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/two-factor-reset`)).toBe(false);
     // There is no read of one person: the list carries everything.
     expect(isImpersonationAllowed("GET", `/api/admin/people/${id}`)).toBe(false);
   });

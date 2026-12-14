@@ -13,8 +13,15 @@ import { ReadFailed } from "../ReadFailed";
 import { EditPerson } from "./EditPerson";
 import { shownName, type Person } from "./peopleModel";
 import { statusWords } from "./personView";
-import { confirmWords, doneWords, inviteWords, personWords, refusalWords, tooManyLine } from "./peopleWords";
-import { leftPageToast, refusalKind, usePersonAction, type PersonAction, type WriteOutcome } from "./peopleWrites";
+import { confirmWords, doneWords, inviteWords, personWords, refusalWords, resetTooManyLine, tooManyLine } from "./peopleWords";
+import {
+  leftPageToast,
+  refusalKind,
+  usePersonAction,
+  type PersonAction,
+  type PersonActionData,
+  type WriteOutcome,
+} from "./peopleWrites";
 import styles from "./PersonPage.module.css";
 import { RoleSummary } from "./RoleSummary";
 import type { PeopleOptions } from "./roles";
@@ -28,7 +35,8 @@ export interface PersonPageProps {
 /**
  * One person (`/admin/people/{id}`, and `/view-as/:tenantId/people/{id}` for staff, read-only): their state, address, Administrator and
  * roles per store, and the actions their state allows (U6, U7, U9). There is no read of one person: the page reads the list and the options
- * and finds the id in the list; an id that is not there is "Person not found". Every action stays on the page and ends with a notice that
+ * and finds the id in the list; an id that is not there is "Person not found". An Active colleague (not yourself) can have their two-factor
+ * reset (account recovery R4), after a confirmation; not offered for an invitation, a deactivated person or yourself. Every action stays on the page and ends with a notice that
  * takes focus; the list is read again after each. Guards (U8) are explained before the click where the page knows (no Deactivate on
  * yourself; your own Administrator box, and the only active administrator's, cannot be switched off) and after it when the server refuses.
  */
@@ -85,6 +93,20 @@ interface Notice {
   lines: string[];
 }
 
+/** What a person action that worked says: on the page (a notice), and in a toast if the page was left before it answered. */
+interface Done {
+  tone: "good" | "warn";
+  title: string;
+  lines: string[];
+  left: string;
+  leftTone: "neutral" | "warn";
+}
+
+/** An action whose words are one sentence, the same on the page and in a toast. */
+const said = (title: string): Done => ({ tone: "good", title, lines: [], left: title, leftTone: "neutral" });
+
+type ConfirmKind = "withdraw" | "deactivate" | "twoFactorReset";
+
 interface PersonViewProps {
   person: Person;
   rows: readonly Person[];
@@ -100,14 +122,14 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
   const name = shownName(person);
   const [notice, setNotice] = useState<Notice | undefined>(undefined);
   const [editing, setEditing] = useState(false);
-  const [confirm, setConfirm] = useState<"withdraw" | "deactivate" | undefined>(undefined);
+  const [confirm, setConfirm] = useState<ConfirmKind | undefined>(undefined);
   const noticeRef = useRef<HTMLDivElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
   // Whether the open confirm dialog's action ran: then focus goes to the notice saying what it did; cancelled, back to the button that
   // opened the dialog (never to an older notice).
   const confirmRan = useRef(false);
-  const openConfirm = (which: "withdraw" | "deactivate") => {
+  const openConfirm = (which: ConfirmKind) => {
     confirmRan.current = false;
     setConfirm(which);
   };
@@ -132,7 +154,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
     setNotice((previous) => ({ id: (previous?.id ?? 0) + 1, tone, title, lines }));
   };
 
-  const refused = (outcome: Extract<WriteOutcome<null>, { ok: false }>, which: PersonAction) => {
+  const refused = (outcome: Extract<WriteOutcome<PersonActionData>, { ok: false }>, which: PersonAction) => {
     const notDone = (line: string) => {
       show("bad", refusalWords.notDone, [line]);
     };
@@ -141,16 +163,23 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
         show("warn", refusalWords.emailFailed, [refusalWords.emailFailedLine]);
         return;
       case "rateLimited":
-        show("bad", refusalWords.notSentAgain, [tooManyLine(outcome.retryAfterSeconds)]);
+        if (which === "twoFactorReset") notDone(resetTooManyLine(outcome.retryAfterSeconds));
+        else show("bad", refusalWords.notSentAgain, [tooManyLine(outcome.retryAfterSeconds)]);
         return;
       case "notInvitable":
         notDone(refusalWords.notInvitable(name));
         return;
       case "notJoined":
-        notDone(refusalWords.notJoined(name));
+        notDone(which === "twoFactorReset" ? refusalWords.resetNotJoined(name) : refusalWords.notJoined(name));
         return;
       case "cannotChangeYourself":
-        notDone(which === "deactivate" ? personWords.noDeactivateYourself : refusalWords.forbidden);
+        notDone(
+          which === "deactivate"
+            ? personWords.noDeactivateYourself
+            : which === "twoFactorReset"
+              ? refusalWords.resetYourself
+              : refusalWords.forbidden,
+        );
         return;
       case "lastAdministrator":
         notDone(refusalWords.lastAdministrator);
@@ -191,34 +220,33 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
   };
 
   /**
-   * Runs a write and says what it did. `done` is the words for success, or a function of the person as read again after the write when
-   * the words depend on what the server found (Withdraw on someone who joined meanwhile deactivates them).
+   * Runs a write and says what it did. `done` gives the words for success from what the write answered and, when the words depend on
+   * what the server found, the person as read again after it (Withdraw on someone who joined meanwhile deactivates them).
    */
-  const act = (which: PersonAction, doneOrAfter: string | ((after: Person | undefined) => string)) =>
+  const act = (which: PersonAction, done: (data: PersonActionData, after: () => Promise<Person | undefined>) => Done | Promise<Done>) =>
     runOnce(async () => {
       if (confirm !== undefined) confirmRan.current = true;
-      const fallback = typeof doneOrAfter === "string" ? doneOrAfter : doneOrAfter(undefined);
-      let outcome: WriteOutcome<null>;
+      let outcome: WriteOutcome<PersonActionData>;
       try {
         outcome = await action.mutateAsync({ id: person.id, action: which });
       } catch (error) {
         if (isSessionEnded(error) || isAdminAreaLeft(error)) return;
         if (!mounted.current) {
-          const left = leftPageToast(undefined, name, fallback, which === "invitation");
+          const left = leftPageToast(undefined, name, "", which === "invitation");
           toast.show(left.text, { tone: left.tone });
         } else show("bad", refusalWords.unconfirmed);
         return;
       } finally {
         if (mounted.current) setConfirm(undefined);
       }
-      const done = outcome.ok && typeof doneOrAfter !== "string" ? doneOrAfter(await reread()) : fallback;
+      const words = outcome.ok ? await done(outcome.data, reread) : undefined;
       if (!mounted.current) {
-        const left = leftPageToast(outcome, name, done, which === "invitation");
+        const left = leftPageToast(outcome, name, words?.left ?? "", which === "invitation", words?.leftTone);
         toast.show(left.text, { tone: left.tone });
         return;
       }
-      if (outcome.ok) show("good", done);
-      else refused(outcome, which);
+      if (!outcome.ok) refused(outcome, which);
+      else if (words !== undefined) show(words.tone, words.title, words.lines);
     });
 
   /** Withdraw's words come from the person as read again: if they joined in the meantime, the server deactivated them instead. */
@@ -227,7 +255,20 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
       ? doneWords.joinedThenDeactivated(name)
       : doneWords.withdrawn(name);
 
-  const sendAgain = () => void act("invitation", person.state === "Invited" ? doneWords.sentAgain(name) : doneWords.invitedAgain(name));
+  /** The reset stands either way; the words say whether the email telling them was sent. */
+  const resetDone = (data: PersonActionData): Done =>
+    data?.noticeSent === false
+      ? {
+          tone: "warn",
+          title: doneWords.resetNotTold(name),
+          lines: [doneWords.resetNotToldLine],
+          left: doneWords.resetNotTold(name),
+          leftTone: "warn",
+        }
+      : { tone: "good", title: doneWords.reset(name), lines: [doneWords.resetLine], left: doneWords.resetLeft(name), leftTone: "neutral" };
+
+  const sendAgain = () =>
+    void act("invitation", () => said(person.state === "Invited" ? doneWords.sentAgain(name) : doneWords.invitedAgain(name)));
   const busy = action.isPending;
   const withdrawn = person.state === "Deactivated" && person.invitationWithdrawn;
   const joinedAndDeactivated = person.state === "Deactivated" && !person.invitationWithdrawn;
@@ -306,21 +347,32 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
                   <>
                     {openEdit}
                     {!person.isYou && (
-                      <Button
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() => {
-                          openConfirm("deactivate");
-                        }}
-                      >
-                        {personWords.deactivate}
-                      </Button>
+                      <>
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => {
+                            openConfirm("twoFactorReset");
+                          }}
+                        >
+                          {personWords.resetTwoFactor}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => {
+                            openConfirm("deactivate");
+                          }}
+                        >
+                          {personWords.deactivate}
+                        </Button>
+                      </>
                     )}
                   </>
                 )}
                 {joinedAndDeactivated && (
                   <>
-                    <Button variant="primary" busy={busy} onClick={() => void act("reactivate", doneWords.reactivated(name))}>
+                    <Button variant="primary" busy={busy} onClick={() => void act("reactivate", () => said(doneWords.reactivated(name)))}>
                       {personWords.reactivate}
                     </Button>
                     {openEdit}
@@ -375,7 +427,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
               >
                 {confirmWords.withdrawKeep}
               </Button>
-              <Button variant="danger" busy={busy} onClick={() => void act("deactivate", withdrawDone)}>
+              <Button variant="danger" busy={busy} onClick={() => void act("deactivate", async (_data, after) => said(withdrawDone(await after())))}>
                 {confirmWords.withdrawConfirm}
               </Button>
             </>
@@ -402,8 +454,35 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
               >
                 {confirmWords.deactivateKeep}
               </Button>
-              <Button variant="danger" busy={busy} onClick={() => void act("deactivate", doneWords.deactivated(name))}>
+              <Button variant="danger" busy={busy} onClick={() => void act("deactivate", () => said(doneWords.deactivated(name)))}>
                 {confirmWords.deactivateConfirm}
+              </Button>
+            </>
+          }
+        />
+      )}
+      {confirm === "twoFactorReset" && (
+        <Dialog
+          title={confirmWords.resetTitle(name)}
+          description={confirmWords.resetBody}
+          busy={busy}
+          returnFocusTo={confirmFocus}
+          onClose={() => {
+            setConfirm(undefined);
+          }}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setConfirm(undefined);
+                }}
+              >
+                {confirmWords.resetKeep}
+              </Button>
+              <Button variant="danger" busy={busy} onClick={() => void act("twoFactorReset", resetDone)}>
+                {confirmWords.resetConfirm}
               </Button>
             </>
           }

@@ -154,6 +154,11 @@ export function statusChangedMessage(name: string, from: TenantStatus, target: T
   }
 }
 
+/** The help under a staff write's Reason field (status changes, People and access). */
+export const staffReasonHelp =
+  "Why you are making this change. It is kept in the dealer's history with your name. The dealer's own history shows the change " +
+  "as made by “DealerDynamo staff”.";
+
 export const trialEndMessage = "Choose a day after today, or leave it empty.";
 export const reasonMessages = { missing: "Enter a reason.", tooLong: `Use ${String(maxReasonLength)} characters or fewer.` };
 

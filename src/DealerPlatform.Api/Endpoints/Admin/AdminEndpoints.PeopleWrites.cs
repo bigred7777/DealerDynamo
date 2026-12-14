@@ -34,6 +34,11 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// accepted); a person who joined is deactivated. 204, also when already Deactivated (nothing changes, nothing recorded).</item>
 /// <item><c>POST /people/{id}/reactivate</c> [adminReactivatePerson]: a Deactivated person who joined is Active again with the same roles. 204,
 /// also when already Active; 409 <c>person-not-joined</c> for an Invited person or a withdrawn invitation.</item>
+/// <item><c>POST /people/{id}/two-factor-reset</c> [adminResetPersonTwoFactor] (account recovery Task 1, spec R4 to R10): resets the two-factor
+/// sign-in of a colleague who joined (Active or Deactivated): their authenticator and every recovery code go, two-factor is off and every session
+/// ends within the stamp revalidation (60 s); the password stays. Then a security notice is emailed. 200 <c>{noticeSent}</c> (false: the
+/// email could not be sent; the reset stands). 404 unknown id; 409 <c>cannot-change-yourself</c>, <c>person-not-joined</c> (also for a broken
+/// account link or an operator's account: nothing changes, an Error is logged with ids only); 429 over <see cref="PeopleResetLimit"/>.</item>
 /// </list>
 /// Rules shared by every write:
 /// <list type="number">
@@ -83,6 +88,9 @@ public static partial class AdminEndpoints
     /// <summary>A new person and whether their invitation email went out (if not, "Send again").</summary>
     public sealed record InvitedPersonView(PersonView Person, bool InvitationSent);
 
+    /// <summary>Account recovery: whether the security notice email about a change reached the provider (if not, the change still stands).</summary>
+    public sealed record PersonNoticeView(bool NoticeSent);
+
     /// <summary>The audit actions of People changes (<c>platform.AuditLog.Action</c>, at most 32 characters), as History returns them.</summary>
     public static class PeopleActions
     {
@@ -97,13 +105,16 @@ public static partial class AdminEndpoints
         public const string Deactivated = "People:Deactivated";
         public const string Reactivated = "People:Reactivated";
 
+        /// <summary>Account recovery Task 1: a person's two-factor was reset (by an administrator, or by staff in Task 2).</summary>
+        public const string TwoFactorReset = "People:TwoFactorReset";
+
         /// <summary>The staff console's re-send (<c>resendInvite</c>), shown as "invitation sent again" by DealerDynamo staff.</summary>
         public const string StaffResend = AuditSettings.OpsPrefix + "ResendInvite";
 
         public static readonly string[] All =
         [
             Invited, InvitationSent, InvitationWithdrawn, InvitedAgain, NameChanged, RolesChanged, MadeAdministrator, NoLongerAdministrator,
-            Deactivated, Reactivated,
+            Deactivated, Reactivated, TwoFactorReset,
         ];
 
         /// <summary>The actions whose audit row carries <see cref="PeopleAuditData"/> (role names per store).</summary>
@@ -125,6 +136,7 @@ public static partial class AdminEndpoints
         admin.MapPost("/people/{id:guid}/invitation", SendInvitationAsync).WithName("adminSendInvitation").Produces(StatusCodes.Status204NoContent);
         admin.MapPost("/people/{id:guid}/deactivate", DeactivatePersonAsync).WithName("adminDeactivatePerson").Produces(StatusCodes.Status204NoContent);
         admin.MapPost("/people/{id:guid}/reactivate", ReactivatePersonAsync).WithName("adminReactivatePerson").Produces(StatusCodes.Status204NoContent);
+        admin.MapPost("/people/{id:guid}/two-factor-reset", ResetPersonTwoFactorAsync).WithName("adminResetPersonTwoFactor").Produces<PersonNoticeView>();
     }
 
     // ---------------------------------------------------------------- the People transaction
@@ -133,15 +145,25 @@ public static partial class AdminEndpoints
     internal const int PeopleWriteAttempts = 3;
 
     /// <summary>
-    /// Runs one People write: a ReadCommitted transaction on <paramref name="db"/> that takes the dealership's People lock and re-reads the
-    /// caller (403 unless still an Active administrator), then <paramref name="work"/>, which commits the transaction itself and answers null,
-    /// or answers a problem (the transaction is then rolled back). A lock not granted in time answers 503. A deadlock (SQL error 1205: an
-    /// invitation being accepted at the same moment takes its locks in the other order) rolls everything back and runs the whole write again,
-    /// from the lock, so the next attempt sees what the other side committed; after <see cref="PeopleWriteAttempts"/> attempts it answers 503,
-    /// never 500. <paramref name="work"/> must make every decision again on each attempt (the change tracker is cleared between attempts).
+    /// Runs one People write of a dealership administrator: <see cref="PeopleLockedAsync"/>, re-reading the caller first under the lock (403
+    /// unless still an Active administrator), then <paramref name="work"/>. Busy answers <see cref="PeopleBusy"/>.
     /// </summary>
-    private static async Task<IResult?> PeopleTransactionAsync(
-        PlatformDbContext db, Guid tenantId, Guid callerId, Func<IDbContextTransaction, Task<IResult?>> work, CancellationToken ct)
+    private static Task<IResult?> PeopleTransactionAsync(
+        PlatformDbContext db, Guid tenantId, Guid callerId, Func<IDbContextTransaction, Task<IResult?>> work, CancellationToken ct) =>
+        PeopleLockedAsync(db, tenantId, async tx => await IsActiveAdministratorAsync(db, tenantId, callerId, ct) ? await work(tx) : NoLongerAdministrator(),
+            PeopleBusy, ct);
+
+    /// <summary>
+    /// Runs one People write, the dealer's (<see cref="PeopleTransactionAsync"/>) or the staff console's (account recovery Task 2): a
+    /// ReadCommitted transaction on <paramref name="db"/> that first takes the dealership's People lock, then <paramref name="work"/>, which
+    /// commits the transaction itself and answers null, or answers a problem (the transaction is then rolled back). A lock not granted in time
+    /// answers <paramref name="busy"/>. A deadlock (SQL error 1205: an invitation being accepted at the same moment takes its locks in the other
+    /// order) rolls everything back and runs the whole write again, from the lock, so the next attempt sees what the other side committed; after
+    /// <see cref="PeopleWriteAttempts"/> attempts it answers <paramref name="busy"/>, never 500. <paramref name="work"/> must make every decision
+    /// again on each attempt (the change tracker is cleared between attempts).
+    /// </summary>
+    internal static async Task<IResult?> PeopleLockedAsync(
+        PlatformDbContext db, Guid tenantId, Func<IDbContextTransaction, Task<IResult?>> work, Func<IResult> busy, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -149,19 +171,17 @@ public static partial class AdminEndpoints
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                 await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-                if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                    return NoLongerAdministrator();
                 return await work(tx);
             }
             catch (SqlException e) when (e.Number == PeopleLockBusyError)
             {
-                return PeopleBusy();
+                return busy();
             }
             catch (Exception e) when (IsDeadlock(e))
             {
                 db.ChangeTracker.Clear();
                 if (attempt >= PeopleWriteAttempts)
-                    return PeopleBusy();
+                    return busy();
             }
         }
     }
@@ -451,6 +471,67 @@ public static partial class AdminEndpoints
         return TypedResults.NoContent();
     }
 
+    // ---------------------------------------------------------------- two-factor reset
+
+    internal static async Task<IResult> ResetPersonTwoFactorAsync(
+        Guid id, HttpContext context, RequestTenantContext request, PlatformDbContext db, PeopleResetLimit limit, SecurityNotices notices,
+        ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (RefusedUnderViewAs(request) is { } refused)
+            return refused;
+        if (request.UserId is not { } callerId)
+            return TenantResolutionMiddleware.Denied();
+        var tenantId = TenantOf(request);
+
+        SecurityNoticeRecipient? recipient = null;
+        var counted = false;
+        var problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
+        {
+            if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
+                return PersonNotFound();
+            if (id == callerId)
+                return CannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo can do it.");
+            if (person.IdentityProviderSubject is null)
+                return PersonNotJoined();
+            // Counted only now (R10): after the caller re-check and every refusal, before anything is written, and once even if a deadlock
+            // makes the write run again.
+            if (!counted)
+            {
+                var hit = await limit.HitAsync(tenantId, ct);
+                if (!hit.Allowed)
+                    return PeopleResetLimit.Refused(context, hit.RetryAfter);
+                counted = true;
+            }
+
+            // The account side, on this transaction's connection: it commits or rolls back with the audit row.
+            switch (await db.ResetAsync(id, ct))
+            {
+                case TwoFactorResetOutcome.Reset:
+                    break;
+                case TwoFactorResetOutcome.NotFound:
+                    return PersonNotFound();
+                case TwoFactorResetOutcome.AccountRefused:
+                    LogResetRefused(loggers.CreateLogger(typeof(AdminEndpoints).FullName!), id, tenantId);
+                    return PersonNotJoined();
+                default:
+                    return PersonNotJoined();
+            }
+            recipient = await SecurityNotices.RecipientAsync(db, id, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
+            await AuditPersonAsync(db, id, PeopleActions.TwoFactorReset, null, ct);
+            await tx.CommitAsync(ct);
+            return null;
+        }, ct);
+        if (problem is not null)
+            return problem;
+
+        // No cache to evict: the person's permissions and status did not change; their sessions end through the security stamp.
+        return TypedResults.Ok(new PersonNoticeView(await notices.SendAsync(SecurityNoticeKind.TwoFactorReset, recipient!)));
+    }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Two-factor reset of user {UserId} in tenant {TenantId} refused: the account link is broken or names an operator account; nothing changed")]
+    internal static partial void LogResetRefused(ILogger logger, Guid userId, Guid tenantId);
+
     // ---------------------------------------------------------------- lock and guards
 
     /// <summary>The <c>sp_getapplock</c> resource of a dealership's People lock.</summary>
@@ -489,16 +570,16 @@ public static partial class AdminEndpoints
     }
 
     /// <summary>The person, tracked and read <c>WITH (UPDLOCK, ROWLOCK)</c> until the transaction ends; null when not of this dealership.</summary>
-    private static Task<User?> LockPersonAsync(PlatformDbContext db, Guid tenantId, Guid id, CancellationToken ct) =>
+    internal static Task<User?> LockPersonAsync(PlatformDbContext db, Guid tenantId, Guid id, CancellationToken ct) =>
         db.Set<User>().FromSql($"SELECT * FROM platform.[User] WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND Id = {id}").SingleOrDefaultAsync(ct);
 
     // ---------------------------------------------------------------- validation
 
     /// <summary>What the writes check assignments against: the stores, the assignable roles and the Group Admin role of the dealership.</summary>
-    private sealed record PeopleCatalog(
+    internal sealed record PeopleCatalog(
         IReadOnlyDictionary<Guid, int> StoreOrder, IReadOnlyDictionary<Guid, int> RoleOrder, IReadOnlyDictionary<Guid, string> RoleNames, Guid? GroupAdminRoleId);
 
-    private static async Task<PeopleCatalog> CatalogAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    internal static async Task<PeopleCatalog> CatalogAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
     {
         var stores = await StoresAsync(db, tenantId, ct);
         var roles = await AssignableRolesAsync(db, tenantId, ct);
@@ -604,7 +685,7 @@ public static partial class AdminEndpoints
     }
 
     /// <summary>Group Admin at every store: what the Administrator switch assigns (U2).</summary>
-    private static IEnumerable<(Guid RooftopId, Guid RoleId)> AdministratorGrants(PeopleCatalog catalog) =>
+    internal static IEnumerable<(Guid RooftopId, Guid RoleId)> AdministratorGrants(PeopleCatalog catalog) =>
         catalog.GroupAdminRoleId is { } groupAdmin ? catalog.StoreOrder.Keys.Select(store => (store, groupAdmin)) : [];
 
     // ---------------------------------------------------------------- audit and answers
@@ -615,7 +696,7 @@ public static partial class AdminEndpoints
             .Select(g => new PeopleAuditStore(g.Key, [.. g.Select(x => x.RoleId).Distinct().OrderBy(r => catalog.RoleOrder[r]).Select(r => catalog.RoleNames[r])]))];
 
     /// <summary>One People audit row for <paramref name="personId"/>, in the current transaction. Ids and role names only.</summary>
-    private static Task AuditPersonAsync(PlatformDbContext db, Guid personId, string action, PeopleAuditData? data, CancellationToken ct) =>
+    internal static Task AuditPersonAsync(PlatformDbContext db, Guid personId, string action, PeopleAuditData? data, CancellationToken ct) =>
         db.AuditActionAsync(nameof(User), personId, action, data is null ? null : JsonSerializer.Serialize(data, AuditSettings.Json), ct);
 
     /// <summary>The person as the People page shows them (<see cref="ProjectPerson"/>), read after the change.</summary>
@@ -626,7 +707,7 @@ public static partial class AdminEndpoints
         return ProjectPerson(row, callerId, await PeopleBookAsync(db, tenantId, id, ct));
     }
 
-    private static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, Guid tenantId, string email, CancellationToken ct)
+    internal static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, Guid tenantId, string email, CancellationToken ct)
     {
         var upper = email.ToUpperInvariant();
         return await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Email.ToUpper() == upper).Select(u => (Guid?)u.Id)
@@ -643,7 +724,7 @@ public static partial class AdminEndpoints
         Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.", "One or more fields are invalid.",
             new Dictionary<string, object?> { ["errors"] = errors });
 
-    private static IResult PersonNotFound() => Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The person was not found.");
+    internal static IResult PersonNotFound() => Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The person was not found.");
 
     private static IResult NoLongerAdministrator() =>
         Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "You are no longer an administrator of this dealership.",
@@ -652,6 +733,10 @@ public static partial class AdminEndpoints
     private static IResult AddressInUse(Guid personId) =>
         Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonAddressInUse, "Someone in your dealership already has this address.", null,
             new Dictionary<string, object?> { ["personId"] = personId });
+
+    internal static IResult PersonNotJoined() =>
+        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonNotJoined, "This person has not joined.",
+            "Only a person who accepted their invitation and signs in has two-factor to reset.");
 
     private static IResult NotInvitable() =>
         Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonNotInvitable, "This person already joined.",

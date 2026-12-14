@@ -67,7 +67,7 @@ async function noticeSays(text: string) {
 }
 
 describe("PersonPage", () => {
-  it("Shows_an_active_person_with_Edit_and_Deactivate", async () => {
+  it("Shows_an_active_person_with_Edit_Reset_two_factor_and_Deactivate", async () => {
     renderPerson(sam);
     expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("PeopleSam Example");
@@ -75,7 +75,7 @@ describe("PersonPage", () => {
     expect(detail("Status")).toBe("Active");
     expect(detail("Administrator")).toBe("No");
     expect(detail("Roles")).toBe("Salesperson");
-    expect(actionNames()).toEqual(["Edit", "Deactivate"]);
+    expect(actionNames()).toEqual(["Edit", "Reset two-factor", "Deactivate"]);
     expect(document.title).toContain("Sam Example");
     expect(await axe(document.body)).toHaveNoViolations();
   });
@@ -359,6 +359,14 @@ describe("PersonPage", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("Viewing_as_the_dealer_an_active_colleague_has_no_Reset_two_factor", async () => {
+    const { fake } = renderPerson(sam, { mode: "viewAs" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
+    expect(screen.getByText("While staff are viewing as you, people can't be changed here.")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(fake.requests.every((r) => r.method === "GET")).toBe(true);
+  });
+
   it("Both_pages_are_in_the_area_under_People", async () => {
     server.use(...fakeAccountServer({ kind: "dealerUser", admin: true, session: "full" }).handlers);
     server.use(
@@ -393,7 +401,7 @@ describe("PersonPage", () => {
     // Final review C5, dealer mode: the id is matched without regard to case.
     renderPerson(sam.id.toUpperCase());
     expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
-    expect(actionNames()).toEqual(["Edit", "Deactivate"]);
+    expect(actionNames()).toEqual(["Edit", "Reset two-factor", "Deactivate"]);
     expect(screen.queryByText("No one at your dealership is at this address.")).not.toBeInTheDocument();
   });
 
@@ -444,6 +452,132 @@ describe("PersonPage", () => {
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep them active" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Deactivate" })).toHaveFocus();
+    });
+  });
+
+  describe("Reset two-factor", () => {
+    const resetBody =
+      "Their authenticator app and recovery codes stop working, and they are signed out everywhere within a minute. Their password does not change. The next time they sign in, they set up their authenticator app again and save new recovery codes. We email them to tell them. Do this only when you are sure it is really them asking.";
+    const resetPath = `POST /api/admin/people/${sam.id}/two-factor-reset`;
+
+    async function confirmReset(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole("button", { name: "Reset two-factor" }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reset two-factor" }));
+    }
+
+    it("Is_offered_only_for_an_active_colleague", async () => {
+      // Yourself, invited, withdrawn and deactivated (even one who joined, whom the server could reset): not offered.
+      for (const person of [dana, ivy, old, wren, finn]) {
+        const { unmount } = renderPerson(person);
+        await screen.findByRole("heading", { level: 1, name: person.displayName });
+        expect(actionNames()).not.toContain("Reset two-factor");
+        unmount();
+      }
+      renderPerson(sam);
+      await screen.findByRole("heading", { level: 1, name: "Sam Example" });
+      expect(actionNames()).toContain("Reset two-factor");
+    });
+
+    it("Asks_first_then_says_what_happened", async () => {
+      const user = userEvent.setup();
+      const { fake } = renderPerson(sam);
+      await user.click(await screen.findByRole("button", { name: "Reset two-factor" }));
+      const dialog = screen.getByRole("dialog", { name: "Reset Sam Example's two-factor?" });
+      expect(dialog).toHaveAccessibleDescription(resetBody);
+      expect(await axe(document.body)).toHaveNoViolations();
+      await user.click(within(dialog).getByRole("button", { name: "Keep their two-factor" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(writes(fake)).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Reset two-factor" }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reset two-factor" }));
+      await noticeSays("Sam Example's two-factor is reset. They will be signed out within a minute.");
+      expect(screen.getByText("We emailed them to say so. The next time they sign in, they set up their authenticator app again.")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(writes(fake)).toEqual([resetPath]);
+      expect(fake.twoFactorResets()).toEqual([sam.id]);
+      // Nothing about them changes on the page: still active, with the same actions.
+      expect(detail("Status")).toBe("Active");
+      expect(actionNames()).toEqual(["Edit", "Reset two-factor", "Deactivate"]);
+    });
+
+    it("Says_when_the_email_could_not_be_sent_and_the_reset_stands", async () => {
+      const user = userEvent.setup();
+      const { fake } = renderPerson(sam);
+      fake.failNextSecurityNotice();
+      await confirmReset(user);
+      await noticeSays("Sam Example's two-factor is reset, but the email to tell them could not be sent.");
+      expect(
+        screen.getByText("Let them know yourself. The next time they sign in, they set up their authenticator app again."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/We emailed them/)).not.toBeInTheDocument();
+      expect(fake.twoFactorResets()).toEqual([sam.id]);
+    });
+
+    it("Each_refusal_is_explained", async () => {
+      const user = userEvent.setup();
+      const { fake } = renderPerson(sam);
+      const refusedWith = async (line: string | RegExp) => {
+        await confirmReset(user);
+        await noticeSays("This was not done.");
+        expect(screen.getByText(line)).toBeInTheDocument();
+      };
+      fake.refuseNextPeopleWrite(409, "cannot-change-yourself", "You cannot do this to yourself.");
+      await refusedWith("You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.");
+      fake.refuseNextPeopleWrite(403, "forbidden", "You are no longer an administrator of this dealership.");
+      await refusedWith("Only your dealership's administrators can change people. Nothing was changed.");
+      fake.refuseNextPeopleWrite(404, "not-found", "The person was not found.");
+      await refusedWith("This person is no longer listed. Nothing was changed.");
+      fake.refuseNextPeopleWrite(503, "service-unavailable", "Another change to your people is in progress.");
+      await refusedWith("Someone else is changing your people right now. Nothing was changed. Try again in a moment.");
+      fake.spendTwoFactorResets(10);
+      await refusedWith("Your dealership can reset two-factor up to 10 times an hour. Try again in about 60 minutes.");
+      expect(fake.twoFactorResets()).toEqual([]);
+      // A server error may have been committed: it says so, under its own title.
+      fake.refuseNextPeopleWrite(500, "server-error", "Something went wrong.");
+      await confirmReset(user);
+      await noticeSays("We could not confirm whether this was done. The page has been read again: check it before you try again.");
+    });
+
+    it("Someone_who_has_not_joined_after_all_is_explained", async () => {
+      // The stored person is an invitation (the page read them as active): the server says they have not joined.
+      const user = userEvent.setup();
+      const { fake } = renderPerson(sam);
+      await user.click(await screen.findByRole("button", { name: "Reset two-factor" }));
+      fake.people.updatePerson(sam.id, { state: "Invited", invitationExpiresAt: "2026-12-20T12:00:00Z" });
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reset two-factor" }));
+      await noticeSays("This was not done.");
+      expect(screen.getByText("Sam Example has not joined yet, so there is no two-factor to reset.")).toBeInTheDocument();
+      expect(fake.twoFactorResets()).toEqual([]);
+    });
+
+    it("Sends_once_however_often_it_is_confirmed", async () => {
+      const user = userEvent.setup();
+      const { fake } = renderPerson(sam);
+      await user.click(await screen.findByRole("button", { name: "Reset two-factor" }));
+      const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Reset two-factor" });
+      // Twice before the busy state has rendered.
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await noticeSays("Sam Example's two-factor is reset. They will be signed out within a minute.");
+      expect(writes(fake)).toEqual([resetPath]);
+      expect(fake.twoFactorResets()).toEqual([sam.id]);
+    });
+
+    it("Cancelling_returns_focus_to_Reset_two_factor_not_to_an_older_notice", async () => {
+      const user = userEvent.setup();
+      renderPerson(sam);
+      await confirmReset(user);
+      await noticeSays("Sam Example's two-factor is reset. They will be signed out within a minute.");
+      await user.click(screen.getByRole("button", { name: "Reset two-factor" }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep their two-factor" }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Reset two-factor" })).toHaveFocus();
+      });
+      await user.click(screen.getByRole("button", { name: "Reset two-factor" }));
+      await user.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Reset two-factor" })).toHaveFocus();
+      });
     });
   });
 
@@ -524,6 +658,47 @@ describe("PersonPage", () => {
       leave();
       gate.release();
       await toastSays("A new invitation was made for Ivy Example, but the email could not be sent. Open People to send it again.");
+    });
+
+    async function resetThenLeave(answer: () => Response) {
+      const user = userEvent.setup();
+      const gate = gated("post", "/api/admin/people/:id/two-factor-reset", answer);
+      renderPerson(sam, { before: [gate.handler] });
+      await user.click(await screen.findByRole("button", { name: "Reset two-factor" }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reset two-factor" }));
+      await gate.arrived;
+      leave();
+      await screen.findByRole("heading", { level: 2, name: /^Active/ });
+      gate.release();
+    }
+    /** The tone of the toast showing `text` (the toast region's announcement of it carries none). */
+    const toneOf = async (text: string) =>
+      (await screen.findAllByText(text)).map((el) => el.closest("[data-tone]")?.getAttribute("data-tone")).find((tone) => tone != null);
+
+    it("A_reset_says_it_is_done", async () => {
+      await resetThenLeave(() => HttpResponse.json({ noticeSent: true }));
+      expect(await toneOf("Sam Example's two-factor is reset.")).toBe("neutral");
+    });
+
+    it("A_reset_whose_email_failed_says_so_as_a_warning", async () => {
+      await resetThenLeave(() => HttpResponse.json({ noticeSent: false }));
+      expect(await toneOf("Sam Example's two-factor is reset, but the email to tell them could not be sent.")).toBe("warn");
+    });
+
+    it("A_reset_without_an_answer_says_it_could_not_be_confirmed", async () => {
+      await resetThenLeave(() => HttpResponse.error());
+      await toastSays(unknown);
+    });
+
+    it("A_refused_reset_says_the_change_was_not_made", async () => {
+      await resetThenLeave(() => problemResponse(429, "rate-limited", "Too many two-factor resets. Try again later."));
+      await toastSays(refused);
+    });
+
+    it("A_reset_with_a_busy_lock_says_the_change_was_not_made", async () => {
+      await resetThenLeave(() => problemResponse(503, "service-unavailable", "Another change to your people is in progress."));
+      await toastSays(refused);
+      expect(screen.queryByText(unknown)).not.toBeInTheDocument();
     });
 
     async function saveThenLeave(answer: () => Response) {

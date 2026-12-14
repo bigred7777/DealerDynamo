@@ -60,6 +60,12 @@ export function tooManyLine(retryAfterSeconds: number | undefined): string {
   return `Your dealership can send up to 20 invitation emails an hour. Try again ${when}.`;
 }
 
+/** The two-factor reset limit, and when to try again (from `Retry-After`; without one, "later"). */
+export function resetTooManyLine(retryAfterSeconds: number | undefined): string {
+  const when = retryAfterSeconds === undefined ? "later" : `in ${aboutMinutes(retryAfterSeconds)}`;
+  return `Your dealership can reset two-factor up to 10 times an hour. Try again ${when}.`;
+}
+
 /** Toasts for an invitation whose answer came after the page was left. */
 export const inviteLeftWords = {
   invited: (name: string) => `${name} is invited.`,
@@ -103,6 +109,7 @@ export const personWords = {
   edit: "Edit",
   deactivate: "Deactivate",
   reactivate: "Reactivate",
+  resetTwoFactor: "Reset two-factor",
   inviteAgain: "Invite again",
   active: "Active",
   deactivated: "Deactivated",
@@ -135,6 +142,11 @@ export const confirmWords = {
     "They can no longer sign in and are signed out within a minute. Their roles and history are kept, and you can reactivate them later.",
   deactivateConfirm: "Deactivate",
   deactivateKeep: "Keep them active",
+  resetTitle: (name: string) => `Reset ${name}'s two-factor?`,
+  resetBody:
+    "Their authenticator app and recovery codes stop working, and they are signed out everywhere within a minute. Their password does not change. The next time they sign in, they set up their authenticator app again and save new recovery codes. We email them to tell them. Do this only when you are sure it is really them asking.",
+  resetConfirm: "Reset two-factor",
+  resetKeep: "Keep their two-factor",
 } as const;
 
 export const doneWords = {
@@ -145,6 +157,13 @@ export const doneWords = {
   joinedThenDeactivated: (name: string) => `${name} had already joined, so they are now deactivated. They will be signed out within a minute.`,
   deactivated: (name: string) => `${name} is deactivated. They will be signed out within a minute.`,
   reactivated: (name: string) => `${name} is active again, with the same roles as before.`,
+  reset: (name: string) => `${name}'s two-factor is reset. They will be signed out within a minute.`,
+  resetLine: "We emailed them to say so. The next time they sign in, they set up their authenticator app again.",
+  /** The reset stands, but the email telling them could not be sent. */
+  resetNotTold: (name: string) => `${name}'s two-factor is reset, but the email to tell them could not be sent.`,
+  resetNotToldLine: "Let them know yourself. The next time they sign in, they set up their authenticator app again.",
+  /** After the page was left. */
+  resetLeft: (name: string) => `${name}'s two-factor is reset.`,
 } as const;
 
 export const refusalWords = {
@@ -153,6 +172,8 @@ export const refusalWords = {
   emailFailedLine: "Try Send again later.",
   notInvitable: (name: string) => `${name} has already joined, so there is no invitation to send.`,
   notJoined: (name: string) => `${name} never joined, so they cannot be reactivated. Use Invite again instead.`,
+  resetNotJoined: (name: string) => `${name} has not joined yet, so there is no two-factor to reset.`,
+  resetYourself: "You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.",
   lastAdministrator:
     "Your dealership needs at least one active administrator, so nothing was changed. Make someone else an administrator first.",
   forbidden: "Only your dealership's administrators can change people. Nothing was changed.",

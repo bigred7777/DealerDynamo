@@ -222,4 +222,63 @@ describe("fake People writes", () => {
       "People:InvitationWithdrawn",
     ]);
   });
+  describe("two-factor reset", () => {
+    const reset = (id: string, headers: Record<string, string> = {}) =>
+      send("POST", `/api/admin/people/${id}/two-factor-reset`, undefined, headers);
+
+    it("Resets_a_joined_person_records_it_and_says_whether_the_notice_went", async () => {
+      const fake = withFake();
+      const done = await reset(sam.id);
+      expect([done.status, done.body]).toEqual([200, { noticeSent: true }]);
+      fake.failNextSecurityNotice();
+      // As the server: a person who joined and was then deactivated can be reset too.
+      expect((await reset(finn.id)).body).toEqual({ noticeSent: false });
+      expect((await reset(sam.id)).body).toEqual({ noticeSent: true });
+      expect(fake.twoFactorResets()).toEqual([sam.id, finn.id, sam.id]);
+      // Nothing on the list changes.
+      expect(fake.people.people().find((p) => p.id === sam.id)).toEqual(sam);
+      const history = await send("GET", "/api/admin/history");
+      expect((history.body as unknown as { action: string; actor: string; person: unknown }[]).slice(0, 2)).toMatchObject([
+        { what: "Person", action: "People:TwoFactorReset", entityType: "User", actor: "Dana Example", person: { personId: sam.id, personName: "Sam Example" } },
+        { action: "People:TwoFactorReset", person: { personId: finn.id, personName: "Finn Example" } },
+      ]);
+    });
+
+    it("Refusals_in_the_servers_order_and_only_a_reset_that_passes_every_check_counts", async () => {
+      const fake = withFake();
+      // The lock or the caller re-check come first, before the person is looked up.
+      fake.refuseNextPeopleWrite(403, "forbidden", "You are no longer an administrator of this dealership.");
+      expect((await reset(fakePersonId(99))).status).toBe(403);
+      fake.refuseNextPeopleWrite(503, "service-unavailable", "Another change to your people is in progress.");
+      expect((await reset(defaultAdministrator.id)).status).toBe(503);
+      expect((await reset(fakePersonId(99))).status).toBe(404);
+      expect((await reset("not-an-id")).status).toBe(404);
+      const self = await reset(defaultAdministrator.id);
+      expect([self.status, typeOf(self.body), self.body?.["detail"]]).toEqual([
+        409,
+        "cannot-change-yourself",
+        "You cannot reset your own two-factor. Another administrator or DealerDynamo can do it.",
+      ]);
+      expect([(await reset(ivy.id)).status, typeOf((await reset(wren.id)).body)]).toEqual([409, "person-not-joined"]);
+      expect(typeOf((await reset(ivy.id)).body)).toBe("person-not-joined");
+      // None of those used the limit; the invitation limit is another window.
+      fake.spendInvitationEmails(20);
+      fake.spendTwoFactorResets(9);
+      expect((await reset(sam.id)).status).toBe(200);
+      const limited = await reset(sam.id);
+      expect([limited.status, typeOf(limited.body), limited.headers.get("Retry-After")]).toEqual([429, "rate-limited", "3600"]);
+      // Over the limit, the checks before it still answer first.
+      expect(typeOf((await reset(wren.id)).body)).toBe("person-not-joined");
+      expect(fake.twoFactorResets()).toEqual([sam.id]);
+    });
+
+    it("Is_refused_under_view_as_and_for_a_non_administrator", async () => {
+      const fake = withFake({ caller: "operator", sessions: [liveSession(1)] });
+      const viewing = await reset(sam.id, { "X-Impersonate-Tenant": tenantId, "X-Impersonation-Session": fakeSessionId(1) });
+      expect(viewing.status).toBe(403);
+      fake.setCaller("dealerUser");
+      expect((await reset(sam.id)).status).toBe(403);
+      expect(fake.twoFactorResets()).toEqual([]);
+    });
+  });
 });
