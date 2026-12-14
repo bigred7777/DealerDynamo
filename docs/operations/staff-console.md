@@ -98,13 +98,14 @@ who can sign in: the reason you give and the dealer's History are the control. I
 You see names only: never an email address or a person's roles.
 
 **Reasons.** "Invite an administrator", "Make administrator" and "Reset two-factor" each open a window that asks for a **reason** (1 to
-500 characters). The reason is recorded with your name in the staff audit record. The dealer never sees the reason or which staff member
-acted: their History shows the change as made by "DealerDynamo staff". The people concerned are emailed (below); the emails name no
-staff member. "Send invitation again" asks for no reason.
+500 characters). The reason is kept in DealerDynamo's own audit record with your staff account. The dealer never sees the reason or which
+staff member acted: their History shows the change as made by "DealerDynamo staff". The people concerned are emailed (below); the emails
+name no staff member. "Send invitation again" asks for no reason.
 
-What each action says when it is done is shown at the top of the section, and the table is read again. If the table was out of date
-(for example the person was deactivated by the dealer a moment ago), the window closes, the section says what happened and the table is
-read again. Other refusals stay in the window with what you typed.
+What "Invite an administrator", "Make administrator" and "Reset two-factor" say when done is shown at the top of the section, and the
+table is read again ("Send invitation again" answers on its own line, below). If the table was out of date (for example the person was
+deactivated by the dealer a moment ago), the window closes, the section says what happened and the table is read again. Other refusals
+stay in the window with what you typed.
 
 #### Invite an administrator
 

@@ -140,9 +140,9 @@ Recorded with the end-to-end tests and guides (14 Dec 2026). Earlier sections ar
 - **Sessions after a reset.** Besides the security stamp, the two enrollment endpoints check the session's stamp against the database
   and, for an account without two-factor, take only the restricted session that a password sign-in gives an account that must set up an
   authenticator. So a session open before the reset cannot set up a new authenticator in the 60 seconds before its stamp is checked.
-- **Audit.** Each staff people write records two rows: the dealer's People row, which History shows as "DealerDynamo staff" and which
-  holds no reason, and an `Ops:` row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`, `Ops:ResetTwoFactor`) holding the reason and
-  the operator.
+- **Audit.** Each of the three staff writes that take a reason records two rows: the dealer's People row, which History shows as
+  "DealerDynamo staff" and which holds no reason, and an `Ops:` row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`,
+  `Ops:ResetTwoFactor`) holding the reason and the operator.
 - **Send invitation again** (`resendInvite`) now runs as the other staff people writes do (People lock, deadlocks retried) and refuses a
   Closed dealer with 409 `tenant-closed`. It still asks for no reason.
 - **The staff list** shows a person whose invitation was withdrawn before they joined as "Invitation withdrawn", and lists the

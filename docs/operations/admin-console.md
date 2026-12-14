@@ -300,9 +300,9 @@ on it, and the server refuses them under impersonation anyway.
   `person-not-joined` too when the person's account link is broken or names a staff account; nothing changes, and an Error is logged with
   the ids only. No key, code or token is returned, logged or audited.
 - At most **10 two-factor resets per dealership per hour**, the dealer's administrators and staff together (one counter). Over it: 429
-  `rate-limited` with `Retry-After`. A request is counted once the caller and person checks have passed, just before the reset is made
-  (a request those checks refuse, or one refused by the limit itself, is not counted; one refused afterwards because of a broken account
-  link is), and the limit fails open if Redis is down.
+  `rate-limited` with `Retry-After`. A request is counted once the caller and person checks have passed, just before the reset is made:
+  a request those checks refuse is not counted; one the limit refuses is counted but never extends the window; one refused afterwards
+  because of a broken account link is counted. The limit fails open if Redis is down.
   Staff invitations do not count toward the 20 invitation emails an hour.
 - Permission changes reach a signed-in person within 60 seconds (the permission cache; the change also evicts the person's cached
   permissions after it commits). A person **made** an administrator while signed in must reload the page or sign in again before
@@ -330,10 +330,11 @@ no longer waiting for an invitation and 502 `invite-email-failed`.
 withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,
 deactivated, reactivated, two-factor reset ("{actor} reset {name}'s two-factor."), with who did it. Staff changes read the same with
 "DealerDynamo staff" as who: "DealerDynamo staff sent {name}'s invitation again", "DealerDynamo staff invited {name} as an
-administrator.", "DealerDynamo staff made {name} an administrator.", "DealerDynamo staff reset {name}'s two-factor." Each staff people
-write records two rows: the dealer's People row, which History shows and which holds no reason, and an `Ops:` row
-(`Ops:InviteAdministrator`, `Ops:MakeAdministrator`, `Ops:ResetTwoFactor`) holding the reason and the operator's account id, which the
-dealer never sees. The People History
+administrator.", "DealerDynamo staff made {name} an administrator.", "DealerDynamo staff reset {name}'s two-factor." Each of the three
+staff writes that take a reason records two rows: the dealer's People row, which History shows and which holds no reason, and an `Ops:`
+row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`, `Ops:ResetTwoFactor`) holding the reason and the operator's account id, which
+History does not show. A staff re-send is recorded as `Ops:ResendInvite`, with the operator's account id in its data and no reason, which
+History shows as "DealerDynamo staff sent {name}'s invitation again". The People History
 rows hold ids, role names and the Administrator flag. The ordinary change rows for the person and their roles (written for every audited
 record) hold the address, the name and, once the person has joined, their sign-in account's subject id, as for any other record, and are
 not shown in History. No token is ever audited. History shows the person's current name.

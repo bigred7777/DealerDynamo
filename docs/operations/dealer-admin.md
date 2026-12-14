@@ -183,8 +183,10 @@ change, contact DealerDynamo. "DealerDynamo" on its own (without "staff") means 
 
 When you ask DealerDynamo for help with your people (above, "Keep at least two administrators"), staff act from their own console, not
 from your area. History then shows, for example, "DealerDynamo staff invited {name} as an administrator.", "DealerDynamo staff made
-{name} an administrator.", "DealerDynamo staff reset {name}'s two-factor." or "DealerDynamo staff sent {name}'s invitation again". Staff
-record a reason for each with their name, but History does not show the reason or who it was.
+{name} an administrator.", "DealerDynamo staff reset {name}'s two-factor." or "DealerDynamo staff sent {name}'s invitation again". To
+invite an administrator, make someone an administrator or reset two-factor, staff must give a reason, which DealerDynamo keeps in its own
+records with the staff account that acted; sending an invitation again asks for no reason. History never shows a reason or which staff
+member acted.
 
 While viewing as you, staff can change your messaging settings and nothing else. They cannot see, enter or replace your keys, and
 they cannot clear a store's own value from your area. They can see your People page and each person's page, but cannot invite,
