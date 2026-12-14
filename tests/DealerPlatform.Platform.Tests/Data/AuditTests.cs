@@ -5,6 +5,7 @@ using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Fi;
 using DealerPlatform.Data.Interceptors;
+using DealerPlatform.Data.Parts;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Sales;
 using DealerPlatform.Data.Tenancy;
@@ -18,6 +19,11 @@ public class AuditProbe : TenantEntity, ISoftDeletable, IAudited
 {
     public string Name { get; set; } = "";
     public bool IsDeleted { get; set; }
+
+    /// <summary>Named like a person's columns (people data encryption, Task 2): only <see cref="User"/>'s are redacted, never another entity's.</summary>
+    public string? Email { get; set; }
+
+    public string? DisplayName { get; set; }
 }
 
 public class NotAudited : TenantEntity
@@ -80,7 +86,8 @@ public class AuditTests(PlatformFixture platform) : IAsyncLifetime
                         TenantId uniqueidentifier NOT NULL, Id uniqueidentifier NOT NULL PRIMARY KEY NONCLUSTERED,
                         CreatedAt datetime2(3) NOT NULL, UpdatedAt datetime2(3) NOT NULL,
                         CreatedBy uniqueidentifier NULL, UpdatedBy uniqueidentifier NULL,
-                        RowVersion rowversion NOT NULL, Name nvarchar(100) NOT NULL, IsDeleted bit NOT NULL DEFAULT 0);
+                        RowVersion rowversion NOT NULL, Name nvarchar(100) NOT NULL, IsDeleted bit NOT NULL DEFAULT 0,
+                        Email nvarchar(320) NULL, DisplayName nvarchar(200) NULL);
                 """;
             await cmd.ExecuteNonQueryAsync();
         }
@@ -236,6 +243,105 @@ public class AuditTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain("EncryptionKeyId", rows[0].AfterJson);
         Assert.Equal(["ConsentAt"], Keys(rows[1].AfterJson));
         Assert.Equal(["ConsentAt"], Keys(rows[1].BeforeJson));
+    }
+
+    [Fact]
+    public async Task A_persons_insert_update_and_delete_rows_hold_markers_never_values()
+    {
+        var (t, _) = await TenantAsync();
+        var tag = Unique();
+        var email = $"pia.{tag}@example.com";
+        var user = await TestPeople.NewAsync(Sql, t, email, "Pia Audit" + tag);
+        await using (var db = As(t))
+        {
+            db.Add(user);
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = As(t))
+        {
+            var person = await db.Set<User>().SingleAsync(u => u.Id == user.Id);
+            person.Email = $"pia.other.{tag}@example.com";
+            person.DisplayName = "Pia Renamed" + tag;
+            person.Status = UserStatus.Disabled;
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = As(t))
+        {
+            db.Remove(await db.Set<User>().SingleAsync(u => u.Id == user.Id));
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var rows = (await LogsAsync(read, "User")).Where(a => a.EntityId == user.Id).ToList();
+        Assert.Equal(["Insert", "Update", "Delete"], rows.Select(a => a.Action));
+
+        var inserted = JsonDocument.Parse(rows[0].AfterJson!).RootElement;
+        Assert.Equal(AuditSettings.SetMarker, inserted.GetProperty("Email").GetString());
+        Assert.Equal(AuditSettings.SetMarker, inserted.GetProperty("DisplayName").GetString());
+        Assert.Equal(JsonValueKind.Null, inserted.GetProperty("IdentityProviderSubject").ValueKind); // unlinked: nothing to say, as before
+        Assert.Equal("Invited", inserted.GetProperty("Status").GetString());
+
+        Assert.Equal(["DisplayName", "Email", "Status"], Keys(rows[1].BeforeJson).Order());
+        foreach (var json in new[] { rows[1].BeforeJson, rows[1].AfterJson })
+        {
+            var side = JsonDocument.Parse(json!).RootElement;
+            Assert.Equal(AuditSettings.ChangedMarker, side.GetProperty("Email").GetString());
+            Assert.Equal(AuditSettings.ChangedMarker, side.GetProperty("DisplayName").GetString());
+        }
+
+        var deleted = JsonDocument.Parse(rows[2].BeforeJson!).RootElement;
+        Assert.Equal(AuditSettings.SetMarker, deleted.GetProperty("Email").GetString());
+        Assert.Equal(AuditSettings.SetMarker, deleted.GetProperty("DisplayName").GetString());
+
+        foreach (var row in rows)
+        {
+            var json = (row.BeforeJson ?? "") + (row.AfterJson ?? "");
+            Assert.DoesNotContain("pia", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("example.com", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(tag, json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Encrypted", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("Fingerprint", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("EncryptionKeyId", json, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Another_entitys_email_is_still_audited_in_clear()
+    {
+        var (t, _) = await TenantAsync();
+        var options = await ProbeOptionsAsync();
+        var email = $"vendor.{Unique()}@example.com";
+        Guid id;
+        await using (var db = new AuditProbeContext(options, new Who(t, null)))
+        {
+            var probe = new AuditProbe { TenantId = t, Name = "p", Email = email, DisplayName = "Probe Contact" };
+            db.Add(probe);
+            await db.SaveChangesAsync();
+            id = probe.Id;
+        }
+
+        await using (var db = new AuditProbeContext(options, new Who(t, null)))
+        {
+            var probe = await db.Set<AuditProbe>().SingleAsync(p => p.Id == id);
+            probe.DisplayName = "Probe Renamed";
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var rows = (await LogsAsync(read, "AuditProbe")).Where(a => a.EntityId == id).ToList();
+        var inserted = JsonDocument.Parse(rows[0].AfterJson!).RootElement;
+        Assert.Equal(email, inserted.GetProperty("Email").GetString());
+        Assert.Equal("Probe Contact", inserted.GetProperty("DisplayName").GetString());
+        Assert.Equal("Probe Contact", JsonDocument.Parse(rows[1].BeforeJson!).RootElement.GetProperty("DisplayName").GetString());
+        Assert.Equal("Probe Renamed", JsonDocument.Parse(rows[1].AfterJson!).RootElement.GetProperty("DisplayName").GetString());
+
+        // The rule is by entity type: a vendor's or a lender contact's address is not a person's.
+        Assert.False(AuditSettings.IsRedacted(typeof(Vendor), nameof(Vendor.Email)));
+        Assert.False(AuditSettings.IsRedacted(typeof(Lender), nameof(Lender.ContactEmail)));
+        Assert.True(AuditSettings.IsRedacted(typeof(User), nameof(User.IdentityProviderSubject)));
+        Assert.True(AuditSettings.IsRedacted(typeof(CustomerSensitive), nameof(CustomerSensitive.SsnLast4)));
     }
 
     [Fact]

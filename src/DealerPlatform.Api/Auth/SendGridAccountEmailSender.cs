@@ -27,7 +27,8 @@ public sealed class AccountEmailSendException(string code) : Exception($"The acc
 /// been written (<c>sendgrid-no-response</c>). A cancellation of the caller's own token propagates as itself. The callers treat a failure as
 /// "not sent" (a second send issues a new link that voids the first).
 /// </para>
-/// Logs the kind, the recipient's domain and the code or exception type only: never the address, the link, the key or a response body.
+/// Logs the kind and the code or exception type only: never the address or any part of it (people data encryption, spec E8: not even the
+/// mail domain), the link, the key or a response body.
 /// </summary>
 public sealed partial class SendGridAccountEmailSender(SendGridClient client, AccountEmailOptions options, ILogger<SendGridAccountEmailSender> logger)
     : IAccountEmailSender
@@ -35,7 +36,6 @@ public sealed partial class SendGridAccountEmailSender(SendGridClient client, Ac
     public async Task SendAsync(AccountEmail email, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(email);
-        var domain = RecipientDomain(email.To);
         var body = Body(email, options);
 
         HttpResponseMessage response;
@@ -56,7 +56,7 @@ public sealed partial class SendGridAccountEmailSender(SendGridClient client, Ac
                     or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError } => "sendgrid-connect-failed",
                 _ => "sendgrid-no-response",
             };
-            LogNotSent(logger, email.Kind, domain, code, e.GetType().Name);
+            LogNotSent(logger, email.Kind, code, e.GetType().Name);
             throw new AccountEmailSendException(code);
         }
 
@@ -65,12 +65,12 @@ public sealed partial class SendGridAccountEmailSender(SendGridClient client, Ac
             var status = (int)response.StatusCode;
             if (status is >= 200 and < 300)
             {
-                LogSent(logger, email.Kind, domain);
+                LogSent(logger, email.Kind);
                 return;
             }
 
             var code = "sendgrid-http-" + status.ToString(CultureInfo.InvariantCulture);
-            LogNotSent(logger, email.Kind, domain, code, "-");
+            LogNotSent(logger, email.Kind, code, "-");
             throw new AccountEmailSendException(code);
         }
     }
@@ -98,15 +98,9 @@ public sealed partial class SendGridAccountEmailSender(SendGridClient client, Ac
         return JsonSerializer.SerializeToUtf8Bytes(root);
     }
 
-    private static string RecipientDomain(string to)
-    {
-        var at = to.LastIndexOf('@');
-        return at >= 0 && at < to.Length - 1 ? to[(at + 1)..].ToLowerInvariant() : "(invalid)";
-    }
+    [LoggerMessage(Level = LogLevel.Information, Message = "Account email of kind {Kind} was sent.")]
+    private static partial void LogSent(ILogger logger, AccountEmailKind kind);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Account email of kind {Kind} to a recipient at {RecipientDomain} was sent.")]
-    private static partial void LogSent(ILogger logger, AccountEmailKind kind, string recipientDomain);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Account email of kind {Kind} to a recipient at {RecipientDomain} was not sent ({Code}, {ExceptionType}).")]
-    private static partial void LogNotSent(ILogger logger, AccountEmailKind kind, string recipientDomain, string code, string exceptionType);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Account email of kind {Kind} was not sent ({Code}, {ExceptionType}).")]
+    private static partial void LogNotSent(ILogger logger, AccountEmailKind kind, string code, string exceptionType);
 }

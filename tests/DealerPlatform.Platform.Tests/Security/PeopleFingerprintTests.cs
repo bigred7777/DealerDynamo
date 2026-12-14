@@ -1,0 +1,209 @@
+using System.Security.Cryptography;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
+using DealerPlatform.Testing;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Platform.Tests.Security;
+
+/// <summary>People data encryption, Task 2: the address fingerprint and the per-dealership fingerprint key.</summary>
+[Collection("platform")]
+public class PeopleFingerprintTests(PlatformFixture platform)
+{
+    private SqlServerFixture Sql => platform.Sql;
+
+    /// <summary>
+    /// The recorded pairs (<see cref="AddressIndexVectors"/>) on which the fingerprint and today's unique index disagree, accepted by name.
+    /// The value is what the fingerprint says: true when it treats the pair as one address. Every other pair must agree with the index.
+    /// <list type="bullet">
+    /// <item>"surrounding spaces": index different, fingerprint same (harmless: the app trims before saving).</item>
+    /// <item>"full-width and ordinary Latin letters": index same, fingerprint different (form C does not fold width).</item>
+    /// <item>"sharp s and ss": index same, fingerprint different (upper case keeps the sharp s).</item>
+    /// </list>
+    /// "dotless i and i" is not here: .NET's invariant upper case keeps the dotless i (U+0131), so the fingerprint, like the index, treats
+    /// "kım" and "kim" as different addresses (verified in this runtime; it agrees).
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, bool> AcceptedDifferences = new Dictionary<string, bool>(StringComparer.Ordinal)
+    {
+        ["surrounding spaces"] = true,
+        ["full-width and ordinary Latin letters"] = false,
+        ["sharp s and ss"] = false,
+    };
+
+    private async Task<Guid> TenantAsync() => (await TestData.SeedTenantAsync(Sql, "Fp " + Guid.NewGuid().ToString("N")[..10])).TenantId;
+
+    private PeopleFingerprints New(IKeyEncryptionKeyProvider? kek = null) => new(t => TenantScope.Create(Sql, t), kek ?? TestPeople.KekProvider());
+
+    private async Task<List<TenantFingerprintKey>> KeysAsync(Guid tenantId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await db.Set<TenantFingerprintKey>().AsNoTracking().Where(k => k.TenantId == tenantId).ToListAsync();
+    }
+
+    [Fact]
+    public void This_runtime_composes_unicode()
+    {
+        Assert.Null(PeopleSetup.UnicodeNormalizationProblem());
+        Assert.Equal("RENÉ.SAMPLE@EXAMPLE.COM", PeopleFingerprints.Normalize("  rené.sample@example.com "));
+        // A runtime whose normalisation does not compose (globalization-invariant mode) is refused, with a message naming no value.
+        var problem = PeopleSetup.UnicodeNormalizationProblem(s => s);
+        Assert.NotNull(problem);
+        Assert.Contains("globalization-invariant", problem, StringComparison.Ordinal);
+        Assert.NotNull(PeopleSetup.UnicodeNormalizationProblem(_ => throw new PlatformNotSupportedException()));
+    }
+
+    [Fact]
+    public void Ill_formed_or_empty_addresses_have_no_fingerprint()
+    {
+        Assert.Throws<ArgumentException>(() => PeopleFingerprints.Normalize("a\uD800b@example.com"));
+        Assert.Throws<ArgumentException>(() => PeopleFingerprints.Normalize("a\uDC00b@example.com"));
+        Assert.Throws<ArgumentException>(() => PeopleFingerprints.Normalize("ab@example.com\uD83D"));
+        Assert.Throws<ArgumentException>(() => PeopleFingerprints.Normalize("   "));
+        // A well-formed pair (an emoji) is fine.
+        Assert.Equal("A\U0001F600@EXAMPLE.COM", PeopleFingerprints.Normalize("a\U0001F600@example.com"));
+    }
+
+    [Fact]
+    public async Task Case_and_surrounding_spaces_and_composition_do_not_change_the_fingerprint()
+    {
+        var t = await TenantAsync();
+        using var fingerprints = New();
+        var reference = await fingerprints.OfAsync(t, "rené.sample@example.com", default);
+        Assert.Equal(PeopleFingerprints.Size, reference.Length);
+        foreach (var variant in new[] { "rené.sample@example.com", "RENÉ.SAMPLE@EXAMPLE.COM", "  René.Sample@Example.com\t", "RENÉ.sample@EXAMPLE.com " })
+            Assert.Equal(reference, await fingerprints.OfAsync(t, variant, default));
+    }
+
+    [Fact]
+    public async Task Different_addresses_and_different_dealerships_give_different_fingerprints()
+    {
+        var (a, b) = (await TenantAsync(), await TenantAsync());
+        using var fingerprints = New();
+        var first = await fingerprints.OfAsync(a, "erin.sample@example.com", default);
+        Assert.NotEqual(first, await fingerprints.OfAsync(a, "evan.sample@example.com", default));
+        Assert.NotEqual(first, await fingerprints.OfAsync(b, "erin.sample@example.com", default));
+    }
+
+    [Fact]
+    public async Task Every_recorded_vector_agrees_with_the_index_or_is_an_accepted_difference()
+    {
+        var t = await TenantAsync();
+        using var fingerprints = New();
+        Assert.All(AcceptedDifferences.Keys, name => Assert.Contains(AddressIndexVectors.All, v => v.Name == name));
+        foreach (var vector in AddressIndexVectors.All)
+        {
+            var first = await fingerprints.OfAsync(t, vector.First, default);
+            var second = await fingerprints.OfAsync(t, vector.Second, default);
+            var same = first.AsSpan().SequenceEqual(second);
+            if (AcceptedDifferences.TryGetValue(vector.Name, out var fingerprintSays))
+            {
+                Assert.True(fingerprintSays == same, $"accepted difference '{vector.Name}': the fingerprint says same = {same}");
+                Assert.True(vector.IndexRefuses != same, $"accepted difference '{vector.Name}' no longer differs from the index");
+            }
+            else
+            {
+                Assert.True(vector.IndexRefuses == same, $"'{vector.Name}': index refuses = {vector.IndexRefuses}, fingerprint same = {same}");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_first_use_creates_one_fingerprint_key()
+    {
+        var t = await TenantAsync();
+        // 32 instances (as 32 hosts with their own caches), started together: every one races to create the dealership's key.
+        var instances = Enumerable.Range(0, 32).Select(_ => New()).ToList();
+        try
+        {
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = instances.Select(f => Task.Run(async () =>
+            {
+                await start.Task;
+                return await f.OfAsync(t, "dana.sample@example.com", default);
+            })).ToList();
+            start.SetResult();
+            var results = await Task.WhenAll(calls);
+            Assert.Single(await KeysAsync(t));
+            Assert.All(results, r => Assert.Equal(results[0], r));
+        }
+        finally
+        {
+            instances.ForEach(i => i.Dispose());
+        }
+    }
+
+    [Fact]
+    public async Task The_fingerprint_key_is_stored_wrapped_and_bound_to_its_dealership()
+    {
+        var (a, b) = (await TenantAsync(), await TenantAsync());
+        using (var fingerprints = New())
+            await fingerprints.OfAsync(a, "frankie.sample@example.com", default);
+        var key = Assert.Single(await KeysAsync(a));
+        Assert.StartsWith("fpk-", key.KeyId, StringComparison.Ordinal);
+        Assert.NotEqual(PeopleFingerprints.Size, key.WrappedKey.Length); // a wrapped blob, never the bare 32-byte key
+        Assert.Equal(TestPeople.KekProvider().KekId, key.KekId);
+        // The same wrapped key planted as dealership b's key (as someone with write access to the table could) does not unwrap there.
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, b))
+            await Db.ExecAsync(conn, """
+                INSERT platform.TenantFingerprintKey (Id, TenantId, KeyId, WrappedKey, KekId, ActivatedAt, CreatedAt, UpdatedAt)
+                VALUES (NEWID(), @b, @k, @w, @kek, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME())
+                """, ("@b", b), ("@k", key.KeyId), ("@w", key.WrappedKey), ("@kek", key.KekId));
+        using var fresh = New();
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => fresh.OfAsync(b, "frankie.sample@example.com", default));
+    }
+
+    [Fact]
+    public async Task An_unreachable_key_encryption_key_is_not_cached_as_a_bad_key()
+    {
+        var t = await TenantAsync();
+        byte[] expected;
+        using (var first = New())
+            expected = await first.OfAsync(t, "gale.sample@example.com", default);
+
+        var kek = new SwitchableKek(TestPeople.KekProvider()) { Unavailable = true };
+        using var fingerprints = New(kek);
+        await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => fingerprints.OfAsync(t, "gale.sample@example.com", default));
+        await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => fingerprints.OfAsync(t, "gale.sample@example.com", default));
+        kek.Unavailable = false;
+        Assert.Equal(expected, await fingerprints.OfAsync(t, "gale.sample@example.com", default));
+        Assert.Single(await KeysAsync(t));
+    }
+
+    [Fact]
+    public async Task An_unreachable_key_encryption_key_creates_no_key()
+    {
+        var t = await TenantAsync();
+        using var fingerprints = New(new SwitchableKek(TestPeople.KekProvider()) { Unavailable = true });
+        await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => fingerprints.OfAsync(t, "hale.sample@example.com", default));
+        Assert.Empty(await KeysAsync(t));
+    }
+
+    [Fact]
+    public async Task The_fingerprint_does_not_change_when_the_data_key_rotates()
+    {
+        var t = await TenantAsync();
+        using var fingerprints = New();
+        using var store = new DataKeyStore(x => TenantScope.Create(Sql, x), TestPeople.KekProvider());
+        var encryptor = new AesGcmFieldEncryptor(store);
+        var before = await encryptor.EncryptAsync(t, Purposes.PersonEmail, Guid.NewGuid(), "x", default);
+        var fingerprint = await fingerprints.OfAsync(t, "ivy.sample@example.com", default);
+        var rotated = await store.RotateAsync(t, default);
+        Assert.NotEqual(before.KeyId, rotated);
+        using var fresh = New();
+        Assert.Equal(fingerprint, await fresh.OfAsync(t, "ivy.sample@example.com", default));
+        Assert.Equal(fingerprint, await fingerprints.OfAsync(t, "ivy.sample@example.com", default));
+    }
+}
+
+/// <summary>A key-encryption key that can be made unreachable (<see cref="KeyEncryptionUnavailableException"/>) and back.</summary>
+public sealed class SwitchableKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider
+{
+    public volatile bool Unavailable;
+
+    public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) =>
+        Unavailable ? throw new KeyEncryptionUnavailableException("test: the key-encryption key is unreachable") : inner.Wrap(dek, context);
+
+    public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context) =>
+        Unavailable ? throw new KeyEncryptionUnavailableException("test: the key-encryption key is unreachable") : inner.Unwrap(kekId, wrapped, context);
+}

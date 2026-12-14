@@ -34,11 +34,22 @@ public static class Purposes
     /// </summary>
     public const string ProviderWebhookRouteKey = "integration.ProviderWebhookRoute.Key";
 
+    /// <summary>
+    /// A dealership person's email address (people data encryption, Task 2), in <c>platform.User.EmailEncrypted</c>; the row id is the
+    /// person's <c>User.Id</c>. Written by <c>PeopleWriter</c> and read only by <c>PeopleDirectory</c> (no read audit: the People pages and
+    /// every name shown in the app read it).
+    /// </summary>
+    public const string PersonEmail = "platform.User.Email";
+
+    /// <summary>A dealership person's name, in <c>platform.User.DisplayNameEncrypted</c>; bound like <see cref="PersonEmail"/>.</summary>
+    public const string PersonDisplayName = "platform.User.DisplayName";
+
     public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         CustomerSsn, CustomerDateOfBirth, CustomerDriverLicenseNumber,
         CreditApplicationIncome, CreditApplicationEmployer, CreditApplicationResidence, CreditReport,
         ProviderConnectionCredentials, MessagingOnboardingBusinessProfile, ProviderWebhookRouteKey,
+        PersonEmail, PersonDisplayName,
     };
 
     internal static void EnsureKnown(string purpose)

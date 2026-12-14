@@ -74,12 +74,14 @@ public sealed class AccountEmailSenderTests
 
     private static void AssertNothingLeaked(CapturingLoggerProvider logs, Exception? thrown = null)
     {
-        var text = string.Join("\n", logs.Entries.Select(e => e.AllText)) + "\n" + thrown;
+        var text = string.Join("\n", logs.Entries.Select(e => e.AllText + " " + string.Join(" ", e.Values.Select(v => v.Key + "=" + v.Value)))) + "\n" + thrown;
         Assert.DoesNotContain(FakeKey, text, StringComparison.Ordinal);
         Assert.DoesNotContain("FAKE-TOKEN", text, StringComparison.Ordinal);
         Assert.DoesNotContain(Link, text, StringComparison.Ordinal);
         Assert.DoesNotContain(Recipient, text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("pat.lee", text, StringComparison.OrdinalIgnoreCase);
+        // People data encryption, Task 2 (spec E8): not even the recipient's mail domain.
+        Assert.DoesNotContain("example.com", text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("fake error text", text, StringComparison.Ordinal);
     }
 
@@ -259,8 +261,7 @@ public sealed class AccountEmailSenderTests
         Assert.Equal(code, e.Code);
         Assert.Contains(code, e.Message, StringComparison.Ordinal);
         Assert.Null(e.InnerException);
-        Assert.Contains(logs.Entries, l => l.Level == LogLevel.Warning && l.Message.Contains(code, StringComparison.Ordinal)
-            && l.Message.Contains("example.com", StringComparison.Ordinal));
+        Assert.Contains(logs.Entries, l => l.Level == LogLevel.Warning && l.Message.Contains(code, StringComparison.Ordinal));
         AssertNothingLeaked(logs, e);
     }
 

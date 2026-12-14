@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using DealerPlatform.Identity;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
@@ -17,8 +16,11 @@ namespace DealerPlatform.Testing.Api;
 /// </summary>
 public static class IdentityTestHost
 {
-    /// <summary>Base64 32-byte KEK, random per test run; nothing key-like is committed.</summary>
-    public static readonly string Kek = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    /// <summary>
+    /// Base64 32-byte KEK, random per test run; nothing key-like is committed. The same key as <see cref="TestPeople.Kek"/>, so people
+    /// written by <see cref="TestPeople"/> are readable by the API under test.
+    /// </summary>
+    public static string Kek => TestPeople.Kek;
 
     public const string EnvironmentName = "Development";
 

@@ -6,6 +6,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -102,6 +103,9 @@ public static class PlatformServices
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
         services.AddScoped<SensitiveFieldReader>();
+        // People data encryption (Task 2): the one reader and the one writer of people's encrypted names and addresses. Refuses to start
+        // where Unicode normalisation does not compose (no ICU).
+        services.AddPeopleDirectory();
 
         // No RabbitMQ connection (ruling R18): the API writes events to the outbox; the Workers relay publishes them.
         return services;

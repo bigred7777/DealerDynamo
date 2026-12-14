@@ -744,14 +744,15 @@ public class IdentityTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task Logging_email_sender_logs_only_kind_and_domain()
+    public async Task Logging_email_sender_logs_only_the_kind()
     {
         var logger = new ListLogger();
         var sender = new LoggingAccountEmailSender(logger);
         await sender.SendAsync(new AccountEmail(AccountEmailKind.Invite, "Jane.Doe@Dealer.Example", "https://app.example/invite?token=SECRET"), default);
         var line = Assert.Single(logger.Lines);
         Assert.Contains("Invite", line);
-        Assert.Contains("dealer.example", line, StringComparison.OrdinalIgnoreCase);
+        // People data encryption, Task 2 (spec E8): no part of the address, not even the mail domain.
+        Assert.DoesNotContain("dealer", line, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Jane", line, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SECRET", line);
     }
@@ -762,6 +763,7 @@ public class IdentityTests(PlatformFixture platform)
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
         public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
-            Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
+            Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Lines.Add(formatter(state, exception) + (state is IEnumerable<KeyValuePair<string, object?>> values ? " " + string.Join(" ", values.Select(v => v.Key + "=" + v.Value)) : ""));
     }
 }

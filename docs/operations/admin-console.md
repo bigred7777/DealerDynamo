@@ -762,7 +762,7 @@ live, check these with real provider accounts (some items need only a test deale
           - `The invitation email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error)
           - `The {Notice} security notice of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error; the change stands and
             the screen said the email could not be sent)
-          - `Account email of kind {Kind} to a recipient at {RecipientDomain} was not sent ({Code}, {ExceptionType}).` (Warning, from the
+          - `Account email of kind {Kind} was not sent ({Code}, {ExceptionType}).` (Warning, from the
             SendGrid sender; a code of `sendgrid-http-401` or `sendgrid-http-403` means the key is wrong, revoked or lacks Mail Send)
           - `An account email of kind {Kind} was dropped: the API is shutting down.` (Warning, expected around a deploy)
         - A dealer who keeps seeing "the email could not be sent" is told (in their guide) to contact DealerDynamo: look for the lines above.

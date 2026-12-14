@@ -1,0 +1,268 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.Encryption;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Security.People;
+
+/// <summary>
+/// The fingerprint of a dealership person's email address (people data encryption, spec E2): HMAC-SHA256 of the normalised address
+/// (<see cref="Normalize"/>) under the dealership's fingerprint key, stored in <c>platform.User.EmailFingerprint</c> (<c>binary(32)</c>,
+/// unique per dealership), so the database still refuses two people with one address although the address itself is encrypted.
+/// <para>
+/// The key: 32 random bytes per dealership, created on first use by <see cref="OfAsync"/>, stored only wrapped by the key-encryption key in
+/// <c>platform.TenantFingerprintKey</c> under <c>new DataKeyContext("tenant-fingerprint:{tenantId:N}", keyId)</c>, so a wrapped key copied to
+/// another dealership does not unwrap. One key per dealership, enforced by a unique index: two concurrent first uses both try to insert,
+/// exactly one wins and the loser reads the winner back (two keys would silently end uniqueness). Fingerprints do not rotate with data keys.
+/// </para>
+/// <para>
+/// Caching: the unwrapped key is cached in this process for <see cref="DataKeyStore.CacheLifetime"/> and zeroed when it expires or the
+/// instance is disposed. Only a successful unwrap is cached: a <see cref="KeyEncryptionUnavailableException"/> (key-encryption key
+/// unreachable) or a <see cref="CryptographicException"/> (wrapped key not authentic here) propagates and the next call asks again.
+/// </para>
+/// Each database operation uses its own short-lived context from <c>contexts</c> (own connection, scoped to the dealership: row-level
+/// security applies), independent of any caller transaction. Register as a singleton: it holds the cache.
+/// </summary>
+public sealed class PeopleFingerprints : IDisposable
+{
+    /// <summary>Length of a fingerprint and of a fingerprint key, in bytes.</summary>
+    public const int Size = 32;
+
+    private const int MaxAttempts = 4;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    private readonly Func<Guid, PlatformDbContext> _contexts;
+    private readonly IKeyEncryptionKeyProvider _kek;
+    private readonly TimeProvider _clock;
+    private readonly ConcurrentDictionary<Guid, CachedKey> _keys = new();
+
+    /// <param name="contexts">Creates a context scoped to the given dealership (row-level security applies); this class disposes each one.</param>
+    public PeopleFingerprints(Func<Guid, PlatformDbContext> contexts, IKeyEncryptionKeyProvider kek, TimeProvider? clock = null)
+    {
+        _contexts = contexts ?? throw new ArgumentNullException(nameof(contexts));
+        _kek = kek ?? throw new ArgumentNullException(nameof(kek));
+        _clock = clock ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// The one place the address normalisation is written (Decision D2): <see cref="string.Trim()"/>, then Unicode normalisation form C, then
+    /// <see cref="string.ToUpperInvariant"/>. The fingerprint is HMAC-SHA256 of the UTF-8 bytes of the result.
+    /// <para>
+    /// It agrees with today's rule (the unique index <c>IX_User_TenantId_Email</c> under <c>SQL_Latin1_General_CP1_CI_AS</c> and the
+    /// application's trim and upper case) on letter case, a trailing space, a dotted capital I against i, a dotless i against i (.NET's
+    /// invariant upper case keeps the dotless i, so both say different), a composed against a decomposed e acute and different local parts.
+    /// It differs on exactly three recorded pairs (<c>AddressIndexVectors</c>), accepted by name: surrounding spaces (index: different,
+    /// fingerprint: same; harmless, the app trims before saving), full-width against ordinary Latin letters (index: same, fingerprint:
+    /// different) and sharp s against ss (index: same, fingerprint: different).
+    /// </para>
+    /// </summary>
+    /// <exception cref="ArgumentException">The address is empty after trimming, or is not well-formed UTF-16 (a lone surrogate): such an
+    /// address has no fingerprint, rather than one shared with other ill-formed addresses.</exception>
+    public static string Normalize(string address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        var trimmed = address.Trim();
+        if (trimmed.Length == 0)
+            throw new ArgumentException("An address is required.", nameof(address));
+        if (!IsWellFormed(trimmed))
+            throw new ArgumentException("The address is not well-formed Unicode.", nameof(address));
+        return trimmed.Normalize(NormalizationForm.FormC).ToUpperInvariant();
+    }
+
+    /// <summary>The fingerprint (<see cref="Size"/> bytes) of <paramref name="address"/> in the dealership, creating the dealership's fingerprint key on first use.</summary>
+    /// <exception cref="ArgumentException">See <see cref="Normalize"/>.</exception>
+    public async Task<byte[]> OfAsync(Guid tenantId, string address, CancellationToken ct) =>
+        await ComputeAsync(tenantId, address, create: true, ct)
+        ?? throw new InvalidOperationException("Could not obtain or create the dealership's fingerprint key.");
+
+    /// <summary>
+    /// The fingerprint of <paramref name="address"/>, or null when the dealership has no fingerprint key yet (then no person of it has a
+    /// fingerprint). Never creates a key: a lookup writes nothing.
+    /// </summary>
+    internal Task<byte[]?> TryOfAsync(Guid tenantId, string address, CancellationToken ct) => ComputeAsync(tenantId, address, create: false, ct);
+
+    public void Dispose()
+    {
+        foreach (var key in _keys.Values)
+            key.Dispose();
+        _keys.Clear();
+    }
+
+    /// <summary>The context a dealership's fingerprint key is wrapped for.</summary>
+    public static DataKeyContext KeyContext(Guid tenantId, string keyId) => new($"tenant-fingerprint:{tenantId:N}", keyId);
+
+    private async Task<byte[]?> ComputeAsync(Guid tenantId, string address, bool create, CancellationToken ct)
+    {
+        if (tenantId == Guid.Empty)
+            throw new ArgumentException("A tenant id is required.", nameof(tenantId));
+        var data = StrictUtf8.GetBytes(Normalize(address));
+        try
+        {
+            for (var attempt = 0; attempt < MaxAttempts; attempt++)
+            {
+                var key = TryGetCached(tenantId) ?? await LoadAsync(tenantId, create, ct);
+                if (key is null)
+                    return null;
+                if (key.TryUse(data, out var fingerprint))
+                    return fingerprint;
+                _keys.TryRemove(new KeyValuePair<Guid, CachedKey>(tenantId, key)); // zeroed between lookup and use: load again
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
+
+        throw new InvalidOperationException("Could not obtain the dealership's fingerprint key.");
+    }
+
+    private CachedKey? TryGetCached(Guid tenantId)
+    {
+        if (!_keys.TryGetValue(tenantId, out var key))
+            return null;
+        if (key.Expires > _clock.GetUtcNow())
+            return key;
+        if (_keys.TryRemove(new KeyValuePair<Guid, CachedKey>(tenantId, key)))
+            key.Dispose();
+        return null;
+    }
+
+    /// <summary>Reads (and unwraps) the dealership's key; with <paramref name="create"/>, creates it when there is none. Null only without <paramref name="create"/>.</summary>
+    private async Task<CachedKey?> LoadAsync(Guid tenantId, bool create, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            TenantFingerprintKey? row;
+            await using (var db = _contexts(tenantId))
+            {
+                row = await db.Set<TenantFingerprintKey>().AsNoTracking().Where(k => k.TenantId == tenantId).FirstOrDefaultAsync(ct);
+            }
+
+            if (row is not null)
+                return Put(tenantId, _kek.Unwrap(row.KekId, row.WrappedKey, KeyContext(tenantId, row.KeyId)));
+            if (!create)
+                return null;
+            if (await TryCreateAsync(tenantId, ct) is { } created)
+                return created;
+            // Lost the creation race: read the winner back.
+        }
+
+        throw new InvalidOperationException("Could not obtain or create the dealership's fingerprint key.");
+    }
+
+    /// <summary>Inserts the dealership's key; null when the unique index says another caller created it first.</summary>
+    private async Task<CachedKey?> TryCreateAsync(Guid tenantId, CancellationToken ct)
+    {
+        var key = RandomNumberGenerator.GetBytes(Size);
+        var keep = false;
+        try
+        {
+            var now = _clock.GetUtcNow().UtcDateTime;
+            var keyId = $"fpk-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
+            var wrapped = _kek.Wrap(key, KeyContext(tenantId, keyId));
+            await using var db = _contexts(tenantId);
+            db.Add(new TenantFingerprintKey { TenantId = tenantId, KeyId = keyId, WrappedKey = wrapped.WrappedKey, KekId = wrapped.KekId, ActivatedAt = now });
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
+            {
+                return null;
+            }
+
+            keep = true;
+            return Put(tenantId, key);
+        }
+        finally
+        {
+            if (!keep)
+                CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    /// <summary>Caches <paramref name="key"/> (taking ownership). If another thread cached the dealership's key first, ours is zeroed and theirs returned.</summary>
+    private CachedKey Put(Guid tenantId, byte[] key)
+    {
+        Sweep();
+        var entry = new CachedKey(key, _clock.GetUtcNow() + DataKeyStore.CacheLifetime);
+        var stored = _keys.GetOrAdd(tenantId, entry);
+        if (!ReferenceEquals(stored, entry))
+            entry.Dispose();
+        return stored;
+    }
+
+    private void Sweep()
+    {
+        var now = _clock.GetUtcNow();
+        foreach (var (id, key) in _keys)
+            if (key.Expires <= now && _keys.TryRemove(new KeyValuePair<Guid, CachedKey>(id, key)))
+                key.Dispose();
+    }
+
+    private static bool IsWellFormed(string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (char.IsHighSurrogate(s[i]))
+            {
+                if (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1]))
+                    return false;
+                i++;
+            }
+            else if (char.IsLowSurrogate(s[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private sealed class CachedKey(byte[] key, DateTimeOffset expires)
+    {
+        private readonly ReaderWriterLockSlim _gate = new();
+        private bool _disposed;
+
+        public DateTimeOffset Expires { get; } = expires;
+
+        public bool TryUse(byte[] data, out byte[] fingerprint)
+        {
+            _gate.EnterReadLock();
+            try
+            {
+                if (_disposed)
+                {
+                    fingerprint = [];
+                    return false;
+                }
+
+                fingerprint = HMACSHA256.HashData(key, data);
+                return true;
+            }
+            finally
+            {
+                _gate.ExitReadLock();
+            }
+        }
+
+        public void Dispose()
+        {
+            _gate.EnterWriteLock();
+            try
+            {
+                if (_disposed) return;
+                _disposed = true;
+                CryptographicOperations.ZeroMemory(key);
+            }
+            finally
+            {
+                _gate.ExitWriteLock();
+            }
+        }
+    }
+}
