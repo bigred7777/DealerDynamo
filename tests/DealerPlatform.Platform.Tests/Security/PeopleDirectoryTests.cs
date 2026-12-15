@@ -446,17 +446,25 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         var ids = new List<Guid>();
         for (var i = 0; i < 5; i++)
             ids.Add(await AddConvertedAsync(core, t, Unique("alt" + i), $"Alt Sample {i}"));
-        // The first in name order is altered, so the others are decoded after it in the same batch.
-        await ExecAsTenantAsync(t, """
+        // Decoding runs in the order the query returns the rows (sorting by name comes afterwards), and that order is not fixed. So each person
+        // in turn is altered and then restored (flipping the same bit back): whichever row is decoded first, one run alters exactly that one,
+        // and the people decoded after it under the same key must stay readable.
+        const string flip = """
             UPDATE platform.[User] SET EmailEncrypted = SUBSTRING(EmailEncrypted, 1, 20)
                 + CAST(CAST(SUBSTRING(EmailEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(EmailEncrypted, 22, 8000)
             WHERE Id = @id
-            """, ("@id", ids[0]));
-
-        await using var db = As(t);
-        var all = await core.Directory.AllAsync(db, default);
-        Assert.Equal([ids[0]], all.Where(p => !p.Readable).Select(p => p.Id));
-        Assert.Equal(4, all.Count(p => p.Readable));
+            """;
+        foreach (var altered in ids)
+        {
+            await ExecAsTenantAsync(t, flip, ("@id", altered));
+            await using (var db = As(t))
+            {
+                var all = await core.Directory.AllAsync(db, default);
+                Assert.Equal([altered], all.Where(p => !p.Readable).Select(p => p.Id));
+                Assert.Equal(4, all.Count(p => p.Readable));
+            }
+            await ExecAsTenantAsync(t, flip, ("@id", altered));
+        }
     }
 
     /// <summary>A key-encryption key that refuses every wrapped key as not authentic (a <see cref="CryptographicException"/>), counting attempts.</summary>

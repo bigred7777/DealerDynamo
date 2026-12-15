@@ -87,7 +87,7 @@ public class MigratorCliDatabaseTests(SqlServerFixture sql)
         var (output, error) = (new StringWriter(), new StringWriter());
 
         var exit = await MigratorCli.RunAsync([MigratorCliTests.Unreachable, "--seed-dev"],
-            TestPeople.MigratorEnvironment((MigratorCli.AllowDevSeedVariable, "1")), output, error, compose: s => s);
+            TestPeople.MigratorEnvironment((MigratorCli.AllowDevSeedVariable, "1")), output, error, CancellationToken.None, compose: s => s);
 
         Assert.Equal(2, exit);
         Assert.StartsWith($"Refusing --seed-dev: {DealerPlatform.Security.People.PeopleSetup.UnicodeNormalizationProblem(s => s)} Nothing was changed.",

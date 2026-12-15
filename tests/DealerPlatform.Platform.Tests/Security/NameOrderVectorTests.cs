@@ -9,7 +9,8 @@ namespace DealerPlatform.Platform.Tests.Security;
 /// One pair of names and where each order puts them: <see cref="SqlFirstBefore"/>, whether <c>ORDER BY DisplayName, Id</c> on
 /// <c>platform.User</c> (what the people lists used until people data encryption Task 4) lists <see cref="First"/> before
 /// <see cref="Second"/>; <see cref="NameOrderFirstBefore"/>, whether <see cref="PeopleDirectory.NameOrder"/> (what they use from Task 4) does.
-/// <see cref="First"/> is always given the lower id, so a pair the database calls equal is listed First, Second by <c>ORDER BY ..., Id</c>.
+/// <see cref="First"/> is always given the lower id, so a pair the database calls equal is listed First, Second by <c>ORDER BY ..., Id</c>;
+/// some pairs put the name that sorts later first, so an order by id alone does not pass.
 /// </summary>
 public sealed record NameOrderVector(string Name, string First, string Second, bool SqlFirstBefore, bool NameOrderFirstBefore);
 
@@ -46,6 +47,11 @@ public sealed class NameOrderVectorTests(PlatformFixture platform)
         new("O with stroke", "\u00D8yvind", "Oz", SqlFirstBefore: true, NameOrderFirstBefore: true),
         new("L with stroke", "Lucy", "\u0141ukasz", SqlFirstBefore: true, NameOrderFirstBefore: true),
         new("plain letters", "Avery", "Blake", SqlFirstBefore: true, NameOrderFirstBefore: true),
+        // First (the lower id) sorts after Second by name: an order by id alone would put First first, so these make the SQL half fail
+        // if the query stops ordering by name (Task 4 review I1).
+        new("plain letters, lower id last", "Blake", "Avery", SqlFirstBefore: false, NameOrderFirstBefore: false),
+        new("hyphen, lower id last", "Ann-Marie", "Anna", SqlFirstBefore: false, NameOrderFirstBefore: true),
+        new("apostrophe, lower id last", "O'Brien", "Oakley", SqlFirstBefore: false, NameOrderFirstBefore: true),
     ];
 
     private SqlServerFixture Sql => platform.Sql;
@@ -120,7 +126,8 @@ public sealed class NameOrderVectorTests(PlatformFixture platform)
     public void The_accepted_differences_are_exactly_these()
     {
         Assert.Equal(
-            ["hyphen", "hyphen, later", "hyphen in a surname", "apostrophe", "apostrophe, later", "letter case only"],
+            ["hyphen", "hyphen, later", "hyphen in a surname", "apostrophe", "apostrophe, later", "letter case only", "hyphen, lower id last",
+                "apostrophe, lower id last"],
             All.Where(v => v.SqlFirstBefore != v.NameOrderFirstBefore).Select(v => v.Name));
     }
 }

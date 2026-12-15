@@ -77,7 +77,9 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
     /// in one call (one key id, the active one, even after a rotation) and the plain name kept in step. The current address is decrypted
     /// for that: a <see cref="CryptographicException"/> (it does not decrypt) propagates and nothing is changed.
     /// </summary>
-    public async Task RenameAsync(PlatformDbContext db, User person, string displayName, CancellationToken ct)
+    /// <returns>Whether the person's name changed (false when the stored name already was <paramref name="displayName"/>, even if a drifted
+    /// plain name was brought back in step): the caller audits a rename only then.</returns>
+    public async Task<bool> RenameAsync(PlatformDbContext db, User person, string displayName, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(person);
@@ -87,10 +89,11 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
 
         if (person.EmailEncrypted is null)
         {
-            if (!string.Equals(person.DisplayName, displayName, StringComparison.Ordinal))
+            var renamed = !string.Equals(person.DisplayName, displayName, StringComparison.Ordinal);
+            if (renamed)
                 person.DisplayName = displayName;
             directory.Forget(db, person.Id);
-            return;
+            return renamed;
         }
 
         if (string.IsNullOrEmpty(person.EncryptionKeyId))
@@ -105,7 +108,7 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
                 person.DisplayName = displayName;
                 directory.Forget(db, person.Id);
             }
-            return;
+            return false;
         }
 
         var email = await encryptor.DecryptAsync(person.TenantId, Purposes.PersonEmail, person.Id,
@@ -119,6 +122,7 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
         // the two drift on a rename; Task 6's verify re-encrypts converted rows whose decrypted name differs from the plain one.
         person.DisplayName = displayName;
         directory.Forget(db, person.Id);
+        return true;
     }
 
     /// <summary>The stored name, or null when it does not decrypt (a rename then writes a fresh one).</summary>

@@ -448,7 +448,8 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
 
     /// <summary>
     /// The address is read before the hourly count (ruling on Phase 1, item 5): a key-encryption key that cannot be reached answers 503 every
-    /// time and uses up nothing, so once it is back the next send is not refused as over the limit.
+    /// time and uses up nothing, so once it is back the next send is not refused as over the limit. The staff reset shares the dealership's
+    /// reset allowance and reads its recipient before the count too (Task 4 review m1): more staff resets than the limit, all 503, leave it whole.
     /// </summary>
     [Fact]
     public async Task An_unreachable_key_encryption_key_uses_up_neither_the_hourly_invitations_nor_the_resets()
@@ -461,6 +462,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         // Both under a data key this host has never unwrapped, so every read needs the key-encryption key.
         await ReencryptUnderAFreshKeyAsync(d.TenantId, invitee, NewAddress("kim"), "Kim Invitee");
         await ReencryptUnderAFreshKeyAsync(d.TenantId, colleague.UserId, colleague.Email, "Lou Colleague");
+        var op = await OperatorAsync();
         _kek.Unavailable = true;
 
         for (var i = 0; i < DealerPlatform.Api.Endpoints.Admin.PeopleInvitationLimit.Limit; i++)
@@ -468,6 +470,9 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         for (var i = 0; i < DealerPlatform.Api.Endpoints.Admin.PeopleResetLimit.Limit; i++)
             await ExpectAsync(HttpStatusCode.ServiceUnavailable, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{colleague.UserId}/two-factor-reset"),
                 "service-unavailable");
+        for (var i = 0; i < DealerPlatform.Api.Endpoints.Admin.PeopleResetLimit.Limit + 2; i++)
+            await ExpectAsync(HttpStatusCode.ServiceUnavailable, SendAsync(op.Client, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/people/{colleague.UserId}/two-factor-reset",
+                new { reason = "Ticket 4521: lost phone" }), "service-unavailable");
         Assert.Empty(await PeopleActionsAsync(d.TenantId, invitee));
         Assert.Empty(await PeopleActionsAsync(d.TenantId, colleague.UserId));
 
@@ -477,6 +482,33 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         await ExpectAsync(HttpStatusCode.NoContent, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{invitee}/invitation"));
         var reset = await ExpectAsync(HttpStatusCode.OK, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{colleague.UserId}/two-factor-reset"));
         Assert.True(reset.GetProperty("noticeSent").GetBoolean());
+        var staffReset = await ExpectAsync(HttpStatusCode.OK, SendAsync(op.Client, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/people/{colleague.UserId}/two-factor-reset",
+            new { reason = "Ticket 4521: lost phone" }));
+        Assert.True(staffReset.GetProperty("noticeSent").GetBoolean());
+    }
+
+    /// <summary>
+    /// Task 4 review m3: a person whose address does not decrypt but whose name does shows the placeholder; posting their real (stored) name
+    /// back differs from what was shown but renames nothing, so no People:NameChanged history is written.
+    /// </summary>
+    [Fact]
+    public async Task Posting_the_stored_name_of_a_person_whose_address_does_not_decrypt_writes_no_rename_history()
+    {
+        var d = await DealershipAsync();
+        var id = await TestPeople.AddAsync(Sql, d.TenantId, NewAddress("ana"), "Ana Address");
+        await AssignAsync(d.TenantId, id, d.Salesperson, d.Main);
+        // Alter one bit of the encrypted address only: the name still decrypts, the person as a whole is unreadable.
+        await ExecAsync(d.TenantId, """
+            UPDATE platform.[User] SET EmailEncrypted = SUBSTRING(EmailEncrypted, 1, 20)
+                + CAST(CAST(SUBSTRING(EmailEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(EmailEncrypted, 22, 8000)
+            WHERE Id = @id
+            """, ("@id", id));
+        var list = await GetAsync(d.Admin.Client, "/api/admin/people");
+        Assert.Equal("Name unavailable", list.EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == id).GetProperty("displayName").GetString());
+
+        await ExpectAsync(HttpStatusCode.OK, SendAsync(d.Admin.Client, HttpMethod.Put, $"/api/admin/people/{id}",
+            new { displayName = "Ana Address", administrator = false, assignments = new[] { new { rooftopId = d.Main, roleIds = new[] { d.Salesperson } } } }));
+        Assert.Empty(await PeopleActionsAsync(d.TenantId, id));
     }
 
     // ---------------------------------------------------------------- nothing is sent to an unreadable address

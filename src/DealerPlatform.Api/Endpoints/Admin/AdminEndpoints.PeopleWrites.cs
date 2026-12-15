@@ -328,6 +328,9 @@ public static partial class AdminEndpoints
         {
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
+            // Read the person afresh under the lock: a deadlock retry runs this again on the same context, whose cache may hold the first
+            // attempt's read (Task 4 review m2).
+            people.Forget(db, id);
 
             var wasAdministrator = await PeopleRoles.AdministratorIds(db, tenantId).AnyAsync(u => u == id, ct);
             if (id == callerId && wasAdministrator && !administrator)
@@ -359,8 +362,10 @@ public static partial class AdminEndpoints
             var nameChanged = !string.Equals(shown.DisplayName, name, StringComparison.Ordinal);
             // Only a real change goes through the writer (a converted person is encrypted again; one not converted yet gets the plain
             // name only), so a role-only change never needs the stored address.
+            // The writer says whether the name really changed: a person whose address does not decrypt shows the placeholder, so posting their
+            // real (stored) name back differs from what was shown but renames nothing, and writes no history (Task 4 review m3).
             if (nameChanged)
-                await writer.RenameAsync(db, person, name, ct);
+                nameChanged = await writer.RenameAsync(db, person, name, ct);
             var rolesChanged = !had.SetEquals(wanted);
             var roleRowsChanged = db.ChangeTracker.Entries<UserRooftopRole>().Any(e => e.State is EntityState.Added or EntityState.Deleted);
             await db.SaveChangesAsync(ct);
