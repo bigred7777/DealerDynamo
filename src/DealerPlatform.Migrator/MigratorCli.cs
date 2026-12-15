@@ -21,8 +21,10 @@ public static class MigratorCli
     private const string CreateOperator = "--create-operator";
 
     /// <summary>Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed.</summary>
+    /// <param name="compose">Unicode normalisation form C as this runtime does it (the default); a test passes one that does not compose to
+    /// stand for a host without ICU (see <see cref="PeopleSetup.UnicodeNormalizationProblem"/>).</param>
     public static async Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
-        CancellationToken ct = default)
+        CancellationToken ct = default, Func<string, string>? compose = null)
     {
         var seedDev = args.Contains(SeedDev);
         string? operatorEmail = null;
@@ -63,7 +65,7 @@ public static class MigratorCli
 
         // People data encryption Task 3: the seed writes its people encrypted, so it needs the key-encryption key and Unicode
         // normalisation (ICU); both are checked before anything touches the database.
-        if (seedDev && (PeopleSetup.UnicodeNormalizationProblem() ?? OperatorAccounts.KeyProblem(getEnvironmentVariable)) is { } seedProblem)
+        if (seedDev && (PeopleSetup.UnicodeNormalizationProblem(compose) ?? OperatorAccounts.KeyProblem(getEnvironmentVariable)) is { } seedProblem)
         {
             await error.WriteLineAsync($"Refusing {SeedDev}: {seedProblem} Nothing was changed.");
             return 2;

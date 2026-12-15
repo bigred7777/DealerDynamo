@@ -6,8 +6,9 @@ namespace DealerPlatform.Identity;
 
 /// <summary>
 /// An invitation for one <c>platform.User</c> to create its account (table <c>identity.Invite</c>). Written only by
-/// <c>identity.usp_CreateInvite</c> (dp_app/dp_platform, ownership chaining) and consumed by <c>platform.usp_AcceptInviteLink</c>
-/// (dp_identity). Carries a TenantId but is outside RLS (in <c>security.RlsExclusion</c>, ProcOnly for dp_app): dp_identity reads it
+/// <c>identity.usp_CreateInviteV2</c> (script 117; dp_app/dp_platform, ownership chaining) and consumed by
+/// <c>platform.usp_AcceptInviteLinkV2</c> (script 118; dp_identity). Their predecessors <c>usp_CreateInvite</c> and
+/// <c>usp_AcceptInviteLink</c> (108, 109) are no longer called by the application (applied migrations still run them). Carries a TenantId but is outside RLS (in <c>security.RlsExclusion</c>, ProcOnly for dp_app): dp_identity reads it
 /// before any tenant is known. Only the SHA-256 of the raw token is stored; the raw token is returned once, to be emailed.
 /// </summary>
 public class IdentityInvite

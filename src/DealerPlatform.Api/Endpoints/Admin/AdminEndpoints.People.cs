@@ -135,7 +135,8 @@ public static partial class AdminEndpoints
     {
         var user = new SqlParameter("@UserId", SqlDbType.UniqueIdentifier) { Value = (object?)userId ?? DBNull.Value };
         var rows = await db.Database.SqlQueryRaw<InvitationRow>("EXEC platform.usp_ListInvitations @UserId = @UserId", user).ToListAsync(ct);
-        // At most one open invitation per user (usp_CreateInvite revokes the earlier ones); the latest wins should that ever change.
+        // At most one open invitation per user (identity.usp_CreateInviteV2, like usp_CreateInvite before it, revokes the earlier ones); the latest
+        // wins should that ever change.
         return rows.GroupBy(r => r.UserId).ToDictionary(g => g.Key, g => DateTime.SpecifyKind(g.Max(r => r.ExpiresAt), DateTimeKind.Utc));
     }
 

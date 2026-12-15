@@ -75,4 +75,23 @@ public class MigratorCliDatabaseTests(SqlServerFixture sql)
         Assert.DoesNotContain("Database migrated", output.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(TestPeople.Kek, output + error.ToString(), StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Task 3 review m4: without Unicode normalisation (a host without ICU, stood for by a composition that leaves its input as it is, through
+    /// the command's seam: a child process in globalization-invariant mode would be refused by the SQL client itself first) the seed is
+    /// refused with the migrator's own message before anything touches the database (the connection string cannot even connect).
+    /// </summary>
+    [Fact]
+    public async Task Seed_dev_without_Unicode_normalisation_is_refused_before_anything_changes()
+    {
+        var (output, error) = (new StringWriter(), new StringWriter());
+
+        var exit = await MigratorCli.RunAsync([MigratorCliTests.Unreachable, "--seed-dev"],
+            TestPeople.MigratorEnvironment((MigratorCli.AllowDevSeedVariable, "1")), output, error, compose: s => s);
+
+        Assert.Equal(2, exit);
+        Assert.StartsWith($"Refusing --seed-dev: {DealerPlatform.Security.People.PeopleSetup.UnicodeNormalizationProblem(s => s)} Nothing was changed.",
+            error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Database migrated", output.ToString(), StringComparison.Ordinal);
+    }
 }

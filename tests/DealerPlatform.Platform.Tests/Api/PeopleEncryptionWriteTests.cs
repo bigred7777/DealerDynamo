@@ -349,17 +349,31 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
     [InlineData("micro sign")]
     public async Task A_pair_only_the_fingerprint_calls_the_same_is_now_refused(string pair)
     {
-        // The other direction of the accepted differences: the address rule accepts both spellings, the index and the lookup before Task 3
-        // called them different (a second person was allowed), the fingerprint calls them the same: against a converted person it is now
-        // refused as the same address.
+        // The direction that changed with Task 3: against a converted person stored with a long s or a micro sign, inviting the ordinary
+        // spelling (s, Greek mu) is now refused where before it was allowed (the index and the lookup before Task 3, which compared
+        // ToUpperInvariant of the typed address with UPPER of the stored one, called them different; the fingerprint calls them the same).
+        // The reverse direction (ordinary stored, long s or micro sign typed) was refused before and still is.
         var d = await DealershipAsync();
         var tag = Guid.NewGuid().ToString("N")[..8];
-        var (stored, typed) = pair == "long s" ? ($"sam.{tag}@example.com", $"\u017Fam.{tag}@example.com") : ($"\u03BCu.{tag}@example.com", $"\u00B5u.{tag}@example.com");
+        var (stored, typed) = pair == "long s" ? ($"\u017Fam.{tag}@example.com", $"sam.{tag}@example.com") : ($"\u00B5u.{tag}@example.com", $"\u03BCu.{tag}@example.com");
         var taken = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, stored, "Sam Stored")))).Body.GetProperty("person").GetProperty("id").GetGuid();
 
         var answer = await ExpectAsync(HttpStatusCode.Conflict, InviteAsync(d, InviteBody(d, typed, "Sam Typed")), "person-address-in-use");
         Assert.Equal(taken, answer.Body.GetProperty("personId").GetGuid());
         await ExpectAsync(HttpStatusCode.Conflict, StaffInviteAsync(d.TenantId, typed), "person-address-in-use");
+        AssertNoServerError();
+    }
+
+    [Fact]
+    public async Task Against_a_plain_only_person_stored_with_a_long_s_the_ordinary_spelling_is_still_a_new_person()
+    {
+        // A person not converted yet is compared as before Task 3 (the plain address under the column's collation): different, allowed.
+        var d = await DealershipAsync();
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var stored = await AddPlainAsync(d.TenantId, $"\u017Fam.{tag}@example.com", "Sam Stored");
+
+        var answer = await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, $"sam.{tag}@example.com", "Sam Typed")));
+        Assert.NotEqual(stored, answer.Body.GetProperty("person").GetProperty("id").GetGuid());
         AssertNoServerError();
     }
 
@@ -421,6 +435,14 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         AssertStoredBothWays((await UserAsync(d.TenantId, id))!);
         Assert.Equal(1, Convert.ToInt32(await Db.ScalarAsync(Sql.AdminConnectionString,
             "SELECT COUNT(*) FROM [identity].Invite WHERE UserId = @u", ("@u", id))));
+        // The retried row decrypts to what was typed (the ciphertext is bound to the id it was inserted with).
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+            Assert.Equal(new Person(id, "Dee Retry", address, true), await TestPeople.Directory(Sql).PersonOfAsync(db, id, default));
+
+        // The hourly invitation count was taken once for the two attempts: 19 more invitations fit in the limit of 20, the next is refused.
+        for (var i = 1; i < PeopleInvitationLimit.Limit; i++)
+            await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, NewAddress("more" + i), $"More Invitee {i}")));
+        await ExpectAsync(HttpStatusCode.TooManyRequests, InviteAsync(d, InviteBody(d, NewAddress("over"), "Over Limit")));
     }
 
     private async Task<List<Guid>> DealershipPeopleWithAsync(Guid tenantId, string address)
@@ -537,17 +559,23 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
     {
         var d = await DealershipAsync();
         var id = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, NewAddress("bro"), "Bro Ken")))).Body.GetProperty("person").GetProperty("id").GetGuid();
+        // Both values altered: neither the address nor the name decrypts, so a call of the writer on any update would fail.
         Assert.Equal(1, await ExecAsTenantAsync(d.TenantId,
             """
             UPDATE platform.[User] SET EmailEncrypted = SUBSTRING(EmailEncrypted, 1, 20)
-                + CAST(CAST(SUBSTRING(EmailEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(EmailEncrypted, 22, 8000)
+                    + CAST(CAST(SUBSTRING(EmailEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(EmailEncrypted, 22, 8000),
+                DisplayNameEncrypted = SUBSTRING(DisplayNameEncrypted, 1, 20)
+                    + CAST(CAST(SUBSTRING(DisplayNameEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(DisplayNameEncrypted, 22, 8000)
             WHERE Id = @u
             """, ("@u", id)));
 
         await ExpectAsync(HttpStatusCode.ServiceUnavailable, UpdateAsync(d, id, "Bro Renamed"), "service-unavailable");
         Assert.Equal("Bro Ken", (await UserAsync(d.TenantId, id))!.DisplayName);
-        // The same name: the stored address is not needed, the change goes through.
-        await ExpectAsync(HttpStatusCode.OK, UpdateAsync(d, id, "Bro Ken"));
+        // A roles-only change: the edit form posts back the name the page shows (Task 4: the directory's, here the placeholder), so the
+        // name is not changed and the stored values are not needed: the change goes through.
+        var answer = await ExpectAsync(HttpStatusCode.OK, UpdateAsync(d, id, PeopleDirectory.UnavailableName));
+        Assert.Equal(PeopleDirectory.UnavailableName, answer.Body.GetProperty("displayName").GetString());
+        Assert.Equal("Bro Ken", (await UserAsync(d.TenantId, id))!.DisplayName);
         AssertNoServerError();
     }
 
