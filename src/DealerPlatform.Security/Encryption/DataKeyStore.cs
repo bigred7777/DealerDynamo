@@ -27,7 +27,11 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// <para>
 /// KEK failures: only a successful unwrap is cached. A <see cref="CryptographicException"/> from the KEK (unknown KEK, not
 /// authentic) and a <see cref="KeyEncryptionUnavailableException"/> (KMS unreachable, throttled, refused) both propagate to the
-/// caller and leave the cache untouched, so the next call asks the KEK again: an outage is never remembered as a bad key. A key id this
+/// caller and leave the cache untouched: an outage is never remembered as a bad key. An unreachable KEK is remembered for
+/// <see cref="UnavailableWindow"/> only (people data encryption, Task 5): within that window every call that would need the KEK fails fast
+/// with a new <see cref="KeyEncryptionUnavailableException"/> instead of asking it again, so a burst of reads during an outage (each chat
+/// nudge re-reads a list) costs one KEK call per window per process, not one per request. Cached keys keep working meanwhile; nothing else
+/// is remembered (a <see cref="CryptographicException"/> never is). A key id this
 /// tenant does not own, or a wrapped key the KEK refuses as not authentic, surfaces as <see cref="DataKeyUnusableException"/> (a
 /// <see cref="CryptographicException"/>), so a caller can tell a key that does not work from one altered value.
 /// </para>
@@ -35,6 +39,9 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 public sealed class DataKeyStore : IDisposable
 {
     public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long a <see cref="KeyEncryptionUnavailableException"/> from the KEK is remembered before the KEK is asked again.</summary>
+    public static readonly TimeSpan UnavailableWindow = TimeSpan.FromSeconds(10);
     private const int DataKeySize = 32;
     private const int MaxAttempts = 4;
 
@@ -43,6 +50,9 @@ public sealed class DataKeyStore : IDisposable
     private readonly TimeProvider _clock;
     private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), CachedKey> _keys = new();
     private readonly ConcurrentDictionary<Guid, ActivePointer> _active = new();
+
+    // UTC ticks until which the KEK counts as unreachable (0: not remembered). Read and written with Interlocked.
+    private long _unavailableUntil;
 
     /// <param name="contexts">Creates a context scoped to the given tenant (RLS applies); the store disposes each one.</param>
     public DataKeyStore(Func<Guid, PlatformDbContext> contexts, IKeyEncryptionKeyProvider kek, TimeProvider? clock = null)
@@ -215,7 +225,7 @@ public sealed class DataKeyStore : IDisposable
         byte[] dek;
         try
         {
-            dek = _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId));
+            dek = Kek(() => _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId)));
         }
         catch (CryptographicException e) when (e is not DataKeyUnusableException)
         {
@@ -282,7 +292,7 @@ public sealed class DataKeyStore : IDisposable
         var now = _clock.GetUtcNow().UtcDateTime;
         var keyId = $"dek-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
         // The KEK id comes back with the wrap: under a KEK rotation it is the version that actually wrapped this key.
-        var wrapped = _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId));
+        var wrapped = Kek(() => _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId)));
         return new TenantDataKey
         {
             TenantId = tenantId,
@@ -291,6 +301,26 @@ public sealed class DataKeyStore : IDisposable
             KekId = wrapped.KekId,
             ActivatedAt = now,
         };
+    }
+
+    /// <summary>
+    /// Calls the KEK unless it was found unreachable less than <see cref="UnavailableWindow"/> ago (then fails fast with the same exception
+    /// type); a <see cref="KeyEncryptionUnavailableException"/> from the KEK starts a new window. Any other outcome leaves the window as it is.
+    /// </summary>
+    private T Kek<T>(Func<T> call)
+    {
+        var now = _clock.GetUtcNow().UtcTicks;
+        if (now < Interlocked.Read(ref _unavailableUntil))
+            throw new KeyEncryptionUnavailableException("The key-encryption key was unreachable moments ago; not asked again yet.");
+        try
+        {
+            return call();
+        }
+        catch (KeyEncryptionUnavailableException)
+        {
+            Interlocked.Exchange(ref _unavailableUntil, (_clock.GetUtcNow() + UnavailableWindow).UtcTicks);
+            throw;
+        }
     }
 
     private static bool IsUniqueViolation(DbUpdateException e) => e.InnerException is SqlException { Number: 2601 or 2627 };

@@ -16,7 +16,10 @@ using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.EntityFrameworkCore;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -36,13 +39,23 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     private static readonly TimeZoneInfo Pacific = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
 
-    private readonly ApiFactory _api = new(platform);
+    private readonly SwitchableKek _kek = new(TestPeople.KekProvider());
+    private ApiFactory? _factory;
+
+    private ApiFactory Api => _factory ??= new ApiFactory(platform)
+    {
+        ConfigureServices = services => services.AddSingleton<IKeyEncryptionKeyProvider>(_kek),
+    };
 
     private SqlServerFixture Sql => platform.Sql;
 
     public Task InitializeAsync() => Task.CompletedTask;
 
-    public async Task DisposeAsync() => await _api.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        if (_factory is not null)
+            await _factory.DisposeAsync();
+    }
 
     // ---------------------------------------------------------------- doubles
 
@@ -142,7 +155,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         var phone = FictionalPhone();
         var email = $"pat{Guid.NewGuid():N}@customer.example";
         var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", [email], [phone]);
-        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time);
+        var user = await TestSignIn.CreateAsync(Sql, Api.NewClient, tenantId, Api.Time);
         await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, permissions ?? LeadWrite, a);
         return new Store(user, tenantId, a, b, customerId, phone, email);
     }
@@ -710,7 +723,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Contains("customer.example", emailLog.AllText, StringComparison.Ordinal);
 
         var secrets = new[] { marker, s.Phone, s.Phone[2..], s.Email, s.Email.Split('@')[0], "Zebulon" };
-        foreach (var entry in capture.Entries.Concat(_api.Logs.Entries))
+        foreach (var entry in capture.Entries.Concat(Api.Logs.Entries))
             foreach (var secret in secrets)
                 Assert.DoesNotContain(secret, entry.AllText, StringComparison.OrdinalIgnoreCase);
     }
@@ -1098,5 +1111,94 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Empty(TemplateRenderer.Validate(near));
         Assert.Equal(near, TemplateRenderer.Render(near, new MergeData(), htmlEncode: true));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"took {watch.Elapsed}");
+    }
+
+    // ---------------------------------------------------------------- people data encryption, Task 5
+
+    /// <summary>A key-encryption key that can be made unreachable and back.</summary>
+    private sealed class SwitchableKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider
+    {
+        public volatile bool Unavailable;
+
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) =>
+            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Wrap(dek, context);
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context) =>
+            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Unwrap(kekId, wrapped, context);
+    }
+
+    private Task<HttpResponseMessage> SendEmailAsync(Store s, string body, string? subject = null) =>
+        s.User.Client.PostAsJsonAsync($"/api/customers/{s.CustomerId}/messages",
+            new { channel = "Email", contactPoint = s.Email, rooftopId = s.A, subject = subject ?? "Hello", body });
+
+    private Task<int> MessageCountAsync(Guid tenantId) => ReadAsync(tenantId, db => db.Set<Message>().CountAsync());
+
+    /// <summary>
+    /// Ruling on Phase 1, items 1 and 2: a sender whose stored values do not decrypt is never merged. A message using a salesperson field is
+    /// refused (400 on the field that uses it; nothing stored; one Error with ids only); one without such a field is sent as before.
+    /// </summary>
+    [Fact]
+    public async Task A_customer_message_never_contains_Name_unavailable()
+    {
+        var s = await StoreAsync(DaytimeZone());
+        await TestPeople.BreakAsync(Sql, s.TenantId, s.User.UserId);
+
+        var body = await ProblemAsync(await SendEmailAsync(s, "Regards, {{ Salesperson.Name }}"), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(body.GetProperty("errors").TryGetProperty("body", out _));
+        var subject = await ProblemAsync(await SendEmailAsync(s, "Hello", "From {{salesperson.email}}"), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(subject.GetProperty("errors").TryGetProperty("subject", out _));
+        Assert.Equal(0, await MessageCountAsync(s.TenantId));
+        var logged = Api.Logs.Entries.Where(e => e.Level == LogLevel.Error && e.Message.Contains("(PersonUnreadable)", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, logged.Count);
+        Assert.All(logged, e => Assert.Contains(s.User.UserId.ToString(), e.Message, StringComparison.Ordinal));
+
+        var queued = await JsonAsync(await SendEmailAsync(s, "Hi {{customer.firstName}}, see you soon."), HttpStatusCode.Accepted);
+        var message = await MessageAsync(s.TenantId, queued.GetProperty("messageId").GetGuid());
+        Assert.Equal("Hi Pat, see you soon.", message.Body);
+        var texts = await ReadAsync(s.TenantId, db => db.Set<Message>().Select(m => m.Body + " " + m.Subject).ToListAsync());
+        Assert.All(texts, t => Assert.DoesNotContain(PeopleDirectory.UnavailableName, t, StringComparison.Ordinal));
+        Assert.DoesNotContain(Api.Logs.Entries, e => e.AllText.Contains(s.User.Email, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The salesperson fields come from the people directory: the encrypted name of a converted sender, whatever the plain column says.</summary>
+    [Fact]
+    public async Task Salesperson_fields_are_filled_through_the_people_directory()
+    {
+        var s = await StoreAsync(DaytimeZone());
+        await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, s.TenantId, s.User.UserId, s.User.Email, "Sam Seller");
+        await TestPeople.DriftPlainNameAsync(Sql, s.TenantId, s.User.UserId, "Drifted Plain");
+
+        var queued = await JsonAsync(await SendEmailAsync(s, "Regards, {{salesperson.name}} ({{salesperson.email}})", "From {{salesperson.name}}"),
+            HttpStatusCode.Accepted);
+        var message = await MessageAsync(s.TenantId, queued.GetProperty("messageId").GetGuid());
+        Assert.Equal(($"Regards, Sam Seller ({s.User.Email})", "From Sam Seller"), (message.Body, message.Subject));
+    }
+
+    /// <summary>
+    /// A message with no salesperson field never touches the people directory or the key-encryption key: it is queued while the key cannot be
+    /// reached; one with such a field answers 503 and stores nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_message_without_salesperson_fields_never_needs_the_key_encryption_key()
+    {
+        var s = await StoreAsync(DaytimeZone());
+        // Under a data key this host has never unwrapped, so reading the sender would need the key-encryption key.
+        await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, s.TenantId, s.User.UserId, s.User.Email, "Sam Seller");
+        _kek.Unavailable = true;
+
+        await ProblemAsync(await SendEmailAsync(s, "Regards, {{salesperson.name}}"), HttpStatusCode.ServiceUnavailable, ErrorBase + "service-unavailable");
+        Assert.Equal(0, await MessageCountAsync(s.TenantId));
+        var queued = await JsonAsync(await SendEmailAsync(s, "Hi {{customer.firstName}}"), HttpStatusCode.Accepted);
+        Assert.Equal("Hi Pat", (await MessageAsync(s.TenantId, queued.GetProperty("messageId").GetGuid())).Body);
+    }
+
+    [Fact]
+    public void Uses_salesperson_finds_the_sending_users_fields_in_any_case_and_spacing()
+    {
+        Assert.True(TemplateRenderer.UsesSalesperson("Hi {{ SALESPERSON.name }}"));
+        Assert.True(TemplateRenderer.UsesSalesperson("{{salesperson.email}}"));
+        Assert.False(TemplateRenderer.UsesSalesperson("Hi {{customer.firstName}} from {{rooftop.name}}"));
+        Assert.False(TemplateRenderer.UsesSalesperson("salesperson.name without braces"));
+        Assert.False(TemplateRenderer.UsesSalesperson(null));
     }
 }

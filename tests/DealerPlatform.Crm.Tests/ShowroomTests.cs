@@ -777,4 +777,37 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await TestSignIn.RefreshAntiforgeryAsync(client);
         return client;
     }
+
+    // ---------------------------------------------------------------- people data encryption, Task 5
+
+    /// <summary>
+    /// Three salespeople: one converted whose plain name drifted (the encrypted name must show), one whose values do not decrypt ("Name
+    /// unavailable"), one plain only (not converted yet). The up queue and the board name them through the people directory.
+    /// </summary>
+    [Fact]
+    public async Task Dashboard_showroom_and_up_queue_name_people_through_the_directory()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var converted = await RepAsync(tenantId, Sales, a);
+        await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, tenantId, converted, $"rita.{Guid.NewGuid():N}@example.test", "Rita Converted");
+        await TestPeople.DriftPlainNameAsync(Sql, tenantId, converted, "Drifted Rita");
+        var broken = await RepAsync(tenantId, Sales, a);
+        await TestPeople.BreakAsync(Sql, tenantId, broken);
+        var plain = await TestPeople.AddPlainAsync(Sql, tenantId, $"pia.{Guid.NewGuid():N}@example.test", "Pia Plain", UserStatus.Active);
+        await CrmTestData.GrantAsync(Sql, tenantId, plain, Sales, a);
+        await SeedQueueAsync(tenantId, a, (converted, UpQueueStatus.Available), (broken, UpQueueStatus.Available), (plain, UpQueueStatus.Available));
+        var expected = new Dictionary<Guid, string> { [converted] = "Rita Converted", [broken] = "Name unavailable", [plain] = "Pia Plain" };
+
+        var queue = (await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK)).EnumerateArray().ToList();
+        Assert.Equal([converted, broken, plain], queue.Select(q => q.GetProperty("userId").GetGuid()));
+        Assert.All(queue, q => Assert.Equal(expected[q.GetProperty("userId").GetGuid()], q.GetProperty("displayName").GetString()));
+
+        foreach (var _ in expected)
+            await WalkInOkAsync(user, a);
+        var board = (await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/board"), HttpStatusCode.OK)).EnumerateArray().ToList();
+        Assert.Equal(3, board.Count);
+        Assert.All(board, v => Assert.Equal(expected[v.GetProperty("salespersonId").GetGuid()], v.GetProperty("salespersonName").GetString()));
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("@example", StringComparison.OrdinalIgnoreCase)
+            || e.AllText.Contains("Rita", StringComparison.Ordinal) || e.AllText.Contains("Pia", StringComparison.Ordinal));
+    }
 }

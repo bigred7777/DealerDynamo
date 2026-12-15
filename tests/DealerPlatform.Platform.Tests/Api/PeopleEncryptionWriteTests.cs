@@ -525,6 +525,8 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
             _kek.Unavailable = false;
         }
         Assert.Equal(people, await UserCountAsync(d.TenantId));
+        // The data-key store remembers an unreachable key-encryption key for DataKeyStore.UnavailableWindow (Task 5): let the window pass.
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
 
         // None of them was counted: the dealership still has its whole hourly allowance (20), and the 21st is refused.
         for (var i = 0; i < 20; i++)

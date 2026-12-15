@@ -69,6 +69,12 @@ public static class TemplateRenderer
         ["appointment.start"] = d => d.AppointmentStartText ?? d.AppointmentStartLocal?.ToString(AppointmentFormat, CultureInfo.InvariantCulture),
     };
 
+    private static readonly HashSet<string> SalespersonFields = new(["salesperson.name", "salesperson.email"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="text"/> uses a field of the sending user (<c>salesperson.name</c>, <c>salesperson.email</c>), in any case.</summary>
+    public static bool UsesSalesperson(string? text) =>
+        !string.IsNullOrEmpty(text) && Tokens(text).Any(t => SalespersonFields.Contains(t.Name));
+
     /// <summary>The whitelisted merge fields.</summary>
     public static IReadOnlyCollection<string> Fields => Resolvers.Keys;
 

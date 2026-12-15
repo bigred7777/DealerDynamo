@@ -425,6 +425,8 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         Assert.DoesNotContain("example.com", LogText, StringComparison.OrdinalIgnoreCase);
 
         _kek.Unavailable = false;
+        // The data-key store remembers an unreachable key-encryption key for DataKeyStore.UnavailableWindow (Task 5): let the window pass.
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
         me = await GetAsync(d.Admin.Client, "/api/me");
         Assert.Equal(("Ada Admin", d.Admin.Email), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
     }
@@ -470,6 +472,8 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         Assert.Empty(await PeopleActionsAsync(d.TenantId, colleague.UserId));
 
         _kek.Unavailable = false;
+        // The data-key store remembers an unreachable key-encryption key for DataKeyStore.UnavailableWindow (Task 5): let the window pass.
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
         await ExpectAsync(HttpStatusCode.NoContent, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{invitee}/invitation"));
         var reset = await ExpectAsync(HttpStatusCode.OK, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{colleague.UserId}/two-factor-reset"));
         Assert.True(reset.GetProperty("noticeSent").GetBoolean());

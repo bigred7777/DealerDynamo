@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
 
 namespace DealerPlatform.Testing;
 
@@ -55,6 +56,51 @@ public static class TestPeople
         db.Add(user);
         await db.SaveChangesAsync();
         return user.Id;
+    }
+
+    /// <summary>A key id no dealership has: a person whose <c>EncryptionKeyId</c> is set to it does not decrypt.</summary>
+    public const string UnknownKeyId = "dek-20261214000000-00000000";
+
+    /// <summary>
+    /// Adds a person written only in the plain columns (not converted yet, as before the backfill) and returns its id. Hand-built on purpose:
+    /// a plain-only row is what this helper makes.
+    /// </summary>
+    public static async Task<Guid> AddPlainAsync(SqlServerFixture sql, Guid tenantId, string email, string displayName, UserStatus status = UserStatus.Invited)
+    {
+        await using var db = TenantScope.Create(sql, tenantId);
+        var user = new User { Id = PeopleWriter.NewId(), TenantId = tenantId, Email = email, DisplayName = displayName, Status = status };
+        db.Add(user);
+        await db.SaveChangesAsync();
+        return user.Id;
+    }
+
+    /// <summary>The plain name of a converted person drifts from its encrypted one (as a write by an older build would leave it).</summary>
+    public static Task DriftPlainNameAsync(SqlServerFixture sql, Guid tenantId, Guid userId, string plain) =>
+        ExecAsync(sql, tenantId, "UPDATE platform.[User] SET DisplayName = @n WHERE Id = @id", ("@n", plain), ("@id", userId));
+
+    /// <summary>Makes a converted person unreadable: their key id becomes one the dealership does not have.</summary>
+    public static Task BreakAsync(SqlServerFixture sql, Guid tenantId, Guid userId) =>
+        ExecAsync(sql, tenantId, "UPDATE platform.[User] SET EncryptionKeyId = @k WHERE Id = @id", ("@k", UnknownKeyId), ("@id", userId));
+
+    /// <summary>
+    /// Rotates the dealership's data key and stores the person again under the new key (address and name unchanged), so a host that has
+    /// cached the old key needs the key-encryption key to read them.
+    /// </summary>
+    public static async Task ReencryptUnderAFreshKeyAsync(SqlServerFixture sql, Guid tenantId, Guid userId, string email, string name)
+    {
+        using var store = new DataKeyStore(t => TenantScope.Create(sql, t), KekProvider());
+        await store.RotateAsync(tenantId, default);
+        var batch = await new AesGcmFieldEncryptor(store).EncryptManyAsync(tenantId, userId,
+            [new FieldPlaintext(Purposes.PersonEmail, email), new FieldPlaintext(Purposes.PersonDisplayName, name)], default);
+        await ExecAsync(sql, tenantId, "UPDATE platform.[User] SET EmailEncrypted = @e, DisplayNameEncrypted = @n, EncryptionKeyId = @k WHERE Id = @id",
+            ("@e", batch.Ciphertexts[0]), ("@n", batch.Ciphertexts[1]), ("@k", batch.KeyId), ("@id", userId));
+    }
+
+    private static async Task ExecAsync(SqlServerFixture sql, Guid tenantId, string text, params (string, object)[] args)
+    {
+        // As the admin login with the dealership in SESSION_CONTEXT (row-level security).
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString, tenantId);
+        Assert.Equal(1, await Db.ExecAsync(conn, text, args));
     }
 
     /// <summary>

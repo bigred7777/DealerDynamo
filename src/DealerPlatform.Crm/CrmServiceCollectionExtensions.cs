@@ -35,7 +35,9 @@ public static class CrmServiceCollectionExtensions
     /// <summary>
     /// API side. Needs what the API host already registers: the scoped <c>PlatformDbContext</c> and <c>ITenantContext</c>,
     /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/>, <see cref="LeadProcessor"/> and <see cref="ITenantAvailability"/>), <see cref="TimeProvider"/>, logging,
-    /// and <c>IFieldEncryptor</c> with <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>). Also registers the scoped
+    /// and <c>IFieldEncryptor</c> with <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>), and the singleton
+    /// <c>PeopleDirectory</c> (<c>AddPeopleDirectory</c>: people's names for <see cref="UpQueueService"/>, <see cref="ShowroomService"/>,
+    /// <see cref="CrmDashboardQueries"/> and <see cref="MessageService"/>, people data encryption Task 5). Also registers the scoped
     /// <see cref="IJobScheduler"/> (manual leads schedule their SLA job from the API, Task 9).
     /// </summary>
     public static IServiceCollection AddCrm(this IServiceCollection services, IConfiguration configuration)
@@ -123,8 +125,8 @@ public static class CrmServiceCollectionExtensions
     /// Providers (<see cref="MessagingProviders.AddMessagingProviders"/>: the Logging providers as the unkeyed defaults, the adapters registry,
     /// the kill-switch options and the sending gate, <see cref="IMessagingProviderResolver"/>, which picks each send's provider from the
     /// connection table; real adapters are registered keyed by provider), the two-phase <see cref="MessageSender"/> and <see cref="SystemSmsSender"/> with their <see cref="SendOptions"/>
-    /// (<c>Crm:Sending</c>, validated when first resolved) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c>
-    /// and logging from the host).
+    /// (<c>Crm:Sending</c>, validated when first resolved) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c>,
+    /// the <c>PeopleDirectory</c> (<c>AddPeopleDirectory</c>, registered by both hosts) and logging from the host).
     /// </summary>
     private static void AddCrmMessaging(this IServiceCollection services, IConfiguration configuration)
     {

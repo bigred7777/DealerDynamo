@@ -149,8 +149,10 @@ public sealed class KeyUnavailableExceptionHandlerTests(PlatformFixture platform
             && l.Message.Contains(nameof(KeyEncryptionUnavailableException), StringComparison.Ordinal));
         Assert.DoesNotContain(logs, l => l.AllText.Contains(KekMessage, StringComparison.Ordinal));
 
-        // Nothing was remembered as a bad key: once the key-encryption key is back, the same request succeeds.
+        // Nothing was remembered as a bad key: once the key-encryption key is back and the data-key store's short outage window
+        // (DataKeyStore.UnavailableWindow, Task 5) has passed, the same request succeeds.
         _kek.Unavailable = false;
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
         Assert.Equal(HttpStatusCode.NoContent, (await user.Client.PutAsJsonAsync($"/api/customers/{customerId}/sensitive", new { ssn = "219-47-8352" })).StatusCode);
     }
 }

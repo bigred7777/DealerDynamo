@@ -9,6 +9,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
@@ -76,9 +77,15 @@ public enum SendOutcome { Skipped, Sent, Failed, Deferred, Requeued, Unknown }
 /// An Open possible revocation for the point refuses <c>Automated</c>/<c>Marketing</c> sends (<c>possible-revocation-pending</c>).</item>
 /// <item><b>Send</b> (<see cref="SendQueuedAsync"/>): the two-phase send of <see cref="MessageSender"/>.</item>
 /// </list>
+/// The sending user (people data encryption, Task 5) is read through the <see cref="PeopleDirectory"/> only when the subject or body uses a
+/// <c>salesperson.*</c> field (<see cref="TemplateRenderer.UsesSalesperson"/>), so any other message never depends on the key-encryption
+/// key. A sender whose stored values do not decrypt is never merged: such a message is <see cref="QueueOutcome.Invalid"/> on the field that
+/// uses them (a customer never receives <see cref="PeopleDirectory.UnavailableName"/> or an empty address). A worker has no sending user:
+/// the fields render empty, as before.
 /// </summary>
 public sealed partial class MessageService(
-    ITenantSettingsCache settings, MessageSender sender, UnsubscribeTokens tokens, TimeProvider time, ILogger<MessageService> logger)
+    ITenantSettingsCache settings, MessageSender sender, UnsubscribeTokens tokens, PeopleDirectory people, TimeProvider time,
+    ILogger<MessageService> logger)
 {
     /// <summary><see cref="Activity.Outcome"/> of the timeline note written when a queued message is not sent.</summary>
     public const string FailedOutcome = "message_failed";
@@ -168,10 +175,27 @@ public sealed partial class MessageService(
         if (sender is null)
             return new QueueResult(QueueOutcome.NoSenderAddress);
 
+        // The sending user, only when a salesperson field is used (an SMS has no subject). Unreadable: refused, never merged.
+        Person? author = null;
+        var bodyUsesSender = TemplateRenderer.UsesSalesperson(bodyText);
+        var subjectUsesSender = input.Channel == ContactChannel.Email && TemplateRenderer.UsesSalesperson(subjectText);
+        if ((bodyUsesSender || subjectUsesSender) && db.Tenant.UserId is { } authorId)
+        {
+            author = await people.PersonOfAsync(db, authorId, ct);
+            if (author is { Readable: false })
+            {
+                LogAuthorUnreadable(logger, authorId, tenantId);
+                var field = bodyUsesSender
+                    ? (input.TemplateId is null ? "body" : "templateId")
+                    : (input.Subject is not null ? "subject" : "templateId");
+                return QueueResult.Invalid(field, "The sender's name and address cannot be read, so salesperson fields cannot be filled in. Send it without them.");
+            }
+        }
+
         var snapshot = await settings.GetAsync(tenantId, ct);
         var zone = RooftopClock.Zone(snapshot, tenantId, input.RooftopId);
         var now = time.GetUtcNow().UtcDateTime;
-        var merge = await MergeDataAsync(db, input.CustomerId, customer.FirstName, customer.LastName, input.RooftopId, zone, now, ct);
+        var merge = await MergeDataAsync(db, author, input.CustomerId, customer.FirstName, customer.LastName, input.RooftopId, zone, now, ct);
         if (input.AppointmentStartUtc is { } appointmentStart)
             merge = merge with { AppointmentStartText = TemplateRenderer.FormatReminderStart(RooftopClock.ToLocal(zone, appointmentStart)) };
 
@@ -320,16 +344,15 @@ public sealed partial class MessageService(
     }
 
     /// <summary>
-    /// Merge values: the customer; the sending user (none in a worker); the rooftop's name and its crm SMS number (<c>rooftop.phone</c>:
+    /// Merge values: the customer; the sending user (<paramref name="author"/>: read by the caller only when a salesperson field is used,
+    /// always readable here; none in a worker); the rooftop's name and its crm SMS number (<c>rooftop.phone</c>:
     /// the store's texting number; Rooftop has no phone column); the vehicle of the customer's newest open lead at the rooftop; the start of
     /// their next scheduled or confirmed appointment there, in rooftop-local time.
     /// </summary>
     private static async Task<MergeData> MergeDataAsync(
-        PlatformDbContext db, Guid customerId, string? firstName, string? lastName, Guid rooftopId, TimeZoneInfo zone, DateTime now, CancellationToken ct)
+        PlatformDbContext db, Person? author, Guid customerId, string? firstName, string? lastName, Guid rooftopId, TimeZoneInfo zone, DateTime now,
+        CancellationToken ct)
     {
-        var user = db.Tenant.UserId is { } userId
-            ? await db.Set<User>().AsNoTracking().Where(u => u.Id == userId).Select(u => new { u.DisplayName, u.Email }).SingleOrDefaultAsync(ct)
-            : null;
         var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == rooftopId).Select(r => r.Name).SingleOrDefaultAsync(ct);
         var phone = await SenderAddressAsync(db, rooftopId, ContactChannel.Sms, ct);
         var lead = await db.Set<Lead>().AsNoTracking()
@@ -341,7 +364,7 @@ public sealed partial class MessageService(
                 && (a.Status == AppointmentStatus.Scheduled || a.Status == AppointmentStatus.Confirmed))
             .OrderBy(a => a.ScheduledStart).Select(a => (DateTime?)a.ScheduledStart).FirstOrDefaultAsync(ct);
         return new MergeData(
-            firstName, lastName, user?.DisplayName, user?.Email, rooftopName, phone, lead?.DesiredYear, lead?.DesiredMake, lead?.DesiredModel,
+            firstName, lastName, author?.DisplayName, author?.Email, rooftopName, phone, lead?.DesiredYear, lead?.DesiredMake, lead?.DesiredModel,
             appointment is { } start ? RooftopClock.ToLocal(zone, start) : null);
     }
 
@@ -355,6 +378,10 @@ public sealed partial class MessageService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Queued {Channel} message {MessageId} ({Purpose}).")]
     private static partial void LogQueued(ILogger logger, ContactChannel channel, Guid messageId, MessagePurpose purpose);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "The sender {UserId} of tenant {TenantId} could not be read (PersonUnreadable); a message using salesperson fields was refused.")]
+    private static partial void LogAuthorUnreadable(ILogger logger, Guid userId, Guid tenantId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Refused to queue a {Channel} message: {Reason}.")]
     private static partial void LogRefused(ILogger logger, ContactChannel channel, string reason);

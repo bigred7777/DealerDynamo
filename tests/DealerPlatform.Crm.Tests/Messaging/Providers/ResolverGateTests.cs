@@ -489,7 +489,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         {
             var time = new FixedTime(Daytime);
             var resolver = Resolver(settings, new RecordingSms(), email, time: time);
-            var messages = new MessageService(settings, Sender(resolver, settings), CrmTestData.Tokens(), time, NullLogger<MessageService>.Instance);
+            var messages = new MessageService(settings, Sender(resolver, settings), CrmTestData.Tokens(), CrmTestData.NoPeople, time, NullLogger<MessageService>.Instance);
             var handler = new CampaignSendJobHandler(messages, resolver, CrmTestData.Allowance(settings), CrmTestData.Tokens(), settings, time, options, NullLogger<CampaignSendJobHandler>.Instance);
             await using var db = TenantScope.Create(Sql, tenantId);
             await using var tx = await db.Database.BeginTransactionAsync(Ct);

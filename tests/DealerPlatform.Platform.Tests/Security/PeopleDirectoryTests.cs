@@ -17,7 +17,7 @@ internal sealed class PeopleCore : IDisposable
     public PeopleCore(SqlServerFixture sql)
     {
         Kek = new SwitchableKek(TestPeople.KekProvider());
-        Store = new DataKeyStore(t => TenantScope.Create(sql, t), Kek);
+        Store = new DataKeyStore(t => TenantScope.Create(sql, t), Kek, Clock);
         Encryptor = new AesGcmFieldEncryptor(Store);
         Fingerprints = new PeopleFingerprints(t => TenantScope.Create(sql, t), Kek);
         Directory = new PeopleDirectory(Encryptor, Fingerprints, Log);
@@ -25,6 +25,8 @@ internal sealed class PeopleCore : IDisposable
     }
 
     public SwitchableKek Kek { get; }
+    /// <summary>The data-key store's clock (real time plus a shift), to let its key-encryption-key outage window pass.</summary>
+    public ShiftableTimeProvider Clock { get; } = new();
     public DataKeyStore Store { get; }
     public IFieldEncryptor Encryptor { get; }
     public PeopleFingerprints Fingerprints { get; }
@@ -398,6 +400,7 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => core.Directory.AllAsync(db, default));
         await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => core.Directory.PersonOfAsync(db, id, default));
         core.Kek.Unavailable = false;
+        core.Clock.Advance(DataKeyStore.UnavailableWindow); // the store's outage window (Task 5) passes
         Assert.Equal(new Person(id, "Abe Sample", email, true), Assert.Single(await core.Directory.AllAsync(db, default)));
         Assert.Empty(core.Log.Lines);
     }

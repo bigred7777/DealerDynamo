@@ -608,4 +608,26 @@ public sealed class OpsChatTests : IAsyncLifetime
             schemas.GetProperty("OpsChatMessageView").GetProperty("properties").GetProperty("senderKind").GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
         Assert.True(schemas.TryGetProperty("OpsSendChatMessage", out _));
     }
+
+    // ---------------------------------------------------------------- people data encryption, Task 5
+
+    /// <summary>
+    /// E12: staff still see the dealership users' names on the support conversation, read through the people directory (the encrypted name of
+    /// a converted user, even when the plain column says otherwise); a user whose name does not decrypt is "Name unavailable".
+    /// </summary>
+    [Fact]
+    public async Task The_staff_chat_views_still_name_colleagues()
+    {
+        var d = await DealershipAsync(2, 0, 1);
+        var support = await OpenSupportAsync(d[0]);
+        await DealerSentAsync(d[0], support, "First question");
+        await DealerSentAsync(d[1], support, "Second question");
+        await TestPeople.DriftPlainNameAsync(Sql, d.TenantId, d[0].UserId, "Drifted Plain");
+        await TestPeople.BreakAsync(Sql, d.TenantId, d[1].UserId);
+
+        var items = (await OpsPageAsync(await OperatorAsync(), d.TenantId)).GetProperty("items");
+        Assert.Equal([(ChatTestUsers.DisplayName(0), "First question"), ("Name unavailable", "Second question")],
+            items.EnumerateArray().Select(i => (i.GetProperty("sender").GetString(), i.GetProperty("body").GetString())).ToList());
+        Assert.All(items.EnumerateArray(), i => Assert.Equal("User", i.GetProperty("senderKind").GetString()));
+    }
 }

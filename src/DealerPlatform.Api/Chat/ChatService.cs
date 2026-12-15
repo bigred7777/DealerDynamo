@@ -2,6 +2,7 @@ using System.Data;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -43,7 +44,10 @@ public sealed record ChatSender
     }
 }
 
-/// <summary>One message as read: <see cref="SenderName"/> is the sending user's display name (null for staff).</summary>
+/// <summary>
+/// One message as read: <see cref="SenderName"/> is the sending user's display name through the people directory
+/// (<see cref="PeopleDirectory.UnavailableName"/> when their stored name does not decrypt; null for staff).
+/// </summary>
 public sealed record ChatMessageRow(
     long Seq, ChatSenderKind SenderKind, Guid? SenderUserId, string? StaffSubject, string? SenderName, string Body, DateTime SentAt);
 
@@ -63,6 +67,9 @@ public sealed record ChatUnread(long Colleagues, long? Support);
 /// Chat plan Task 2: the conversation rules in one place, shared by the dealership endpoints and (Task 4) the staff console. Holds no
 /// context: every method works on the <see cref="PlatformDbContext"/> it is given (the request's for a dealership user, an operator
 /// connection's for staff), so the tenant is always the context's (RLS). Message text is never logged, audited or put in an exception.
+/// Names come from the <see cref="PeopleDirectory"/> (people data encryption, Task 5), cached on the given context: a page of messages reads
+/// the names of its distinct senders in one statement, the colleague list reads the dealership once. While the key-encryption key cannot be
+/// reached (past the key cache), a page with a converted sender and the colleague list answer 503 (the global handler); accepted.
 /// <list type="bullet">
 /// <item>Who may read a thread: <see cref="FindReadableAsync"/> (a direct thread's two members; the support thread for holders of
 /// <c>chat.support</c>). Anything else, of this dealership or another, is "not there".</item>
@@ -71,7 +78,7 @@ public sealed record ChatUnread(long Colleagues, long? Support);
 /// once per sender; <see cref="IChatNudges.MessagePostedAsync"/> after the commit.</item>
 /// </list>
 /// </summary>
-public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, ILogger<ChatService> logger)
+public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, PeopleDirectory people, ILogger<ChatService> logger)
 {
     /// <summary>The permission that opens the dealership's support conversation (held at any rooftop).</summary>
     public const string SupportPermission = "chat.support";
@@ -436,12 +443,16 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         var page = after is { } a
             ? messages.Where(m => m.Seq > a).OrderBy(m => m.Seq).Take(take)
             : (before is { } b ? messages.Where(m => m.Seq < b) : messages).OrderByDescending(m => m.Seq).Take(take);
-        var rows = await (
-                from m in page
-                join u in db.Set<User>().AsNoTracking() on m.SenderUserId equals (Guid?)u.Id into senders
-                from u in senders.DefaultIfEmpty()
-                select new ChatMessageRow(m.Seq, m.SenderKind, m.SenderUserId, m.StaffSubject, u == null ? null : u.DisplayName, m.Body, m.SentAt))
+        var stored = await page
+            .Select(m => new { m.Seq, m.SenderKind, m.SenderUserId, m.StaffSubject, m.Body, m.SentAt })
             .ToListAsync(ct);
+        // The senders' names in one read for the page (never one per message); staff messages have no user.
+        var senderIds = stored.Where(m => m.SenderKind == ChatSenderKind.User && m.SenderUserId is not null)
+            .Select(m => m.SenderUserId!.Value).Distinct().ToList();
+        var names = senderIds.Count == 0 ? new Dictionary<Guid, string>() : await people.NamesOfAsync(db, senderIds, ct);
+        var rows = stored.Select(m => new ChatMessageRow(m.Seq, m.SenderKind, m.SenderUserId, m.StaffSubject,
+                m.SenderUserId is { } sender && names.TryGetValue(sender, out var name) ? name : null, m.Body, m.SentAt))
+            .ToList();
         rows.Sort((x, y) => x.Seq.CompareTo(y.Seq));
         // HasEarlier: a message exists below the lowest item. An empty page (for example "after" the newest message) says false, whatever
         // lies before its cursor: a client catching up already holds the earlier messages.
@@ -449,9 +460,11 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     }
 
     /// <summary>
-    /// Task 3: the colleagues of <paramref name="userId"/>, in one statement: every other Active user of the dealership (RLS), plus any user who
-    /// is not Active but shares a direct thread with them, each with that thread, its unread count (<c>LastSeq - LastReadSeq</c> of the
-    /// reader's member row) and its last message time. By display name, then id. Status is not here: it lives in Redis (<see cref="ChatPresence"/>).
+    /// Task 3: the colleagues of <paramref name="userId"/>: every other Active user of the dealership (RLS), plus any user who is not Active but
+    /// shares a direct thread with them, each with that thread, its unread count (<c>LastSeq - LastReadSeq</c> of the reader's member row) and
+    /// its last message time. Names come from the people directory (every person of the dealership, read first, in
+    /// <see cref="PeopleDirectory.NameOrder"/>), then the colleagues are queried without any people column (one statement); a person added
+    /// between the two reads is left out of this answer. Status is not here: it lives in Redis (<see cref="ChatPresence"/>).
     /// </summary>
     public Task<IReadOnlyList<ChatColleagueRow>> ColleaguesAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
     {
@@ -459,17 +472,18 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         return ReadAsync(db, null, "colleagues", c => ColleaguesOnceAsync(db, userId, c), ct);
     }
 
-    private static async Task<IReadOnlyList<ChatColleagueRow>> ColleaguesOnceAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
+    private async Task<IReadOnlyList<ChatColleagueRow>> ColleaguesOnceAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
     {
+        var everyone = await people.AllAsync(db, ct);
         var rows = await (
                 from u in db.Set<User>().AsNoTracking()
                 join d in DirectThreadsOf(db, userId) on u.Id equals d.OtherUserId into threads
                 from d in threads.DefaultIfEmpty()
                 where u.Id != userId && (u.Status == UserStatus.Active || d!.ThreadId != null)
-                orderby u.DisplayName, u.Id
-                select new { u.Id, u.DisplayName, Active = u.Status == UserStatus.Active, d!.ThreadId, d.Unread, d.LastMessageAt })
-            .ToListAsync(ct);
-        return [.. rows.Select(r => new ChatColleagueRow(r.Id, r.DisplayName, r.Active, r.ThreadId, Math.Max(0, r.Unread ?? 0), r.LastMessageAt))];
+                select new { u.Id, Active = u.Status == UserStatus.Active, d!.ThreadId, d.Unread, d.LastMessageAt })
+            .ToDictionaryAsync(r => r.Id, ct);
+        return [.. everyone.Where(p => rows.ContainsKey(p.Id)).Select(p => (Person: p, Row: rows[p.Id]))
+            .Select(x => new ChatColleagueRow(x.Person.Id, x.Person.DisplayName, x.Row.Active, x.Row.ThreadId, Math.Max(0, x.Row.Unread ?? 0), x.Row.LastMessageAt))];
     }
 
     /// <summary>

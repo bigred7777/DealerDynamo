@@ -5,6 +5,7 @@ using DealerPlatform.Api.Hosting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Api.Endpoints.Chat;
@@ -19,6 +20,9 @@ namespace DealerPlatform.Api.Endpoints.Chat;
 /// <item>Messages are sent as the signed-in user only (<see cref="ChatSender.User"/>); this file never builds a staff sender. Staff appear
 /// as exactly <see cref="SupportName"/>, with no user id and no address.</item>
 /// <item>Message text is never logged and never put in a problem; validation names the field, never the value.</item>
+/// <item>Names come from the people directory (people data encryption, Task 5): a user whose stored name does not decrypt is
+/// <see cref="PeopleDirectory.UnavailableName"/>. A send reads the sender's name before anything else changes, so a key-encryption key that
+/// cannot be reached answers 503 with nothing stored, nudged or counted.</item>
 /// </list>
 /// </summary>
 public static partial class ChatEndpoints
@@ -201,7 +205,7 @@ public static partial class ChatEndpoints
 
     private static async Task<IResult> SendAsync(
         Guid threadId, SendChatMessage body, HttpContext context, RequestTenantContext request, PlatformDbContext db,
-        IPermissionService permissions, ChatService chat, ChatRateLimit limit, CancellationToken ct)
+        IPermissionService permissions, ChatService chat, ChatRateLimit limit, PeopleDirectory people, CancellationToken ct)
     {
         var tenantId = request.TenantId!.Value;
         var me = request.UserId!.Value;
@@ -219,17 +223,20 @@ public static partial class ChatEndpoints
         if (errors.Count > 0)
             return Invalid(errors);
 
+        // Read before the replay lookup, the rate limit and the post (cached on the request's context for MessageViewAsync): an
+        // unreachable key-encryption key answers 503 here, before anything is stored, nudged or counted.
+        await SenderNameAsync(db, chat, people, thread.Id, me, ct);
         var sender = ChatSender.User(me);
         var id = body.ClientMessageId!.Value;
         if (await chat.FindStoredAsync(db, thread.Id, sender, id, ct) is { } replayed)
-            return TypedResults.Ok(await MessageViewAsync(db, chat, replayed, me, ct));
+            return TypedResults.Ok(await MessageViewAsync(db, chat, people, replayed, me, ct));
         if (thread.Kind == ChatThreadKind.Direct && !await OtherMemberActiveAsync(db, chat, thread.Id, me, ct))
             return UserDisabled();
         if (await limit.HitAsync(tenantId, me, ct) is { Allowed: false } refused)
             return ChatRateLimit.Refused(context, refused.RetryAfter);
 
         var (message, created) = await chat.PostAsync(db, thread.Id, sender, id, text, ct);
-        var view = await MessageViewAsync(db, chat, message, me, ct);
+        var view = await MessageViewAsync(db, chat, people, message, me, ct);
         return created ? TypedResults.Created($"/api/chat/threads/{thread.Id:D}/messages", view) : TypedResults.Ok(view);
     }
 
@@ -267,12 +274,16 @@ public static partial class ChatEndpoints
         : new ChatMessageView(row.Seq, SupportName, null, false, row.Body, row.SentAt);
 
     /// <summary>The caller's own message (a send or its replay), named with the caller's display name (read again as a deadlock victim).</summary>
-    private static async Task<ChatMessageView> MessageViewAsync(PlatformDbContext db, ChatService chat, ChatMessage message, Guid me, CancellationToken ct)
+    private static async Task<ChatMessageView> MessageViewAsync(
+        PlatformDbContext db, ChatService chat, PeopleDirectory people, ChatMessage message, Guid me, CancellationToken ct)
     {
-        var name = await chat.ReadAsync(db, message.ThreadId, "sender-name",
-            c => db.Set<User>().AsNoTracking().Where(u => u.Id == me).Select(u => u.DisplayName).SingleAsync(c), ct);
+        var name = await SenderNameAsync(db, chat, people, message.ThreadId, me, ct);
         return View(new ChatMessageRow(message.Seq, message.SenderKind, message.SenderUserId, null, name, message.Body, message.SentAt), me);
     }
+
+    /// <summary>The caller's name through the people directory (cached on the request's context); run again as a deadlock victim.</summary>
+    private static Task<string?> SenderNameAsync(PlatformDbContext db, ChatService chat, PeopleDirectory people, Guid threadId, Guid me, CancellationToken ct) =>
+        chat.ReadAsync(db, threadId, "sender-name", c => people.NameOfAsync(db, me, c), ct);
 
     private static IResult Invalid(Dictionary<string, string> errors) =>
         Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.",

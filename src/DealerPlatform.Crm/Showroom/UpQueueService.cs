@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Showroom;
@@ -24,15 +25,22 @@ public sealed record UpQueueEntry(Guid UserId, string DisplayName, int Position,
 /// (TenantId, RooftopId, UserId) is filtered on <c>IsDeleted = 0</c>, so re-joining inserts a new row). Never logs personal data.
 /// </para>
 /// </summary>
-public sealed class UpQueueService(PlatformDbContext db)
+public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
 {
-    /// <summary>The rooftop's queue in order, with each member's display name.</summary>
+    /// <summary>
+    /// The rooftop's queue in order, with each member's display name through the people directory (one read for the queue;
+    /// <see cref="PeopleDirectory.UnavailableName"/> for a name that does not decrypt). While the key-encryption key cannot be reached (past
+    /// the key cache) this answers 503 through the global handler, also after a change that has already committed; accepted.
+    /// </summary>
     public async Task<IReadOnlyList<UpQueueEntry>> ListAsync(Guid rooftopId, CancellationToken ct)
     {
         var rows = await db.Set<UpQueue>().AsNoTracking().Where(q => q.RooftopId == rooftopId)
-            .Join(db.Set<User>(), q => q.UserId, u => u.Id, (q, u) => new { q.UserId, u.DisplayName, q.Position, q.Status })
-            .OrderBy(x => x.Position).ThenBy(x => x.UserId).ToListAsync(ct);
-        return [.. rows.Select(r => new UpQueueEntry(r.UserId, r.DisplayName, r.Position, r.Status.ToString()))];
+            .OrderBy(q => q.Position).ThenBy(q => q.UserId).Select(q => new { q.UserId, q.Position, q.Status }).ToListAsync(ct);
+        if (rows.Count == 0)
+            return [];
+        var names = await people.NamesOfAsync(db, [.. rows.Select(r => r.UserId).Distinct()], ct);
+        // A member who is not a person of the dealership is left out, as the former join to platform.User did.
+        return [.. rows.Where(r => names.ContainsKey(r.UserId)).Select(r => new UpQueueEntry(r.UserId, names[r.UserId], r.Position, r.Status.ToString()))];
     }
 
     /// <summary>
