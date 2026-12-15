@@ -9,6 +9,7 @@ using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -218,7 +219,7 @@ public static partial class OpsTenantListEndpoints
 
     private static async Task<IResult> DetailAsync(
         Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, IChannelLiveStatus live, TimeProvider time,
-        ILoggerFactory loggers, CancellationToken ct)
+        PeopleDirectory people, ILoggerFactory loggers, CancellationToken ct)
     {
         var subject = OpsEndpoints.Subject(context);
         await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
@@ -245,7 +246,7 @@ public static partial class OpsTenantListEndpoints
             figures = null;
         }
 
-        var pending = await PendingAdministratorsAsync(db, tenantId, ct);
+        var pending = await PendingAdministratorsAsync(db, people, tenantId, ct);
 
         var row = Summary(new TenantRow(tenantId, tenant.Name, tenant.Status.ToString(),
             tenant.TrialEndsAt is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Utc) : null, DateTime.SpecifyKind(tenant.CreatedAt, DateTimeKind.Utc)), figures);
@@ -254,15 +255,25 @@ public static partial class OpsTenantListEndpoints
             pending));
     }
 
-    /// <summary>The <see cref="PendingAdministrator"/>s of <paramref name="tenantId"/>, by name, read on <paramref name="db"/> (bound to it: RLS).</summary>
-    internal static async Task<List<PendingAdministrator>> PendingAdministratorsAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    /// <summary>
+    /// The <see cref="PendingAdministrator"/>s of <paramref name="tenantId"/>, in <see cref="PeopleDirectory.NameOrder"/>, read on
+    /// <paramref name="db"/> (bound to it: RLS): their ids from one query that reads no name or address, then only their names through the
+    /// directory (nothing more when nobody is pending), so the page never decrypts the whole dealership for one or two names.
+    /// </summary>
+    internal static async Task<List<PendingAdministrator>> PendingAdministratorsAsync(
+        PlatformDbContext db, PeopleDirectory people, Guid tenantId, CancellationToken ct)
     {
         var administrators = PeopleRoles.AdministratorIds(db, tenantId);
-        return await db.Set<User>().AsNoTracking()
+        var ids = await db.Set<User>().AsNoTracking()
             .Where(u => u.TenantId == tenantId && u.Status == UserStatus.Invited && u.IdentityProviderSubject == null && administrators.Contains(u.Id))
-            .OrderBy(u => u.DisplayName).ThenBy(u => u.Id)
-            .Select(u => new PendingAdministrator(u.Id, u.DisplayName))
+            .Select(u => u.Id)
             .ToListAsync(ct);
+        if (ids.Count == 0)
+            return [];
+        var names = await people.NamesOfAsync(db, ids, ct);
+        // NameOrder looks at the name and the id only; the address is not needed (nor read into the answer).
+        return [.. names.Select(n => new Person(n.Key, n.Value, "", true)).Order(PeopleDirectory.NameOrder)
+            .Select(p => new PendingAdministrator(p.Id, p.DisplayName))];
     }
 
     private static async Task<IResult> UsageAsync(

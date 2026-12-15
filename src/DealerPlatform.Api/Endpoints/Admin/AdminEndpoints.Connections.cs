@@ -4,7 +4,7 @@ using DealerPlatform.Api.Hosting;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Integration;
-using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
@@ -44,16 +44,14 @@ public static partial class AdminEndpoints
     public sealed record PutSecretRequest(ProviderCredentials? Credentials);
 
     private static async Task<IResult> ConnectionsAsync(
-        RequestTenantContext request, PlatformDbContext db, ProviderConnectionService service, CancellationToken ct)
+        RequestTenantContext request, PlatformDbContext db, ProviderConnectionService service, PeopleDirectory people, CancellationToken ct)
     {
         var tenantId = TenantOf(request);
         var rows = (await service.ListAsync(db, ct)).Where(c => c.TenantId == tenantId).ToList();
         // Who set a dealer-owned secret: a user of this tenant by name; anyone else (an operator's account id, a job) is staff.
         var setters = rows.Where(c => c.Ownership == ConnectionOwnership.Dealer)
             .Select(c => Guid.TryParse(c.SecretSetBy, out var id) ? id : (Guid?)null).OfType<Guid>().Distinct().ToList();
-        var names = await db.Set<User>().AsNoTracking()
-            .Where(u => u.TenantId == tenantId && setters.Contains(u.Id))
-            .ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
+        var names = await people.NamesOfAsync(db, setters, ct);
         return TypedResults.Ok(rows.Select(c => ProjectConnection(c, names)).ToList());
     }
 

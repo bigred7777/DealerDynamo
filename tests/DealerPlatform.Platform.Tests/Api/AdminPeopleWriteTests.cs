@@ -1188,8 +1188,8 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         foreach (var call in new Func<Task<IResult>>[]
                  {
                      () => AdminEndpoints.InvitePersonAsync(new AdminEndpoints.InvitePersonRequest("a@example.com", "A", true, null), context, request, null!, null!, null!, null!, null!, null!, default),
-                     () => AdminEndpoints.UpdatePersonAsync(id, new AdminEndpoints.UpdatePersonRequest("A", true, null), request, null!, null!, null!, null!, default),
-                     () => AdminEndpoints.SendInvitationAsync(id, context, request, null!, null!, null!, default),
+                     () => AdminEndpoints.UpdatePersonAsync(id, new AdminEndpoints.UpdatePersonRequest("A", true, null), request, null!, null!, null!, null!, null!, default),
+                     () => AdminEndpoints.SendInvitationAsync(id, context, request, null!, null!, null!, null!, default),
                      () => AdminEndpoints.DeactivatePersonAsync(id, request, null!, null!, default),
                      () => AdminEndpoints.ReactivatePersonAsync(id, request, null!, null!, default),
                  })

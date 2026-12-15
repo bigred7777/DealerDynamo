@@ -21,6 +21,8 @@ namespace DealerPlatform.Security.People;
 /// Degradation: a value that does not decrypt (<see cref="CryptographicException"/>: unknown key id, altered bytes, another dealership's or
 /// another person's ciphertext) makes that one person <see cref="Person.Readable"/> false with <see cref="UnavailableName"/> and an empty
 /// address; the others are returned and one error is logged per call with the dealership id, the count and the person ids (never a value).
+/// A data key that does not work at all (<see cref="DataKeyUnusableException"/>) is tried once per call: later rows under it are unreadable
+/// without another key-store round trip.
 /// A <see cref="KeyEncryptionUnavailableException"/> is never caught here: it propagates (the API answers 503) and nothing is cached.
 /// </para>
 /// <para>
@@ -154,9 +156,12 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
     {
         var people = new List<Person>(rows.Count);
         List<Guid>? unreadable = null;
+        // Data keys that did not work in this batch: tried once, not once per row (a broken key under 200 people is one key-store round
+        // trip, not 200). Per batch only: the next call tries again.
+        var unusableKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
-            var person = await DecodeAsync(tenantId, row, ct);
+            var person = await DecodeAsync(tenantId, row, unusableKeys, ct);
             if (!person.Readable)
                 (unreadable ??= []).Add(person.Id);
             people.Add(person);
@@ -167,17 +172,23 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
         return people;
     }
 
-    private async Task<Person> DecodeAsync(Guid tenantId, Row row, CancellationToken ct)
+    private async Task<Person> DecodeAsync(Guid tenantId, Row row, HashSet<string> unusableKeys, CancellationToken ct)
     {
         if (row.EmailEncrypted is null)
             return new Person(row.Id, row.DisplayName, row.Email, true);
-        if (row.DisplayNameEncrypted is null || string.IsNullOrEmpty(row.EncryptionKeyId))
+        if (row.DisplayNameEncrypted is null || string.IsNullOrEmpty(row.EncryptionKeyId) || unusableKeys.Contains(row.EncryptionKeyId))
             return Unreadable(row.Id);
         try
         {
             var email = await encryptor.DecryptAsync(tenantId, Purposes.PersonEmail, row.Id, new EncryptedValue(row.EmailEncrypted, row.EncryptionKeyId), ct);
             var name = await encryptor.DecryptAsync(tenantId, Purposes.PersonDisplayName, row.Id, new EncryptedValue(row.DisplayNameEncrypted, row.EncryptionKeyId), ct);
             return new Person(row.Id, name, email, true);
+        }
+        catch (DataKeyUnusableException)
+        {
+            // The key itself does not work (not this one value): every later row under it in this batch is unreadable too.
+            unusableKeys.Add(row.EncryptionKeyId);
+            return Unreadable(row.Id);
         }
         catch (CryptographicException)
         {

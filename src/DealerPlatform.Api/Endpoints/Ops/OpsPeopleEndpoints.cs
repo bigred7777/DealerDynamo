@@ -22,8 +22,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// (<see cref="OpsSettingsEndpoints.OperatorGroup"/>); a dealership user gets 403. The platform login on a connection of its own with the
 /// dealership pinned in SESSION_CONTEXT (<see cref="OpsEndpoints.OpenAsync"/>), so RLS keeps every other dealership out.
 /// <list type="bullet">
-/// <item><c>GET /people</c> [listTenantPeople]: every person of the dealership, by name then id: <c>[{userId, displayName, state, isAdministrator,
-/// joined}]</c> and nothing else (never an address or a role). <c>state</c> as the dealer reads it (Invited, Active, Deactivated); <c>joined</c>:
+/// <item><c>GET /people</c> [listTenantPeople]: every person of the dealership, by name then id (<see cref="PeopleDirectory.NameOrder"/>, in
+/// the application): <c>[{userId, displayName, state, isAdministrator, joined}]</c> and nothing else (never an address or a role). <c>state</c> as the dealer reads it (Invited, Active, Deactivated); <c>joined</c>:
 /// linked to a sign-in account. A Closed dealer is read like any other. Unknown dealer: 404. Not audited (a read).</item>
 /// <item><c>POST /people/{userId}/administrator</c> [makeTenantAdministrator] <c>{reason}</c>: an Active person gets Group Admin at every store
 /// (what the dealer's Administrator switch assigns; their other roles stay). 200 <c>{noticeSent, alreadyAdministrator: false}</c>, then the
@@ -89,20 +89,34 @@ public static partial class OpsPeopleEndpoints
     // ---------------------------------------------------------------- list
 
     private static async Task<IResult> ListAsync(
-        Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, CancellationToken ct)
+        Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, PeopleDirectory people, CancellationToken ct)
     {
         var subject = OpsEndpoints.Subject(context);
         await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
         await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
         if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
             return OpsSettingsEndpoints.TenantNotFound();
+        return TypedResults.Ok(await PeopleOfAsync(db, people, tenantId, ct));
+    }
+
+    /// <summary>
+    /// The people of <paramref name="tenantId"/> as staff see them, in <see cref="PeopleDirectory.NameOrder"/>, read on <paramref name="db"/>
+    /// (bound to it: RLS). Names come from the directory (which also decrypts the address in memory: it is never put in the answer); state,
+    /// link and the Administrator flag from one query that reads no name, address or account subject. A person added between the two reads
+    /// is left out of this answer.
+    /// </summary>
+    internal static async Task<List<TenantPerson>> PeopleOfAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, CancellationToken ct)
+    {
+        var all = await people.AllAsync(db, ct);
         var administrators = PeopleRoles.AdministratorIds(db, tenantId);
-        // Only these columns are read: never the address, the roles or the account subject itself.
         var rows = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId)
-            .OrderBy(u => u.DisplayName).ThenBy(u => u.Id)
-            .Select(u => new { u.Id, u.DisplayName, u.Status, Joined = u.IdentityProviderSubject != null, Administrator = administrators.Contains(u.Id) })
-            .ToListAsync(ct);
-        return TypedResults.Ok(rows.Select(r => new TenantPerson(r.Id, r.DisplayName, AdminEndpoints.PersonState.Of(r.Status), r.Administrator, r.Joined)).ToList());
+            .Select(u => new { u.Id, u.Status, Joined = u.IdentityProviderSubject != null, Administrator = administrators.Contains(u.Id) })
+            .ToDictionaryAsync(u => u.Id, ct);
+        return [.. all.Where(p => rows.ContainsKey(p.Id)).Select(p =>
+        {
+            var row = rows[p.Id];
+            return new TenantPerson(p.Id, p.DisplayName, AdminEndpoints.PersonState.Of(row.Status), row.Administrator, row.Joined);
+        })];
     }
 
     // ---------------------------------------------------------------- make administrator
@@ -137,7 +151,7 @@ public static partial class OpsPeopleEndpoints
             foreach (var (rooftopId, roleId) in AdminEndpoints.AdministratorGrants(catalog).Where(g => !held.Contains(g.RooftopId)))
                 db.Add(new UserRooftopRole { TenantId = tenantId, UserId = userId, RooftopId = rooftopId, RoleId = roleId });
             await db.SaveChangesAsync(ct);
-            var told = await SecurityNotices.RecipientAsync(db, userId, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
+            var told = await notices.RecipientAsync(db, userId, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
             await AuditAsync(db, userId, AdminEndpoints.PeopleActions.MadeAdministrator, null, "MakeAdministrator", subject, reason, ct);
             await tx.CommitAsync(ct);
             recipient = told;
@@ -256,6 +270,9 @@ public static partial class OpsPeopleEndpoints
                 return AdminEndpoints.PersonNotFound();
             if (person.IdentityProviderSubject is null)
                 return AdminEndpoints.PersonNotJoined();
+            // The notice's recipient is read before the count (people data encryption, Task 4): a key-encryption key that cannot be reached
+            // answers 503 here without using up the dealership's resets.
+            var told = await notices.RecipientAsync(db, userId, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
             // Counted only now (R10): after every refusal, before anything is written, and once even if a deadlock makes the write run again.
             if (!counted)
             {
@@ -278,7 +295,6 @@ public static partial class OpsPeopleEndpoints
                 default:
                     return AdminEndpoints.PersonNotJoined();
             }
-            var told = await SecurityNotices.RecipientAsync(db, userId, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
             await AuditAsync(db, userId, AdminEndpoints.PeopleActions.TwoFactorReset, null, "ResetTwoFactor", subject, reason, ct);
             await tx.CommitAsync(ct);
             recipient = told;

@@ -39,11 +39,12 @@ public sealed class InvitationSenderTests(PlatformFixture platform)
         }
     }
 
-    private static (InvitationSender Sender, CapturingLoggerProvider Logs) Create(IAccountEmailSender emails)
+    private (InvitationSender Sender, CapturingLoggerProvider Logs) Create(IAccountEmailSender emails)
     {
         var logs = new CapturingLoggerProvider();
         var loggers = LoggerFactory.Create(b => b.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
-        return (new InvitationSender(emails, Options.Create(new AccountLinkOptions { InviteUrl = InviteUrl }), loggers.CreateLogger<InvitationSender>()), logs);
+        return (new InvitationSender(emails, Options.Create(new AccountLinkOptions { InviteUrl = InviteUrl }), TestPeople.Directory(Sql),
+            loggers.CreateLogger<InvitationSender>()), logs);
     }
 
     private static string LogText(CapturingLoggerProvider logs) => string.Join("\n", logs.Entries.Select(e => e.AllText));
@@ -144,6 +145,36 @@ public sealed class InvitationSenderTests(PlatformFixture platform)
         Assert.Null(line.Exception); // the exception's message may name the recipient
         Assert.DoesNotContain("ivy.fail", LogText(logs), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("FAKE-TOKEN", LogText(logs), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// People data encryption, Task 4: a person whose stored address does not decrypt still gets the invitation (it stands), but nothing is
+    /// sent to an empty or wrong address: the outcome is "not sent", logged with the ids and the kind only.
+    /// </summary>
+    [Fact]
+    public async Task An_invitation_to_a_person_whose_address_does_not_decrypt_is_created_and_reported_not_sent()
+    {
+        var (tenantId, userId, email) = await InvitedUserAsync();
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+            await Db.ExecAsync(admin, "UPDATE platform.[User] SET EncryptionKeyId = N'dek-20261214000000-00000000' WHERE Id = @id", ("@id", userId));
+        var emails = new FakeSender();
+        var (sender, logs) = Create(emails);
+
+        PreparedInvitation prepared;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            prepared = Assert.IsType<PreparedInvitation>(await sender.PrepareAsync(db, userId, CancellationToken.None));
+            await tx.CommitAsync();
+        }
+        Assert.Equal(1, await OpenInvitesAsync(tenantId, userId));
+
+        Assert.Equal(InvitationOutcome.EmailFailed, await sender.SendAsync(prepared));
+        Assert.Empty(emails.Sent);
+        var line = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal($"The invitation email of user {userId} in tenant {tenantId} was not sent (PersonUnreadable)", line.Message);
+        Assert.DoesNotContain(email, LogText(logs), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("example.com", LogText(logs), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -27,7 +27,9 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// <para>
 /// KEK failures: only a successful unwrap is cached. A <see cref="CryptographicException"/> from the KEK (unknown KEK, not
 /// authentic) and a <see cref="KeyEncryptionUnavailableException"/> (KMS unreachable, throttled, refused) both propagate to the
-/// caller and leave the cache untouched, so the next call asks the KEK again: an outage is never remembered as a bad key.
+/// caller and leave the cache untouched, so the next call asks the KEK again: an outage is never remembered as a bad key. A key id this
+/// tenant does not own, or a wrapped key the KEK refuses as not authentic, surfaces as <see cref="DataKeyUnusableException"/> (a
+/// <see cref="CryptographicException"/>), so a caller can tell a key that does not work from one altered value.
 /// </para>
 /// </summary>
 public sealed class DataKeyStore : IDisposable
@@ -207,10 +209,19 @@ public sealed class DataKeyStore : IDisposable
             .Where(k => k.TenantId == tenantId && k.KeyId == keyId)
             .Select(k => new { k.WrappedKey, k.KekId })
             .FirstOrDefaultAsync(ct);
-        // Unknown to this tenant (another tenant's key id, or a made-up one): indistinguishable from a bad ciphertext.
+        // Unknown to this tenant (another tenant's key id, or a made-up one): to a caller, indistinguishable from a bad ciphertext.
         if (row is null)
-            throw new CryptographicException("The value could not be decrypted.");
-        return Put(tenantId, keyId, _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId)));
+            throw new DataKeyUnusableException();
+        byte[] dek;
+        try
+        {
+            dek = _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId));
+        }
+        catch (CryptographicException e) when (e is not DataKeyUnusableException)
+        {
+            throw new DataKeyUnusableException(e);
+        }
+        return Put(tenantId, keyId, dek);
     }
 
     private async Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct)
@@ -329,4 +340,17 @@ public sealed class DataKeyStore : IDisposable
             }
         }
     }
+}
+
+/// <summary>
+/// People data encryption, Task 4: the data key itself cannot be used (a key id the tenant does not own, or a wrapped key the KEK refuses
+/// as not authentic), as opposed to one value that does not decrypt under a good key. A <see cref="CryptographicException"/>, so every
+/// existing catch still applies; a reader of many rows under one key id (<c>PeopleDirectory</c>) uses it to try that key once per batch.
+/// Says nothing of the key or the value.
+/// </summary>
+public sealed class DataKeyUnusableException : CryptographicException
+{
+    public DataKeyUnusableException() : base("The value could not be decrypted.") { }
+
+    public DataKeyUnusableException(Exception innerException) : base("The value could not be decrypted.", innerException) { }
 }

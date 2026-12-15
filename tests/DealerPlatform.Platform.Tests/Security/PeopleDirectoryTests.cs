@@ -401,4 +401,74 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         Assert.Equal(new Person(id, "Abe Sample", email, true), Assert.Single(await core.Directory.AllAsync(db, default)));
         Assert.Empty(core.Log.Lines);
     }
+
+    /// <summary>
+    /// People data encryption, Task 4: a data key that does not work (here: a key-encryption key that refuses the wrapped key as not
+    /// authentic) is tried once per call, not once per person: 200 people under it cost one unwrap attempt, and every one of them is
+    /// unreadable. The next call tries again (nothing is remembered across calls).
+    /// </summary>
+    [Fact]
+    public async Task People_under_a_data_key_that_does_not_unwrap_cost_one_attempt_per_call_not_one_per_person()
+    {
+        var t = await TenantAsync();
+        using (var writer = new PeopleCore(Sql))
+            for (var i = 0; i < 200; i++)
+                await AddConvertedAsync(writer, t, Unique("bulk" + i), $"Bulk Sample {i:D3}");
+
+        var kek = new RefusingKek(TestPeople.KekProvider());
+        using var store = new DataKeyStore(x => TenantScope.Create(Sql, x), kek);
+        using var fingerprints = new PeopleFingerprints(x => TenantScope.Create(Sql, x), kek);
+        var log = new ListLogger<PeopleDirectory>();
+        var directory = new PeopleDirectory(new AesGcmFieldEncryptor(store), fingerprints, log);
+
+        await using (var db = As(t))
+        {
+            var all = await directory.AllAsync(db, default);
+            Assert.Equal(200, all.Count);
+            Assert.All(all, p => Assert.Equal((PeopleDirectory.UnavailableName, "", false), (p.DisplayName, p.Email, p.Readable)));
+        }
+        Assert.Equal(1, kek.UnwrapAttempts);
+
+        await using (var db = As(t))
+            Assert.Equal(200, (await directory.AllAsync(db, default)).Count(p => !p.Readable));
+        Assert.Equal(2, kek.UnwrapAttempts);
+    }
+
+    /// <summary>One value that does not decrypt under a good key is not a broken key: the people after it under that key stay readable.</summary>
+    [Fact]
+    public async Task One_altered_value_does_not_make_the_rest_under_its_key_unreadable()
+    {
+        using var core = new PeopleCore(Sql);
+        var t = await TenantAsync();
+        var ids = new List<Guid>();
+        for (var i = 0; i < 5; i++)
+            ids.Add(await AddConvertedAsync(core, t, Unique("alt" + i), $"Alt Sample {i}"));
+        // The first in name order is altered, so the others are decoded after it in the same batch.
+        await ExecAsTenantAsync(t, """
+            UPDATE platform.[User] SET EmailEncrypted = SUBSTRING(EmailEncrypted, 1, 20)
+                + CAST(CAST(SUBSTRING(EmailEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(EmailEncrypted, 22, 8000)
+            WHERE Id = @id
+            """, ("@id", ids[0]));
+
+        await using var db = As(t);
+        var all = await core.Directory.AllAsync(db, default);
+        Assert.Equal([ids[0]], all.Where(p => !p.Readable).Select(p => p.Id));
+        Assert.Equal(4, all.Count(p => p.Readable));
+    }
+
+    /// <summary>A key-encryption key that refuses every wrapped key as not authentic (a <see cref="CryptographicException"/>), counting attempts.</summary>
+    private sealed class RefusingKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider
+    {
+        private int _unwrapAttempts;
+
+        public int UnwrapAttempts => Volatile.Read(ref _unwrapAttempts);
+
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) => inner.Wrap(dek, context);
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
+        {
+            Interlocked.Increment(ref _unwrapAttempts);
+            throw new System.Security.Cryptography.AuthenticationTagMismatchException("test: the wrapped key is not authentic");
+        }
+    }
 }

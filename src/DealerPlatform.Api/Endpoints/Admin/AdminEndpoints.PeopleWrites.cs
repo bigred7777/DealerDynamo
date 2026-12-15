@@ -281,7 +281,7 @@ public static partial class AdminEndpoints
             return problem;
 
         var outcome = await invitations.SendAsync(invitation!);
-        var person = await PersonViewAsync(db, tenantId, userId, callerId, ct);
+        var person = await PersonViewAsync(db, people, tenantId, userId, callerId, ct);
         return TypedResults.Created((string?)null, new InvitedPersonView(person, outcome == InvitationOutcome.Sent));
     }
 
@@ -289,7 +289,7 @@ public static partial class AdminEndpoints
 
     internal static async Task<IResult> UpdatePersonAsync(
         Guid id, UpdatePersonRequest body, RequestTenantContext request, PlatformDbContext db, PeopleCacheEvictions caches, PeopleWriter writer,
-        ILoggerFactory loggers, CancellationToken ct)
+        PeopleDirectory people, ILoggerFactory loggers, CancellationToken ct)
     {
         if (RefusedUnderViewAs(request) is { } refused)
             return refused;
@@ -322,7 +322,7 @@ public static partial class AdminEndpoints
         // The role rows' own eviction (PermissionInvalidationInterceptor) ran before the commit; this one runs after it (F3).
         if (accessChanged)
             await caches.EvictAsync(tenantId, id, status: false);
-        return TypedResults.Ok(await PersonViewAsync(db, tenantId, id, callerId, ct));
+        return TypedResults.Ok(await PersonViewAsync(db, people, tenantId, id, callerId, ct));
 
         Task<IResult?> UpdateLockedAsync() => PeopleTransactionAsync(db, tenantId, callerId, async tx =>
         {
@@ -352,7 +352,11 @@ public static partial class AdminEndpoints
                 db.RemoveRange(groupAdmin);
             }
 
-            var nameChanged = !string.Equals(person.DisplayName, name, StringComparison.Ordinal);
+            // Compared with the name the People page shows (the directory's: decrypted, or the plain one of a person not converted yet), so
+            // the same name changes nothing. An unreadable person shows PeopleDirectory.UnavailableName, which the edit form posts back
+            // unchanged: a roles-only change of such a person renames nothing; a real new name goes to the writer (503 if it cannot).
+            var shown = await people.PersonOfAsync(db, id, ct) ?? throw new InvalidOperationException("The locked person was not found.");
+            var nameChanged = !string.Equals(shown.DisplayName, name, StringComparison.Ordinal);
             // Only a real change goes through the writer (a converted person is encrypted again; one not converted yet gets the plain
             // name only), so a role-only change never needs the stored address.
             if (nameChanged)
@@ -382,7 +386,7 @@ public static partial class AdminEndpoints
 
     internal static async Task<IResult> SendInvitationAsync(
         Guid id, HttpContext context, RequestTenantContext request, PlatformDbContext db, InvitationSender invitations, PeopleInvitationLimit limit,
-        CancellationToken ct)
+        PeopleDirectory people, CancellationToken ct)
     {
         if (RefusedUnderViewAs(request) is { } refused)
             return refused;
@@ -398,6 +402,9 @@ public static partial class AdminEndpoints
                 return PersonNotFound();
             if (!Invitable(person.Status, person.IdentityProviderSubject is not null))
                 return NotInvitable();
+            // The address is read before the count (people data encryption, Task 4): a key-encryption key that cannot be reached answers 503
+            // here without using up the hourly invitations. The invitation below reads it again from this context's cache.
+            await people.PersonOfAsync(db, id, ct);
             // Counted only now (F1), once even if a deadlock makes the write run again.
             if (!counted)
             {
@@ -530,6 +537,9 @@ public static partial class AdminEndpoints
                 return CannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.");
             if (person.IdentityProviderSubject is null)
                 return PersonNotJoined();
+            // The notice's recipient is read before the count (people data encryption, Task 4): a key-encryption key that cannot be reached
+            // answers 503 here without using up the dealership's resets.
+            var told = await notices.RecipientAsync(db, id, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
             // Counted only now (R10): after the caller re-check and every refusal, before anything is written, and once even if a deadlock
             // makes the write run again.
             if (!counted)
@@ -553,9 +563,9 @@ public static partial class AdminEndpoints
                 default:
                     return PersonNotJoined();
             }
-            recipient = await SecurityNotices.RecipientAsync(db, id, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
             await AuditPersonAsync(db, id, PeopleActions.TwoFactorReset, null, ct);
             await tx.CommitAsync(ct);
+            recipient = told;
             return null;
         }, ct);
         if (problem is not null)
@@ -780,12 +790,17 @@ public static partial class AdminEndpoints
     internal static Task AuditPersonAsync(PlatformDbContext db, Guid personId, string action, PeopleAuditData? data, CancellationToken ct) =>
         db.AuditActionAsync(nameof(User), personId, action, data is null ? null : JsonSerializer.Serialize(data, AuditSettings.Json), ct);
 
-    /// <summary>The person as the People page shows them (<see cref="ProjectPerson"/>), read after the change.</summary>
-    private static async Task<PersonView> PersonViewAsync(PlatformDbContext db, Guid tenantId, Guid id, Guid callerId, CancellationToken ct)
+    /// <summary>
+    /// The person as the People page shows them (<see cref="ProjectPerson"/>), read after the change: name and address through the directory
+    /// (from the context's cache when the invitation already read them), state and link from the row.
+    /// </summary>
+    private static async Task<PersonView> PersonViewAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, Guid id, Guid callerId, CancellationToken ct)
     {
-        var row = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Id == id)
-            .Select(u => new PersonRow(u.Id, u.DisplayName, u.Email, u.Status, u.IdentityProviderSubject != null)).SingleAsync(ct);
-        return ProjectPerson(row, callerId, await PeopleBookAsync(db, tenantId, id, ct));
+        var person = await people.PersonOfAsync(db, id, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
+        var state = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Id == id)
+            .Select(u => new { u.Status, Linked = u.IdentityProviderSubject != null }).SingleAsync(ct);
+        return ProjectPerson(new PersonRow(person.Id, person.DisplayName, person.Email, state.Status, state.Linked), callerId,
+            await PeopleBookAsync(db, tenantId, id, ct));
     }
 
     /// <summary>
