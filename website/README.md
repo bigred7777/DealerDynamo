@@ -57,9 +57,9 @@ the sign-in pages) and captured at its full height. The design tool's wrapper is
 
 1. Capture the screen as above and save it as `images/mockups/<name>.jpg`, using a short kebab-case name such as `admin-usage`.
    All screen pictures are JPG, by the owner's choice, and stay in `images/mockups/`, whichever group they belong to. Save from
-   the captured picture (never from an earlier JPG) at quality 22 with no chroma subsampling (4:4:4), progressive, with optimised
-   Huffman tables (in Pillow: `quality=22, subsampling=0, progressive=True, optimize=True`). The quality is set low to keep the
-   folder near 8 MB: small text is a little soft at 100% and visibly noisy when zoomed. Do not use 4:2:0 subsampling, which
+   the captured picture (never from an earlier JPG) at quality 30 with no chroma subsampling (4:4:4), progressive, with optimised
+   Huffman tables (in Pillow: `quality=30, subsampling=0, progressive=True, optimize=True`). The owner chose quality 30 to keep
+   the folder small: small text is a little soft at 100% and visibly noisy when zoomed. Do not use 4:2:0 subsampling, which
    blurs red text.
 2. Save a thumbnail 640 px wide, keeping the proportions, as `images/mockups/thumbs/<name>.jpg`. Scale it down from the captured
    picture, not from a saved JPG, with Lanczos, and save it with the same settings at quality 75.
@@ -75,10 +75,10 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-Keep `images/mockups/` at or under about 8 MB. It is 7.97 MB with 120 screens: 4.80 MB of full-size pictures and 3.17 MB of
-thumbnails. Quality 22 is the highest single quality for the full-size pictures that keeps the folder under 8 MB with quality 75
-thumbnails; at quality 85, where small text stays clean, the same pictures come to 14.9 MB. Before adding pictures, trim empty
-space below a screen, and re-encode all the full-size pictures from their captures at a lower quality if the folder would go over.
+`images/mockups/` is 8.63 MB with 120 screens: 5.45 MB of full-size pictures at quality 30 and 3.17 MB of thumbnails at
+quality 75. That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
+quality 85, where small text stays clean, the same pictures come to 14.9 MB. Before adding pictures, trim empty space below a
+screen, and keep the folder from growing more than the new screens need.
 
 ### Checking links
 
