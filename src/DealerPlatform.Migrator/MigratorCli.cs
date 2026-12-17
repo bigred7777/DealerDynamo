@@ -88,7 +88,7 @@ public static class MigratorCli
                 return 1;
             }
 
-            return await VerifyAsync(connectionString, getEnvironmentVariable, output, error, compose, ct);
+            return await VerifyAsync(connectionString, getEnvironmentVariable, output, error, compose, wrapKek, ct);
         }
 
         // Checked before anything touches the database.
@@ -168,7 +168,7 @@ public static class MigratorCli
     }
 
     private static async Task<int> VerifyAsync(string connectionString, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
-        Func<string, string>? compose, CancellationToken ct)
+        Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek, CancellationToken ct)
     {
         if ((PeopleSetup.UnicodeNormalizationProblem(compose) ?? OperatorAccounts.KeyProblem(getEnvironmentVariable)) is { } problem)
         {
@@ -178,7 +178,7 @@ public static class MigratorCli
 
         try
         {
-            await using var people = MigratorPeople.Create(connectionString, getEnvironmentVariable);
+            await using var people = MigratorPeople.Create(connectionString, getEnvironmentVariable, wrapKek);
             var report = await PeopleBackfill.VerifyAsync(connectionString, people, output, ct);
             return report.Clean ? 0 : 5;
         }

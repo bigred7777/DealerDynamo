@@ -295,6 +295,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         var (exit, output, error) = await MigratorAsync(db);
 
         Assert.Equal(5, exit);
+        Assert.Contains("0 changed during the run, 3 still not converted", output, StringComparison.Ordinal); // Task 6 review m6
         var line = Assert.Single(output.Split('\n'), l => l.Contains("fingerprint collision", StringComparison.Ordinal));
         Assert.Contains(first.ToString(), line, StringComparison.Ordinal);
         Assert.Contains(second.ToString(), line, StringComparison.Ordinal);
@@ -592,6 +593,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
 
         Assert.Equal(5, exit);
         Assert.Contains("Incomplete, run again", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("1 still not converted", output.ToString(), StringComparison.Ordinal); // Task 6 review m6: never "0" while people remain
         Assert.Contains("Database migrated.", output.ToString(), StringComparison.Ordinal);
         Assert.Empty(await PendingAsync(db));
         await AssertConvertedAsync(people, db, first);
@@ -690,6 +692,92 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         var verify = await MigratorAsync(old, "--verify-people");
         Assert.Equal(5, verify.Exit);
         Assert.Contains("do not exist yet: 1 people in 1 dealerships are not converted", verify.Output, StringComparison.Ordinal);
+    }
+
+    /// <summary>Task 6 review m1: <c>--verify-people</c> reads only: no key row is created, no person row is written (row versions equal).</summary>
+    [Fact]
+    public async Task Verify_creates_no_key_and_writes_no_row()
+    {
+        await using var db = await DatabaseAsync();
+        await using var people = People(db);
+        var plainOnly = await TenantAsync(db);
+        await ManyPlainAsync(db, plainOnly, 2);
+        var converted = await TenantAsync(db);
+        await ConvertedAsync(db, people, converted, "avery.sample@example.com", "Avery Sample");
+        await ConvertedAsync(db, people, converted, "blake.sample@example.com", "Blake Sample");
+        var keysBefore = (await KeyRowsAsync(db, plainOnly), await KeyRowsAsync(db, converted));
+        var rowsBefore = (await PeopleOfAsync(db, plainOnly)).Concat(await PeopleOfAsync(db, converted)).Select(p => (p.Id, p.Version)).ToList();
+        Assert.Equal((0, 2), keysBefore);
+
+        var (exit, output, error) = await MigratorAsync(db, "--verify-people");
+
+        Assert.True(exit == 5, output + error); // two people not converted
+        Assert.Contains("People: 4 in 2 dealerships; 2 converted, 2 not converted", output, StringComparison.Ordinal);
+        Assert.Equal(keysBefore, (await KeyRowsAsync(db, plainOnly), await KeyRowsAsync(db, converted)));
+        Assert.Equal(rowsBefore, (await PeopleOfAsync(db, plainOnly)).Concat(await PeopleOfAsync(db, converted)).Select(p => (p.Id, p.Version)).ToList());
+    }
+
+    // ---------------------------------------------------------------- Task 6 review I1: an exception is printed without its message
+
+    /// <summary>An exception message that quotes an address, as a SQL Server duplicate-key message does.</summary>
+    private const string LeakyMessage = "Refused for blair.sample@example.com";
+
+    /// <summary>A key-encryption key whose every call fails with an exception that is not a key failure and quotes an address.</summary>
+    private sealed class LeakyKek : IKeyEncryptionKeyProvider
+    {
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) => throw new InvalidOperationException(LeakyMessage);
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context) => throw new InvalidOperationException(LeakyMessage);
+    }
+
+    [Fact]
+    public async Task Describe_prints_types_and_sql_error_numbers_never_a_message()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var duplicate = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => Db.ExecAsync(conn, """
+            CREATE TABLE #addresses (Address nvarchar(320) NOT NULL);
+            CREATE UNIQUE INDEX UX_Addresses ON #addresses (Address);
+            INSERT #addresses (Address) VALUES (N'blair.sample@example.com');
+            INSERT #addresses (Address) VALUES (N'blair.sample@example.com');
+            """));
+        Assert.Contains("blair.sample@example.com", duplicate.Message, StringComparison.Ordinal); // the message does quote the value
+
+        var text = MigratorCli.Describe(new InvalidOperationException(LeakyMessage, duplicate));
+
+        Assert.Contains("System.InvalidOperationException <- Microsoft.Data.SqlClient.SqlException (SQL error 2601", text, StringComparison.Ordinal);
+        AssertNoPersonalData(text);
+    }
+
+    [Fact]
+    public async Task An_exception_out_of_the_migration_exits_6_and_prints_no_message()
+    {
+        await using var db = await DatabaseAsync();
+        var tenantId = await TenantAsync(db);
+        await ManyPlainAsync(db, tenantId, 2);
+        var (output, error) = (new StringWriter(), new StringWriter());
+
+        var exit = await MigratorCli.RunAsync([db.ConnectionString], TestPeople.MigratorEnvironment(), output, error, default, compose: null,
+            wrapKek: _ => new LeakyKek());
+
+        Assert.Equal(6, exit);
+        Assert.Contains("Migration failed: System.InvalidOperationException", error.ToString(), StringComparison.Ordinal);
+        AssertNoPersonalData(output.ToString() + error);
+    }
+
+    [Fact]
+    public async Task An_exception_out_of_verify_exits_6_and_prints_no_message()
+    {
+        await using var db = await DatabaseAsync();
+        var tenantId = await TenantAsync(db);
+        await ManyPlainAsync(db, tenantId, 2);
+        Assert.Equal(0, (await MigratorAsync(db)).Exit); // the dealership now has keys, which verify unwraps
+        var (output, error) = (new StringWriter(), new StringWriter());
+
+        var exit = await MigratorCli.RunAsync([db.ConnectionString, "--verify-people"], TestPeople.MigratorEnvironment(), output, error, default,
+            compose: null, wrapKek: _ => new LeakyKek());
+
+        Assert.Equal(6, exit);
+        Assert.Contains("--verify-people failed: System.InvalidOperationException", error.ToString(), StringComparison.Ordinal);
+        AssertNoPersonalData(output.ToString() + error);
     }
 
     // ---------------------------------------------------------------- helpers

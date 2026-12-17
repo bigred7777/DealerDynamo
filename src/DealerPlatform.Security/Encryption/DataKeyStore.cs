@@ -20,7 +20,7 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// Caching: unwrapped keys are cached in this process, per (tenant, key id), for <see cref="CacheLifetime"/>; the tenant's active
 /// key id is cached for the same window and dropped on a local <see cref="RotateAsync"/>. A rotation made by another process is
 /// therefore picked up within ten minutes, and until then this process keeps encrypting under the just-retired key, which stays
-/// valid for decryption. Expired or replaced entries are zeroed. A key is only ever handed out through <see cref="KeyOperation{T}"/>,
+/// valid for decryption. Expired or replaced entries are zeroed, and so is a key whose shared load finishes after <see cref="Dispose"/>. A key is only ever handed out through <see cref="KeyOperation{T}"/>,
 /// under a read lock that eviction takes exclusively, so key bytes are never zeroed while in use.
 /// </para>
 /// <para>Each operation uses its own short-lived, tenant-scoped context (own connection), independent of any caller transaction.</para>
@@ -56,6 +56,9 @@ public sealed class DataKeyStore : IDisposable
     private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), Lazy<Task<CachedKey>>> _loads = new();
     private readonly ConcurrentDictionary<Guid, Lazy<Task<CachedKey>>> _activeLoads = new();
     private int _waiting;
+
+    // Set by Dispose (Task 6 review m3): a shared load that finishes afterwards zeroes its key and caches nothing.
+    private volatile bool _disposed;
 
     // UTC ticks until which the KEK counts as unreachable (0: not remembered). Read and written with Interlocked.
     private long _unavailableUntil;
@@ -160,6 +163,7 @@ public sealed class DataKeyStore : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         foreach (var key in _keys.Values)
             key.Dispose();
         _keys.Clear();
@@ -200,13 +204,28 @@ public sealed class DataKeyStore : IDisposable
     }
 
     /// <summary>Caches <paramref name="dek"/> (taking ownership). If another thread cached the same key first, ours is zeroed and theirs returned.</summary>
+    /// <exception cref="ObjectDisposedException">The store was disposed (a shared load that outlived it): the key is zeroed, nothing is cached.</exception>
     private CachedKey Put(Guid tenantId, string keyId, byte[] dek)
     {
+        if (_disposed)
+        {
+            CryptographicOperations.ZeroMemory(dek);
+            throw new ObjectDisposedException(nameof(DataKeyStore));
+        }
+
         Sweep();
         var entry = new CachedKey(keyId, dek, _clock.GetUtcNow() + CacheLifetime);
         var stored = _keys.GetOrAdd((tenantId, keyId), entry);
         if (!ReferenceEquals(stored, entry))
             entry.Dispose();
+        if (_disposed)
+        {
+            // Disposed while this was being added: Dispose may have cleared the table before the add.
+            if (_keys.TryRemove(new KeyValuePair<(Guid, string), CachedKey>((tenantId, keyId), stored)))
+                stored.Dispose();
+            throw new ObjectDisposedException(nameof(DataKeyStore));
+        }
+
         return stored;
     }
 

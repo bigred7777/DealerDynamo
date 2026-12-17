@@ -158,13 +158,16 @@ public sealed class DataKeyStoreOutageTests(PlatformFixture platform)
             return inner.Wrap(dek, context);
         }
 
+        /// <summary>The last key this provider unwrapped (the store takes ownership of it: zeroed when the store lets it go).</summary>
+        public byte[]? LastUnwrapped { get; private set; }
+
         public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
         {
             Interlocked.Increment(ref _unwraps);
             Assert.True(_gate.Wait(TimeSpan.FromSeconds(60)), "never released");
             if (Unavailable)
                 throw new KeyEncryptionUnavailableException("test: the key-encryption key is unreachable");
-            return inner.Unwrap(kekId, wrapped, context);
+            return LastUnwrapped = inner.Unwrap(kekId, wrapped, context);
         }
     }
 
@@ -240,5 +243,68 @@ public sealed class DataKeyStoreOutageTests(PlatformFixture platform)
         kek.Release();
         Assert.All(await Task.WhenAll(others), plain => Assert.Equal("123-45-6789", plain));
         Assert.Equal(1, kek.Unwraps);
+    }
+
+    /// <summary>
+    /// Task 6 review m4: the shared load does not run under the token of the caller that started it. The load is held in its database
+    /// step (the only step that takes a token); the impatient caller is the one that starts it, and gives up while it is held there.
+    /// </summary>
+    [Fact]
+    public async Task The_shared_load_does_not_use_the_token_of_the_caller_that_started_it()
+    {
+        var (tenantId, value) = await ValueAsync();
+        using var gate = new ManualResetEventSlim(false);
+        var opened = 0;
+        var kek = new CountingKek(TestPeople.KekProvider());
+        using var store = new DataKeyStore(t =>
+        {
+            Interlocked.Increment(ref opened);
+            Assert.True(gate.Wait(TimeSpan.FromSeconds(60)), "never released");
+            return TenantScope.Create(platform.Sql, t);
+        }, kek);
+        var encryptor = new AesGcmFieldEncryptor(store);
+        using var giveUp = new CancellationTokenSource();
+
+        var impatient = Task.Run(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, giveUp.Token));
+        await UntilAsync(() => Volatile.Read(ref opened) == 1 && store.Waiting == 1, "the impatient caller did not start the load");
+        var others = Enumerable.Range(0, Burst - 1).Select(_ => Task.Run(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default))).ToList();
+        await UntilAsync(() => store.Waiting == Burst, "not every caller joined");
+        giveUp.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => impatient);
+
+        gate.Set();
+        Assert.All(await Task.WhenAll(others), plain => Assert.Equal("123-45-6789", plain));
+        Assert.Equal(1, Volatile.Read(ref opened));
+        Assert.Equal(1, kek.Unwraps);
+    }
+
+    /// <summary>Task 6 review m3: a shared load that finishes after the store is disposed zeroes its key and caches nothing.</summary>
+    [Fact]
+    public async Task A_key_whose_load_finishes_after_the_store_is_disposed_is_zeroed_and_not_cached()
+    {
+        var (tenantId, value) = await ValueAsync();
+        using var kek = new BlockingKek(TestPeople.KekProvider());
+        var store = new DataKeyStore(t => TenantScope.Create(platform.Sql, t), kek);
+        var encryptor = new AesGcmFieldEncryptor(store);
+
+        var read = Task.Run(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default));
+        await AllJoinedAsync(store, kek, 1);
+        store.Dispose();
+        kek.Release();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => read);
+        var dek = Assert.IsType<byte[]>(kek.LastUnwrapped);
+        Assert.Equal(32, dek.Length);
+        Assert.All(dek, b => Assert.Equal(0, b));
+    }
+
+    private static async Task UntilAsync(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, what);
+            await Task.Delay(10);
+        }
     }
 }

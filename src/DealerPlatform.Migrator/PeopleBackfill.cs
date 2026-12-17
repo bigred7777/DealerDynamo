@@ -73,6 +73,12 @@ public static class PeopleBackfill
     {
         public int Repaired { get; init; }
 
+        /// <summary>
+        /// People of every dealership still not fully converted when the run ended (counted afterwards, whatever the reason: collisions,
+        /// addresses without a fingerprint, skipped dealerships, a stop). Task 6 review m6: the summary never reads 0 while people remain.
+        /// </summary>
+        public int NotConverted { get; init; }
+
         /// <summary>People whose address has no fingerprint (empty, or ill-formed Unicode): left as they were.</summary>
         public IReadOnlyList<Collision> Unconvertible { get; init; } = [];
 
@@ -269,9 +275,11 @@ public static class PeopleBackfill
             await ClearTenantAsync(conn);
         }
 
+        var notConverted = await NotConvertedAsync(conn, tenants, ct);
         var result = new Result(run.Dealerships, run.Converted, run.Remaining, run.Collisions)
         {
             Repaired = run.Repaired,
+            NotConverted = notConverted,
             Unconvertible = run.Unconvertible,
             SkippedDealerships = run.SkippedDealerships,
             DriftReported = run.DriftReported,
@@ -302,8 +310,29 @@ public static class PeopleBackfill
         await output.WriteLineAsync(
             $"People backfill: {result.Dealerships} of {dealerships} dealerships visited, {result.Converted} converted, {result.Repaired} repaired, "
             + $"{result.Collisions.Count} collisions, {result.Unconvertible.Count} without a fingerprint, {result.SkippedDealerships.Count} dealerships skipped, "
-            + $"{result.Remaining} remaining, in {elapsed.TotalSeconds:0.0} s. "
+            + $"{result.Remaining} changed during the run, {result.NotConverted} still not converted, in {elapsed.TotalSeconds:0.0} s. "
             + (result.Complete ? "Complete." : "Incomplete, run again once the problems above are resolved."));
+    }
+
+    /// <summary>How many people of <paramref name="tenants"/> are not fully converted (each dealership visited with its id in SESSION_CONTEXT).</summary>
+    private static async Task<int> NotConvertedAsync(SqlConnection conn, IReadOnlyList<Guid> tenants, CancellationToken ct)
+    {
+        var count = 0;
+        try
+        {
+            foreach (var tenantId in tenants)
+            {
+                await SetTenantAsync(conn, null, tenantId, ct);
+                count += (int)(await ScalarAsync(conn, null,
+                    "SELECT COUNT(*) FROM platform.[User] WHERE TenantId = @t AND (" + NotFullyConverted + ")", ct, ("@t", tenantId)))!;
+            }
+        }
+        finally
+        {
+            await ClearTenantAsync(conn);
+        }
+
+        return count;
     }
 
     /// <summary>The state of one run.</summary>
