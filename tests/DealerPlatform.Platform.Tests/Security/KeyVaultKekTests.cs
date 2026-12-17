@@ -784,6 +784,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         Assert.IsNotAssignableFrom<CryptographicException>(e);
 
         vault.Failure = null;
+        clock.Advance(DataKeyStore.UnavailableWindow); // the store remembers an outage for this long (Task 5), never longer
         Assert.Equal("123-45-6789", await encryptor.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
     }
 
