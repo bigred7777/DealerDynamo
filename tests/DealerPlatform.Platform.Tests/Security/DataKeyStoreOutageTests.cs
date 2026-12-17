@@ -7,6 +7,7 @@ namespace DealerPlatform.Platform.Tests.Security;
 /// <summary>
 /// People data encryption, Task 5: an unreachable key-encryption key is remembered for <see cref="DataKeyStore.UnavailableWindow"/> per
 /// process, so a burst of reads during an outage asks it once per window; nothing else is remembered. A fake clock: no real waits.
+/// Task 5 review m2: callers that need the same cold key at the same moment share one load (one KEK call), succeeding or failing.
 /// </summary>
 [Collection("platform")]
 public sealed class DataKeyStoreOutageTests(PlatformFixture platform)
@@ -131,5 +132,113 @@ public sealed class DataKeyStoreOutageTests(PlatformFixture platform)
         kek.Unavailable = true;
         await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => encryptor.DecryptAsync(otherTenant, Purposes.CustomerSsn, Row, otherValue, default));
         Assert.Equal("123-45-6789", await encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default));
+    }
+
+    // ---------------------------------------------------------------- Task 5 review m2, m4: one KEK call for a burst; the window pinned
+
+    [Fact]
+    public void The_window_is_ten_seconds() => Assert.Equal(TimeSpan.FromSeconds(10), DataKeyStore.UnavailableWindow);
+
+    /// <summary>Holds every unwrap until released, counting the calls that reach it; fails as told.</summary>
+    private sealed class BlockingKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider, IDisposable
+    {
+        private readonly ManualResetEventSlim _gate = new(false);
+        private int _unwraps;
+        private int _wraps;
+        public volatile bool Unavailable;
+        public int Unwraps => Volatile.Read(ref _unwraps);
+        public int Wraps => Volatile.Read(ref _wraps);
+        public void Release() => _gate.Set();
+        public void Dispose() => _gate.Dispose();
+
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context)
+        {
+            Interlocked.Increment(ref _wraps);
+            Assert.True(_gate.Wait(TimeSpan.FromSeconds(60)), "never released");
+            return inner.Wrap(dek, context);
+        }
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
+        {
+            Interlocked.Increment(ref _unwraps);
+            Assert.True(_gate.Wait(TimeSpan.FromSeconds(60)), "never released");
+            if (Unavailable)
+                throw new KeyEncryptionUnavailableException("test: the key-encryption key is unreachable");
+            return inner.Unwrap(kekId, wrapped, context);
+        }
+    }
+
+    private const int Burst = 16;
+
+    /// <summary>Waits (bounded) until every caller of the burst has joined the shared load, which is held in the key-encryption key.</summary>
+    private static async Task AllJoinedAsync(DataKeyStore store, BlockingKek kek, int callers)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (store.Waiting < callers || kek.Unwraps + kek.Wraps < 1)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"Only {store.Waiting} of {callers} callers joined; {kek.Unwraps} unwraps, {kek.Wraps} wraps.");
+            await Task.Delay(10);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sixteen_simultaneous_reads_of_a_cold_key_make_one_key_encryption_key_call(bool unavailable)
+    {
+        var (tenantId, value) = await ValueAsync();
+        using var kek = new BlockingKek(TestPeople.KekProvider()) { Unavailable = unavailable };
+        using var store = new DataKeyStore(t => TenantScope.Create(platform.Sql, t), kek);
+        var encryptor = new AesGcmFieldEncryptor(store);
+
+        var reads = Enumerable.Range(0, Burst).Select(_ => Task.Run(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default))).ToList();
+        await AllJoinedAsync(store, kek, Burst);
+        kek.Release();
+
+        if (unavailable)
+            foreach (var read in reads)
+                await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => read);
+        else
+            Assert.All(await Task.WhenAll(reads), plain => Assert.Equal("123-45-6789", plain));
+        Assert.Equal(1, kek.Unwraps);
+        Assert.Equal(0, store.Waiting);
+    }
+
+    /// <summary>The first use of a dealership's data key by a burst of writers: one key is created, wrapped once.</summary>
+    [Fact]
+    public async Task Sixteen_simultaneous_first_writes_of_a_dealership_create_and_wrap_one_key()
+    {
+        var tenantId = (await TestData.SeedTenantAsync(platform.Sql, "Kek " + Guid.NewGuid().ToString("N")[..10])).TenantId;
+        using var kek = new BlockingKek(TestPeople.KekProvider());
+        using var store = new DataKeyStore(t => TenantScope.Create(platform.Sql, t), kek);
+        var encryptor = new AesGcmFieldEncryptor(store);
+
+        var writes = Enumerable.Range(0, Burst).Select(_ => Task.Run(() => encryptor.EncryptAsync(tenantId, Purposes.CustomerSsn, Row, "123-45-6789", default))).ToList();
+        await AllJoinedAsync(store, kek, Burst);
+        kek.Release();
+
+        Assert.Single((await Task.WhenAll(writes)).Select(w => w.KeyId).Distinct());
+        Assert.Equal(1, kek.Wraps);
+        Assert.Equal(0, kek.Unwraps);
+    }
+
+    [Fact]
+    public async Task A_caller_that_gives_up_stops_waiting_and_the_others_still_get_the_key()
+    {
+        var (tenantId, value) = await ValueAsync();
+        using var kek = new BlockingKek(TestPeople.KekProvider());
+        using var store = new DataKeyStore(t => TenantScope.Create(platform.Sql, t), kek);
+        var encryptor = new AesGcmFieldEncryptor(store);
+        using var giveUp = new CancellationTokenSource();
+
+        var impatient = Task.Run(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, giveUp.Token));
+        var others = Enumerable.Range(0, Burst - 1).Select(_ => Task.Run(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default))).ToList();
+        await AllJoinedAsync(store, kek, Burst);
+        giveUp.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => impatient); // returns while the key-encryption key still holds the load
+
+        kek.Release();
+        Assert.All(await Task.WhenAll(others), plain => Assert.Equal("123-45-6789", plain));
+        Assert.Equal(1, kek.Unwraps);
     }
 }

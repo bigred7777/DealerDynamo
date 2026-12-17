@@ -18,9 +18,10 @@ namespace DealerPlatform.Platform.Tests.Security;
 /// <item>Compiled code (System.Reflection.Metadata over the built assemblies, mapped to source lines through their portable PDBs): only the
 /// people core reads a <c>platform.User</c> name, address or encrypted column, in code or in a LINQ expression tree. The one ruled exception
 /// is <c>AdminEndpoints.PersonWithAddressAsync</c>'s plain fallback (removed in Task 7).</item>
+/// <item>Source, Task 5 review: a people column read by name through EF Core (<c>EF.Property</c>, <c>entry.Property("Email")</c>), SQL in
+/// any spelling (letter case, brackets, concatenations, star selects) and the SQL scripts, log templates in every form.</item>
 /// </list>
 /// Each fact proves that it sees what it looks for (required hits, a planted sample), so none can pass by scanning nothing.
-/// Not covered (stated limit): a name or address read through a string (<c>EF.Property</c>, <c>entry.Property("Email")</c>).
 /// </summary>
 public sealed class PeopleColumnAccessTests
 {
@@ -52,8 +53,6 @@ public sealed class PeopleColumnAccessTests
     /// <summary>The ruled exception (until Task 7): the plain-address fallback of the address lookup.</summary>
     private const string PlainFallbackFile = "src/DealerPlatform.Api/Endpoints/Admin/AdminEndpoints.PeopleWrites.cs";
     private const string PlainFallbackMember = "PersonWithAddressAsync";
-
-    private static readonly string[] ForbiddenTemplateTokens = ["{RecipientDomain}", "{Email}", "{Address}"];
 
     // ---------------------------------------------------------------- facts
 
@@ -108,49 +107,173 @@ public sealed class PeopleColumnAccessTests
         Assert.Contains(reads, r => r.File == PlainFallbackFile && r.Member.Contains(PlainFallbackMember, StringComparison.Ordinal) && r.Getter == "get_Email");
     }
 
+    /// <summary>
+    /// Ruled exceptions to the SQL scan (Task 5 review I1), by file and a piece of the statement: an EF Core <c>FromSql</c> that loads whole
+    /// <c>User</c> entities (<c>SELECT *</c>) under a lock. It reads no value itself; what the code then reads from the entities goes through
+    /// the getters the compiled-code fact checks.
+    /// </summary>
+    private static readonly (string File, string Statement)[] AllowedSql =
+    [
+        ("src/DealerPlatform.Api/Endpoints/Admin/AdminEndpoints.PeopleWrites.cs", "SELECT * FROM platform.[User] WITH (UPDLOCK, ROWLOCK)"),
+    ];
+
+    /// <summary>
+    /// The routines that compare or return a person's plain address or name (plan Global Constraints): the old and the V2 invitation, acceptance
+    /// and dealership creation procedures. Every other SQL script under <c>src/**/Sql</c> is scanned.
+    /// </summary>
+    private static readonly string[] AllowedSqlScripts = ["108_", "109_", "110_", "117_", "118_", "119_"];
+
     [Fact]
     public void No_string_outside_the_people_core_is_SQL_reading_a_persons_name_or_address()
     {
-        var hits = SourceFiles().SelectMany(f => SqlNamingPeopleColumns(File.ReadAllText(Path.Combine(Root, f))).Select(line => (File: f, Line: line))).ToList();
-        var outside = hits.Where(h => !IsAllowed(h.File, AllowedToName)).Select(h => $"{h.File}:{h.Line}").ToList();
+        var hits = SourceFiles().SelectMany(f => SqlNamingPeopleColumns(File.ReadAllText(Path.Combine(Root, f))).Select(h => (File: f, h.Line, h.Text))).ToList();
+        var outside = hits
+            .Where(h => !IsAllowed(h.File, AllowedToName))
+            .Where(h => !AllowedSql.Any(a => a.File == h.File && Squash(h.Text).Contains(Squash(a.Statement), StringComparison.OrdinalIgnoreCase)))
+            .Select(h => $"{h.File}:{h.Line}").ToList();
         Assert.True(outside.Count == 0, "SQL naming a person's name or address: " + string.Join("; ", outside));
+        // Not vacuous: each ruled exception is still there (else it must leave the list), and the backfill's SQL is seen.
+        foreach (var (file, statement) in AllowedSql)
+            Assert.Contains(hits, h => h.File == file && Squash(h.Text).Contains(Squash(statement), StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(hits, h => h.File == "src/DealerPlatform.Migrator/PeopleBackfill.cs");
 
-        // Not vacuous: a planted query is found, in a plain, a verbatim and a raw string, and comments are not.
-        Assert.Equal(3, SqlNamingPeopleColumns("""
+        // Not vacuous: every spelling is found, in plain, verbatim, raw and interpolated strings, constant concatenations (also through a
+        // constant of the file) and star selects; comments, other tables and counts are not.
+        var planted = SqlNamingPeopleColumns("""
             class C
             {
+                const string Columns = "u.Email, u.DisplayName";
+                const string Table = " FROM platform.[User] AS u";
                 string a = "SELECT u.DisplayName FROM platform.[User] AS u";
                 string b = @"SELECT Email FROM platform.User";
                 string c = $$\"\"\"
                     SELECT u.Email FROM platform.[User] AS u WHERE u.Id = {{1}}
                     \"\"\";
+                string d = "select email from [platform].[user]";
+                string e = "SELECT u.[DisplayName] FROM [Platform] . [USER] u";
+                string f = "SELECT u.Id, u.Email " + "FROM platform.[User] AS u";
+                string g = "SELECT " + Columns + Table;
+                string h = "SELECT * FROM platform.[User] WITH (UPDLOCK)";
+                string i = "SELECT u.* FROM platform.User u JOIN platform.Tenant t ON t.Id = u.TenantId";
+                string j = $"SELECT u.EmailEncrypted FROM platform.[User] AS u WHERE u.Id = {1}";
                 // SELECT u.Email FROM platform.[User]
-                string d = "SELECT u.Status FROM platform.[User] AS u";
+                string k = "SELECT u.Status FROM platform.[User] AS u";
+                string l = "SELECT COUNT(*) FROM platform.[User] AS u";
+                string m = "SELECT r.Email FROM platform.[UserRooftopRole] AS r";
+                string n = "SELECT * FROM crm.Customer";
             }
-            """.Replace("\\\"", "\"", StringComparison.Ordinal)).Count);
+            """.Replace("\\\"", "\"", StringComparison.Ordinal));
+        Assert.Equal(10, planted.Count);
+
+        // The SQL scripts: every script under src/**/Sql but the routines that compare or return plain values (AllowedSqlScripts). A batch
+        // counts when it names platform.User and a people column (or a star select). Scripts that create tables are told apart by that same
+        // rule: a CREATE TABLE of another table with an Email column, or a foreign key REFERENCES platform.[User] (Id), names no people
+        // column of platform.User in the same statement (references are removed before matching, see SqlScriptHits).
+        var scripts = Directory.GetFiles(Path.Combine(Root, "src"), "*.sql", SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(Root, f).Replace('\\', '/'))
+            .Where(f => f.Split('/').Contains("Sql") && !f.Split('/').Any(part => part is "bin" or "obj"))
+            .ToList();
+        Assert.True(scripts.Count > 40, $"Only {scripts.Count} SQL scripts found.");
+        var scanned = scripts.Where(f => !AllowedSqlScripts.Any(a => Path.GetFileName(f).StartsWith(a, StringComparison.Ordinal))).ToList();
+        Assert.Equal(scripts.Count - AllowedSqlScripts.Length, scanned.Count);
+        var inScripts = scanned.SelectMany(f => SqlScriptHits(File.ReadAllText(Path.Combine(Root, f))).Select(line => $"{f}:{line}")).ToList();
+        Assert.True(inScripts.Count == 0, "SQL script naming a person's name or address: " + string.Join("; ", inScripts));
+        // Not vacuous: the allowed procedures are hits, and a planted script is caught batch by batch.
+        Assert.All(scripts.Where(f => !scanned.Contains(f)),
+            f => Assert.NotEmpty(SqlScriptHits(File.ReadAllText(Path.Combine(Root, f)))));
+        Assert.Equal([1, 8], SqlScriptHits("""
+            CREATE OR ALTER PROCEDURE a AS
+            BEGIN
+                SELECT u.Email FROM platform.[User] u;
+            END
+            GO
+            CREATE TABLE crm.X (Id int, Email nvarchar(10), UserId uniqueidentifier REFERENCES platform.[User] (Id));
+            GO SELECT * FROM [platform].[user]
+            """.Replace("GO SELECT", "GO\nSELECT", StringComparison.Ordinal)));
     }
+
+    /// <summary>Statement text with every run of white space as one space (allowed statements are matched this way).</summary>
+    private static string Squash(string text) => Regex.Replace(text, @"\s+", " ");
+
+    /// <summary>The first line of each batch (split on GO) of a SQL script that names platform.User with a people column or a star select.</summary>
+    private static List<int> SqlScriptHits(string script)
+    {
+        var hits = new List<int>();
+        var lines = script.Replace("\r", "", StringComparison.Ordinal).Split('\n');
+        var batch = new System.Text.StringBuilder();
+        var first = 1;
+        for (var i = 0; i <= lines.Length; i++)
+        {
+            if (i == lines.Length || Regex.IsMatch(lines[i], @"^\s*GO\s*$", RegexOptions.IgnoreCase))
+            {
+                var text = References.Replace(StripSqlComments(batch.ToString()), " ");
+                if (NamesPeopleSql(text))
+                    hits.Add(first);
+                batch.Clear();
+                first = i + 2;
+                continue;
+            }
+
+            batch.AppendLine(lines[i]);
+        }
+
+        return hits;
+    }
+
+    private static readonly Regex References = new(@"REFERENCES\s+\[?platform\]?\s*\.\s*\[?user\]?\s*\([^)]*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static string StripSqlComments(string sql) => Regex.Replace(Regex.Replace(sql, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"--[^\n]*", " ");
+
+    /// <summary>
+    /// A placeholder naming a person's address, name or mail domain (Task 5 review m1): <c>{Email}</c>, <c>{@Email}</c>, <c>{email:l}</c>,
+    /// <c>{Address}</c>, <c>{RecipientDomain}</c>, <c>{DisplayName}</c>, <c>{Name}</c>, in any letter case.
+    /// </summary>
+    private static readonly Regex ForbiddenPlaceholder = new(@"\{@?(Email|Address|RecipientDomain|DisplayName|Name)(:[^}]*)?\}",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Templates allowed to use one of those placeholders because it names no person, by file and template text, each with its reason.
+    /// </summary>
+    private static readonly (string File, string Template, string Reason)[] AllowedTemplates =
+    [
+    ];
 
     [Fact]
     public void No_log_template_names_an_address_or_a_mail_domain()
     {
-        var templates = SourceFiles().SelectMany(f => LogTemplates(File.ReadAllText(Path.Combine(Root, f))).Select(t => (File: f, t.Line, t.Text))).ToList();
-        var naming = templates.Where(t => ForbiddenTemplateTokens.Any(token => t.Text.Contains(token, StringComparison.OrdinalIgnoreCase)))
-            .Select(t => $"{t.File}:{t.Line}").ToList();
-        Assert.True(naming.Count == 0, "Log template naming an address or a mail domain: " + string.Join("; ", naming));
+        var templates = SourceFiles().SelectMany(f => LogTemplates(File.ReadAllText(Path.Combine(Root, f))).Select(t => (File: f, t.Line, t.Text, t.Interpolated))).ToList();
+        var naming = templates
+            .Where(t => t.Interpolated || ForbiddenPlaceholder.IsMatch(t.Text))
+            .Where(t => !AllowedTemplates.Any(a => a.File == t.File && a.Template == t.Text))
+            .Select(t => $"{t.File}:{t.Line}{(t.Interpolated ? " (interpolated message)" : "")}").ToList();
+        Assert.True(naming.Count == 0, "Log template naming an address, a name or a mail domain: " + string.Join("; ", naming));
+        foreach (var (file, template, _) in AllowedTemplates)
+            Assert.Contains(templates, t => t.File == file && t.Text == template);
 
-        // Not vacuous: the scan finds the code base's templates, and a planted one is caught.
+        // Not vacuous: the scan finds the code base's templates, and every planted form is caught (and an innocent one is not).
         Assert.True(templates.Count >= 100, $"Only {templates.Count} log templates found.");
         var planted = LogTemplates("""
             partial class C
             {
+                const string Template = "Sent to {Recipient:l} for {DisplayName}.";
                 [LoggerMessage(Level = LogLevel.Information, Message = "Sent to {Email}.")]
                 static partial void A(ILogger logger, string email);
                 [LoggerMessage(LogLevel.Warning, "Domain {RecipientDomain}")]
                 static partial void B(ILogger logger, string domain);
+                [LoggerMessage(LogLevel.Warning, Template)]
+                static partial void E(ILogger logger, string r, string n);
                 void D(ILogger logger) => logger.LogInformation("Mailbox {Address}", "x");
+                void F(ILogger logger) => logger.LogWarning("Mailbox {@email}", "x");
+                void G(ILogger logger) => logger.LogError("Mailbox {Email:l}", "x");
+                void H(ILogger logger, string who) => logger.LogInformation($"Invited {who}");
+                void I(ILogger logger) => logger.Log(LogLevel.Debug, "Person {name}", "x");
+                static readonly Action<ILogger, string, Exception?> J = LoggerMessage.Define<string>(LogLevel.Information, new EventId(1), "Renamed to {DisplayName}");
+                void K(ILogger logger) => logger.LogInformation(Template, "x", "y");
+                void L(ILogger logger) => logger.LogInformation("Person {UserId} of tenant {TenantId}", 1, 2);
             }
             """);
-        Assert.Equal(3, planted.Count(t => ForbiddenTemplateTokens.Any(token => t.Text.Contains(token, StringComparison.OrdinalIgnoreCase))));
+        Assert.Equal(10, planted.Count(t => t.Interpolated || ForbiddenPlaceholder.IsMatch(t.Text)));
+        Assert.Contains(planted, t => t.Text == "Person {UserId} of tenant {TenantId}");
     }
 
     // ---------------------------------------------------------------- source
@@ -190,46 +313,197 @@ public sealed class PeopleColumnAccessTests
             .Where(t => t.IsKind(SyntaxKind.IdentifierToken) && EncryptedNames.Contains(t.ValueText, StringComparer.Ordinal))
             .Select(t => (LineOf(t), t.ValueText))];
 
-    private static readonly Regex UserTable = new(@"platform\.(\[User\]|User)(?![\w])", RegexOptions.CultureInvariant);
-    private static readonly Regex PeopleColumn = new(@"(?<![\w])(DisplayName|Email)(?![\w])", RegexOptions.CultureInvariant);
+    /// <summary><c>platform.User</c> in any letter case, with or without brackets and spaces around the dot (not <c>platform.UserRooftopRole</c>).</summary>
+    private static readonly Regex UserTable = new(@"\[?platform\]?\s*\.\s*\[?user\]?(?![\w])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    /// <summary>The lines of string literals (plain, verbatim, raw, interpolated) that name <c>platform.User</c> and a name or address column.</summary>
-    private static List<int> SqlNamingPeopleColumns(string source) =>
-        [.. Parse(source).DescendantNodes()
-            .Where(n => n is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } or InterpolatedStringExpressionSyntax)
-            .Where(n => n.Parent is not InterpolatedStringExpressionSyntax)
-            .Select(n => (Node: n, Text: n.ToString()))
-            .Where(x => UserTable.IsMatch(x.Text) && PeopleColumn.IsMatch(x.Text))
-            .Select(x => LineOf(x.Node))];
+    private static readonly Regex PeopleColumn = new(
+        @"(?<![\w])(DisplayName|Email|EmailEncrypted|DisplayNameEncrypted|EncryptionKeyId|EmailFingerprint)(?![\w])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary><c>SELECT *</c> or <c>SELECT alias.*</c> (after TOP or DISTINCT too); <c>COUNT(*)</c> is not a star select.</summary>
+    private static readonly Regex StarSelect = new(
+        @"\bselect\s+(distinct\s+)?(top\s*\(?\s*[^\s)]+\s*\)?\s+)?((\[?\w+\]?)\s*\.\s*)?\*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool NamesPeopleSql(string text) => UserTable.IsMatch(text) && (PeopleColumn.IsMatch(text) || StarSelect.IsMatch(text));
+
+    /// <summary>
+    /// The strings of a C# file that are SQL naming <c>platform.User</c> with a name, address or encrypted people column, or selecting every
+    /// column of it: each string literal (plain, verbatim, raw, interpolated) on its own, and each concatenation as one text, with the
+    /// file's string constants it names filled in.
+    /// </summary>
+    private static List<(int Line, string Text)> SqlNamingPeopleColumns(string source)
+    {
+        var root = Parse(source);
+        var constants = new Dictionary<string, SyntaxNode>(StringComparer.Ordinal);
+        foreach (var field in root.DescendantNodes().OfType<FieldDeclarationSyntax>().Where(f => f.Modifiers.Any(m => m.IsKind(SyntaxKind.ConstKeyword))))
+            foreach (var variable in field.Declaration.Variables)
+                if (variable.Initializer is { } initializer)
+                    constants[variable.Identifier.ValueText] = initializer.Value;
+
+        var hits = new List<(int, string)>();
+        foreach (var node in root.DescendantNodes())
+        {
+            var unit = node switch
+            {
+                BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } when node.Parent is not BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } => true,
+                LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } or InterpolatedStringExpressionSyntax
+                    when node.Parent is not InterpolatedStringExpressionSyntax && node.Parent is not BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } => true,
+                _ => false,
+            };
+            if (!unit)
+                continue;
+            var text = TextOf(node, constants, 0);
+            if (NamesPeopleSql(text))
+                hits.Add((LineOf(node), text));
+        }
+
+        return hits;
+    }
+
+    /// <summary>The string text of an expression: its literals, and the constants of the file it names (resolved a few levels deep).</summary>
+    private static string TextOf(SyntaxNode node, Dictionary<string, SyntaxNode> constants, int depth)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var part in node.DescendantNodesAndSelf())
+        {
+            switch (part)
+            {
+                case LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } literal:
+                    text.Append(literal.Token.ValueText);
+                    break;
+                case InterpolatedStringTextSyntax interpolated:
+                    text.Append(interpolated.TextToken.ValueText);
+                    break;
+                case IdentifierNameSyntax name when depth < 4 && constants.TryGetValue(name.Identifier.ValueText, out var value):
+                    text.Append(TextOf(value, constants, depth + 1));
+                    break;
+            }
+        }
+
+        return text.ToString();
+    }
 
     private static readonly HashSet<string> LogMethods =
         ["Log", "LogTrace", "LogDebug", "LogInformation", "LogWarning", "LogError", "LogCritical"];
 
-    /// <summary>Every <c>[LoggerMessage]</c> template and every string literal passed to an <c>ILogger.Log*</c> call.</summary>
-    private static List<(int Line, string Text)> LogTemplates(string source)
+    /// <summary>
+    /// Every log template of a file: the string arguments of <c>[LoggerMessage]</c> attributes, of <c>LoggerMessage.Define</c> and
+    /// <c>DefineScope</c>, and of <c>ILogger.Log*</c> calls, a constant of the file standing for its text; an interpolated string passed to a
+    /// <c>Log*</c> call is returned as <c>Interpolated</c> (its values go into the message unstructured, whatever they are).
+    /// </summary>
+    private static List<(int Line, string Text, bool Interpolated)> LogTemplates(string source)
     {
         var root = Parse(source);
-        var found = new List<(int, string)>();
+        var constants = new Dictionary<string, SyntaxNode>(StringComparer.Ordinal);
+        foreach (var field in root.DescendantNodes().OfType<FieldDeclarationSyntax>().Where(f => f.Modifiers.Any(m => m.IsKind(SyntaxKind.ConstKeyword))))
+            foreach (var variable in field.Declaration.Variables)
+                if (variable.Initializer is { } initializer)
+                    constants[variable.Identifier.ValueText] = initializer.Value;
+
+        var found = new List<(int, string, bool)>();
+        void Add(ExpressionSyntax expression, bool logCall)
+        {
+            switch (expression)
+            {
+                case LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } literal:
+                    found.Add((LineOf(literal), literal.Token.ValueText, false));
+                    break;
+                case IdentifierNameSyntax name when constants.ContainsKey(name.Identifier.ValueText):
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression }:
+                    found.Add((LineOf(expression), TextOf(expression, constants, 0), false));
+                    break;
+                case InterpolatedStringExpressionSyntax interpolated when logCall:
+                    found.Add((LineOf(interpolated), interpolated.ToString(), true));
+                    break;
+            }
+        }
+
         foreach (var attribute in root.DescendantNodes().OfType<AttributeSyntax>())
         {
             var name = attribute.Name.ToString();
             if (name is not ("LoggerMessage" or "LoggerMessageAttribute") && !name.EndsWith(".LoggerMessage", StringComparison.Ordinal))
                 continue;
             foreach (var argument in attribute.ArgumentList?.Arguments ?? default)
-                if (argument.Expression is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } literal)
-                    found.Add((LineOf(literal), literal.Token.ValueText));
+                Add(argument.Expression, false);
         }
 
         foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            if (call.Expression is not MemberAccessExpressionSyntax member || !LogMethods.Contains(member.Name.Identifier.ValueText))
+            if (call.Expression is not MemberAccessExpressionSyntax member)
+                continue;
+            var method = member.Name.Identifier.ValueText;
+            var define = method is "Define" or "DefineScope" && member.Expression.ToString() is "LoggerMessage" or "Microsoft.Extensions.Logging.LoggerMessage";
+            if (!define && !LogMethods.Contains(method))
                 continue;
             foreach (var argument in call.ArgumentList.Arguments)
-                if (argument.Expression is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } literal)
-                    found.Add((LineOf(literal), literal.Token.ValueText));
+                Add(argument.Expression, !define);
         }
 
         return found;
+    }
+
+    // ---------------------------------------------------------------- EF Core properties by name
+
+    [Fact]
+    public void No_people_column_is_read_by_name_through_EF_Core_outside_the_people_core()
+    {
+        var hits = SourceFiles().SelectMany(f => PropertiesByName(File.ReadAllText(Path.Combine(Root, f))).Select(h => (File: f, h.Line, h.Name))).ToList();
+        var outside = hits.Where(h => !IsAllowed(h.File, AllowedToRead)).Select(h => $"{h.File}:{h.Line} {h.Name}").ToList();
+        Assert.True(outside.Count == 0, "A people column read by name: " + string.Join("; ", outside));
+
+        // Not vacuous: entry.Property("..."), EF.Property<T>(x, "..."), Property<T>("...") in a model builder and a constant name are found;
+        // another column and another argument position are not.
+        var planted = PropertiesByName("""
+            class C
+            {
+                const string Column = "DisplayNameEncrypted";
+                void A(EntityEntry e) => e.Property("Email").CurrentValue = null;
+                object B(IQueryable<User> q) => q.Select(u => EF.Property<string>(u, "DisplayName"));
+                void D(ModelBuilder b) => b.Entity("platform.User").Property<byte[]>("EmailFingerprint");
+                void E(EntityEntry e) => e.Property(Column).IsModified = true;
+                void F(EntityEntry e) => e.Property("Status").CurrentValue = null;
+                object G(IQueryable<User> q) => q.Select(u => EF.Property<string>(u, "EncryptionKeyId"));
+            }
+            """);
+        Assert.Equal(["Email", "DisplayName", "EmailFingerprint", "DisplayNameEncrypted", "EncryptionKeyId"], planted.Select(p => p.Name));
+    }
+
+    private static readonly HashSet<string> PeopleColumnNames =
+        new(["Email", "DisplayName", "EmailEncrypted", "DisplayNameEncrypted", "EncryptionKeyId", "EmailFingerprint"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Calls of <c>Property</c> (an entry's, a builder's or <c>EF.Property</c>) whose name argument (a string or a constant of the file) is a people column.</summary>
+    private static List<(int Line, string Name)> PropertiesByName(string source)
+    {
+        var root = Parse(source);
+        var constants = new Dictionary<string, SyntaxNode>(StringComparer.Ordinal);
+        foreach (var field in root.DescendantNodes().OfType<FieldDeclarationSyntax>().Where(f => f.Modifiers.Any(m => m.IsKind(SyntaxKind.ConstKeyword))))
+            foreach (var variable in field.Declaration.Variables)
+                if (variable.Initializer is { } initializer)
+                    constants[variable.Identifier.ValueText] = initializer.Value;
+
+        var hits = new List<(int, string)>();
+        foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            var name = call.Expression switch
+            {
+                MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+                SimpleNameSyntax simple => simple.Identifier.ValueText,
+                _ => null,
+            };
+            if (name != "Property")
+                continue;
+            foreach (var argument in call.ArgumentList.Arguments)
+            {
+                if (argument.Expression is not (LiteralExpressionSyntax { RawKind: (int)SyntaxKind.StringLiteralExpression } or IdentifierNameSyntax))
+                    continue;
+                if (argument.Expression is IdentifierNameSyntax id && !constants.ContainsKey(id.Identifier.ValueText))
+                    continue;
+                var text = TextOf(argument.Expression, constants, 0);
+                if (PeopleColumnNames.Contains(text))
+                    hits.Add((LineOf(call), text));
+            }
+        }
+
+        return hits;
     }
 
     // ---------------------------------------------------------------- compiled code

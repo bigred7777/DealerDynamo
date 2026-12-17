@@ -27,11 +27,14 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// <para>
 /// KEK failures: only a successful unwrap is cached. A <see cref="CryptographicException"/> from the KEK (unknown KEK, not
 /// authentic) and a <see cref="KeyEncryptionUnavailableException"/> (KMS unreachable, throttled, refused) both propagate to the
-/// caller and leave the cache untouched: an outage is never remembered as a bad key. An unreachable KEK is remembered for
-/// <see cref="UnavailableWindow"/> only (people data encryption, Task 5): within that window every call that would need the KEK fails fast
-/// with a new <see cref="KeyEncryptionUnavailableException"/> instead of asking it again, so a burst of reads during an outage (each chat
-/// nudge re-reads a list) costs one KEK call per window per process, not one per request. Cached keys keep working meanwhile; nothing else
-/// is remembered (a <see cref="CryptographicException"/> never is). A key id this
+/// caller and leave the cache untouched: an outage is never remembered as a bad key. Callers that need the same key at the same moment
+/// share one load (single flight: per tenant and key id for a key, per tenant for the active key, including its first creation), so N
+/// simultaneous readers of a cold key make one KEK call between them, whether it succeeds or fails; a caller that is cancelled stops
+/// waiting, and the shared load goes on for the others. An unreachable KEK is then remembered for <see cref="UnavailableWindow"/> only
+/// (people data encryption, Task 5): within that window every later call that would need the KEK fails fast with a new
+/// <see cref="KeyEncryptionUnavailableException"/> instead of asking it again, so a burst of reads during an outage (each chat nudge
+/// re-reads a list) costs one KEK call per window per process and key being loaded, not one per request. Cached keys keep working meanwhile;
+/// nothing else is remembered (a <see cref="CryptographicException"/> never is). A key id this
 /// tenant does not own, or a wrapped key the KEK refuses as not authentic, surfaces as <see cref="DataKeyUnusableException"/> (a
 /// <see cref="CryptographicException"/>), so a caller can tell a key that does not work from one altered value.
 /// </para>
@@ -50,6 +53,9 @@ public sealed class DataKeyStore : IDisposable
     private readonly TimeProvider _clock;
     private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), CachedKey> _keys = new();
     private readonly ConcurrentDictionary<Guid, ActivePointer> _active = new();
+    private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), Lazy<Task<CachedKey>>> _loads = new();
+    private readonly ConcurrentDictionary<Guid, Lazy<Task<CachedKey>>> _activeLoads = new();
+    private int _waiting;
 
     // UTC ticks until which the KEK counts as unreachable (0: not remembered). Read and written with Interlocked.
     private long _unavailableUntil;
@@ -212,8 +218,50 @@ public sealed class DataKeyStore : IDisposable
                 key.Dispose();
     }
 
-    private async Task<CachedKey> LoadAsync(Guid tenantId, string keyId, CancellationToken ct)
+    /// <summary>How many callers are waiting for a shared load right now (tests: every caller of a burst has joined).</summary>
+    internal int Waiting => Volatile.Read(ref _waiting);
+
+    /// <summary>
+    /// Single flight: the load of <paramref name="key"/> already under way, or a new one; the caller waits for it until
+    /// <paramref name="ct"/> (the load itself is not cancelled by one caller, so the others still get it). The load leaves the table when it
+    /// ends, so a failure is not shared with callers that come afterwards (the KEK window decides for them).
+    /// </summary>
+    private async Task<CachedKey> SharedAsync<TKey>(ConcurrentDictionary<TKey, Lazy<Task<CachedKey>>> loads, TKey key, Func<Task<CachedKey>> load,
+        CancellationToken ct) where TKey : notnull
     {
+        Lazy<Task<CachedKey>>? mine = null;
+        mine = new Lazy<Task<CachedKey>>(() => RunAsync());
+        var flight = loads.GetOrAdd(key, mine);
+        Interlocked.Increment(ref _waiting);
+        try
+        {
+            return await flight.Value.WaitAsync(ct);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waiting);
+        }
+
+        async Task<CachedKey> RunAsync()
+        {
+            try
+            {
+                await Task.Yield(); // never run the load on the first caller's stack inside Lazy.Value
+                return await load();
+            }
+            finally
+            {
+                loads.TryRemove(new KeyValuePair<TKey, Lazy<Task<CachedKey>>>(key, mine!));
+            }
+        }
+    }
+
+    private Task<CachedKey> LoadAsync(Guid tenantId, string keyId, CancellationToken ct) =>
+        SharedAsync(_loads, (tenantId, keyId), () => LoadCoreAsync(tenantId, keyId), ct);
+
+    private async Task<CachedKey> LoadCoreAsync(Guid tenantId, string keyId)
+    {
+        var ct = CancellationToken.None; // shared by every waiter: one caller's cancellation does not end it
         await using var db = _contexts(tenantId);
         var row = await db.Set<TenantDataKey>().AsNoTracking()
             .Where(k => k.TenantId == tenantId && k.KeyId == keyId)
@@ -234,8 +282,12 @@ public sealed class DataKeyStore : IDisposable
         return Put(tenantId, keyId, dek);
     }
 
-    private async Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct)
+    private Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct) =>
+        SharedAsync(_activeLoads, tenantId, () => LoadOrCreateActiveCoreAsync(tenantId), ct);
+
+    private async Task<CachedKey> LoadOrCreateActiveCoreAsync(Guid tenantId)
     {
+        var ct = CancellationToken.None; // shared by every waiter
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             string? activeId;
