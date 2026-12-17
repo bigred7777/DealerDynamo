@@ -1,11 +1,17 @@
 using System.Net.Mail;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.Encryption;
 using DealerPlatform.Security.People;
 
 namespace DealerPlatform.Migrator;
 
 /// <summary>
-/// Command line: <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; [--seed-dev] [--create-operator &lt;email&gt;]</c>.
+/// Command line: <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; [--seed-dev] [--create-operator &lt;email&gt;]</c>, or
+/// <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; --verify-people</c> (read only, alone).
+/// <para>
+/// Output names ids, counts and exception type names only. An exception out of the migration is reported by its type (and SQL error number)
+/// and stack trace, never by its message: a SQL Server message can quote a duplicate key value (an address, a fingerprint).
+/// </para>
 /// </summary>
 public static class MigratorCli
 {
@@ -19,24 +25,38 @@ public static class MigratorCli
 
     private const string SeedDev = "--seed-dev";
     private const string CreateOperator = "--create-operator";
+    private const string VerifyPeople = "--verify-people";
 
-    /// <summary>Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed.</summary>
+    /// <summary>
+    /// Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed,
+    /// 4 people need converting (or <c>--verify-people</c> was asked) and the key-encryption key, the existing dealership keys or Unicode
+    /// normalisation cannot be used: nothing was changed, 5 the people backfill is incomplete (collisions, addresses without a fingerprint,
+    /// skipped dealerships, the key-encryption key lost mid-run: run again) or <c>--verify-people</c> found a problem, 6 the migration failed
+    /// (the exception's type is printed).
+    /// </summary>
     public static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
         CancellationToken ct = default) =>
         RunAsync(args, getEnvironmentVariable, output, error, ct, compose: null);
 
     /// <inheritdoc cref="RunAsync(string[], Func{string, string?}, TextWriter, TextWriter, CancellationToken)"/>
+    internal static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
+        CancellationToken ct, Func<string, string>? compose) =>
+        RunAsync(args, getEnvironmentVariable, output, error, ct, compose, wrapKek: null);
+
+    /// <inheritdoc cref="RunAsync(string[], Func{string, string?}, TextWriter, TextWriter, CancellationToken)"/>
     /// <param name="compose">Unicode normalisation form C as this runtime does it (null: the default); a test passes one that does not compose
     /// to stand for a host without ICU (see <see cref="PeopleSetup.UnicodeNormalizationProblem"/>). A test seam, so internal.</param>
+    /// <param name="wrapKek">Test seam: wraps the key-encryption key provider the people backfill uses.</param>
     internal static async Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
-        CancellationToken ct, Func<string, string>? compose)
+        CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek)
     {
         var seedDev = args.Contains(SeedDev);
+        var verify = args.Contains(VerifyPeople);
         string? operatorEmail = null;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] == SeedDev)
+            if (args[i] == SeedDev || args[i] == VerifyPeople)
                 continue;
             if (args[i] == CreateOperator)
             {
@@ -56,8 +76,19 @@ public static class MigratorCli
         var connectionString = positional.Count > 0 ? positional[0] : getEnvironmentVariable(ConnectionVariable);
         if (string.IsNullOrWhiteSpace(connectionString))
         {
-            await error.WriteLineAsync($"Usage: DealerPlatform.Migrator <admin-connection-string> [{SeedDev}] [{CreateOperator} <email>] (or set {ConnectionVariable})");
+            await error.WriteLineAsync($"Usage: DealerPlatform.Migrator <admin-connection-string> [{SeedDev}] [{CreateOperator} <email>] | {VerifyPeople} (or set {ConnectionVariable})");
             return 1;
+        }
+
+        if (verify)
+        {
+            if (seedDev || operatorEmail is not null || positional.Count > 1)
+            {
+                await error.WriteLineAsync($"Usage: {VerifyPeople} reads only and runs alone: DealerPlatform.Migrator <admin-connection-string> {VerifyPeople}");
+                return 1;
+            }
+
+            return await VerifyAsync(connectionString, getEnvironmentVariable, output, error, compose, ct);
         }
 
         // Checked before anything touches the database.
@@ -91,7 +122,22 @@ public static class MigratorCli
             }
         }
 
-        await DatabaseMigrator.MigrateAsync(connectionString, ct);
+        PeopleBackfill.Result? backfill;
+        try
+        {
+            backfill = await DatabaseMigrator.MigrateAsync(connectionString, getEnvironmentVariable, output, ct, compose, wrapKek);
+        }
+        catch (PeopleBackfill.KeyUnusableException e)
+        {
+            await error.WriteLineAsync($"Refusing to migrate: people need converting to the encrypted columns, but {e.Message} Nothing was changed.");
+            return 4;
+        }
+        catch (Exception e)
+        {
+            await error.WriteLineAsync($"Migration failed: {Describe(e)}");
+            return 6;
+        }
+
         await output.WriteLineAsync("Database migrated.");
         if (seedDev)
         {
@@ -112,7 +158,55 @@ public static class MigratorCli
             await output.WriteLineAsync("Operator account created.");
         }
 
+        if (backfill is { Complete: false })
+        {
+            await error.WriteLineAsync("The people backfill is incomplete (see above): run the migrator again once the problems are resolved.");
+            return 5;
+        }
+
         return 0;
+    }
+
+    private static async Task<int> VerifyAsync(string connectionString, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
+        Func<string, string>? compose, CancellationToken ct)
+    {
+        if ((PeopleSetup.UnicodeNormalizationProblem(compose) ?? OperatorAccounts.KeyProblem(getEnvironmentVariable)) is { } problem)
+        {
+            await error.WriteLineAsync($"Refusing {VerifyPeople}: {problem}");
+            return 4;
+        }
+
+        try
+        {
+            await using var people = MigratorPeople.Create(connectionString, getEnvironmentVariable);
+            var report = await PeopleBackfill.VerifyAsync(connectionString, people, output, ct);
+            return report.Clean ? 0 : 5;
+        }
+        catch (KeyEncryptionUnavailableException)
+        {
+            await error.WriteLineAsync($"{VerifyPeople} stopped: the key-encryption key cannot be reached right now (KeyEncryptionUnavailableException).");
+            return 4;
+        }
+        catch (Exception e)
+        {
+            await error.WriteLineAsync($"{VerifyPeople} failed: {Describe(e)}");
+            return 6;
+        }
+    }
+
+    /// <summary>An exception by its types, SQL error numbers and stack trace: never a message (it can quote a duplicate key value).</summary>
+    internal static string Describe(Exception e)
+    {
+        var text = new System.Text.StringBuilder();
+        for (Exception? x = e; x is not null; x = x.InnerException)
+        {
+            text.Append(x == e ? "" : " <- ").Append(x.GetType().FullName);
+            if (x is Microsoft.Data.SqlClient.SqlException sql)
+                text.Append(" (SQL error ").Append(string.Join(", ", sql.Errors.Cast<Microsoft.Data.SqlClient.SqlError>().Select(r => r.Number))).Append(')');
+        }
+
+        text.Append('.').AppendLine().Append(e.StackTrace);
+        return text.ToString();
     }
 
     private static List<string> CheckOperator(string email, string? password)

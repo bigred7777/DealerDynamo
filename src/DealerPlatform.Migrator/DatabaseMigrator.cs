@@ -2,8 +2,12 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Sql;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace DealerPlatform.Migrator;
 
@@ -22,21 +26,107 @@ public static class DatabaseMigrator
     /// <c>usp_FailJob</c>, <c>usp_ReleaseJob</c>, Repeatable/121). <c>usp_ApplyGrants</c> then refuses (and so fails the deploy) if
     /// dp_scheduler holds anything beyond those four (50073), or any runtime role is in another role (50027) or owns a schema (50028).
     /// </para>
+    /// <para>
+    /// People data encryption Task 6 (decision D6): between <c>PeopleEncryptedColumns</c> and the rest, the migrator converts every existing
+    /// person (<see cref="PeopleBackfill"/>). Order: (1) before anything changes, whether anyone needs converting
+    /// (<see cref="PeopleBackfill.IsNeededAsync"/>) and, when key settings are given, whether Unicode normalisation composes, the key-encryption
+    /// key is usable and existing dealership keys unwrap; (2) the platform migrations up to and including <c>PeopleEncryptedColumns</c>, only
+    /// when it is pending (a target behind the database would migrate down); (3) the backfill, whenever the key can be used (it also repairs
+    /// converted rows that drifted, see <see cref="PeopleBackfill.PlainValuesAreTheTruthAsync"/>); (4) the remaining platform migrations, the
+    /// account migrations, repeatables, policies and grants. The backfill's result is returned (null when it did not run); an incomplete
+    /// backfill does not stop step (4). The key is needed only when someone needs converting: with nobody to convert and no key settings
+    /// (<paramref name="getEnvironmentVariable"/> null), nothing about people is done; with settings that cannot be used, one line says the drift
+    /// check was skipped.
+    /// </para>
     /// </summary>
-    public static async Task MigrateAsync(string adminConnectionString, CancellationToken ct = default)
+    /// <exception cref="InvalidOperationException">People need converting and <paramref name="getEnvironmentVariable"/> is null.</exception>
+    /// <exception cref="PeopleBackfill.KeyUnusableException">People need converting and the key-encryption key, the existing keys or Unicode
+    /// normalisation cannot be used. Nothing was changed.</exception>
+    public static Task<PeopleBackfill.Result?> MigrateAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable = null,
+        TextWriter? output = null, CancellationToken ct = default) =>
+        MigrateAsync(adminConnectionString, getEnvironmentVariable, output, ct, compose: null, wrapKek: null);
+
+    /// <summary>The migration that adds the encrypted people columns: the backfill runs right after it.</summary>
+    public const string PeopleEncryptedColumnsMigration = "20261214152801_PeopleEncryptedColumns";
+
+    /// <inheritdoc cref="MigrateAsync(string, Func{string, string?}?, TextWriter?, CancellationToken)"/>
+    /// <param name="compose">Test seam: Unicode normalisation as this runtime does it (see <see cref="PeopleSetup.UnicodeNormalizationProblem"/>).</param>
+    /// <param name="wrapKek">Test seam: wraps the key-encryption key provider (a key vault that goes away mid-run).</param>
+    internal static async Task<PeopleBackfill.Result?> MigrateAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable,
+        TextWriter? output, CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek)
     {
-        var options = new DbContextOptionsBuilder<PlatformDbContext>()
-            .UseSqlServer(adminConnectionString)
-            .Options;
-        await using (var db = new PlatformDbContext(options, new NullTenantContext()))
-            await db.Database.MigrateAsync(ct);
+        output ??= TextWriter.Null;
+        var needed = await PeopleBackfill.IsNeededAsync(adminConnectionString, ct);
+        MigratorPeople? people = null;
+        try
+        {
+            if (getEnvironmentVariable is null)
+            {
+                if (needed)
+                    throw new InvalidOperationException(
+                        "People need converting to the encrypted columns, which needs the key-encryption key: pass the environment with "
+                        + "Security__Kek__Provider and its settings. Nothing was changed.");
+            }
+            else
+            {
+                var problem = PeopleSetup.UnicodeNormalizationProblem(compose) ?? OperatorAccounts.KeyProblem(getEnvironmentVariable);
+                if (problem is null)
+                {
+                    people = MigratorPeople.Create(adminConnectionString, getEnvironmentVariable, wrapKek);
+                    try
+                    {
+                        await PeopleBackfill.PreflightAsync(adminConnectionString, people, ct);
+                    }
+                    catch (PeopleBackfill.KeyUnusableException e)
+                    {
+                        problem = e.Message;
+                        await people.DisposeAsync();
+                        people = null;
+                    }
+                }
 
-        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>()
-            .UseSqlServer(adminConnectionString)
-            .Options;
-        await using (var accounts = new AccountsDbContext(accountsOptions))
-            await accounts.Database.MigrateAsync(ct);
+                if (problem is not null)
+                {
+                    if (needed)
+                        throw new PeopleBackfill.KeyUnusableException(problem);
+                    await output.WriteLineAsync($"People: nobody needs converting; drift check skipped. {problem}");
+                }
+            }
 
+            var options = new DbContextOptionsBuilder<PlatformDbContext>()
+                .UseSqlServer(adminConnectionString)
+                .Options;
+            await using (var db = new PlatformDbContext(options, new NullTenantContext()))
+            {
+                if ((await db.Database.GetPendingMigrationsAsync(ct)).Contains(PeopleEncryptedColumnsMigration))
+                    await db.GetService<IMigrator>().MigrateAsync(PeopleEncryptedColumnsMigration, ct);
+            }
+
+            PeopleBackfill.Result? result = null;
+            if (people is not null)
+                result = await PeopleBackfill.RunAsync(adminConnectionString, people, output, ct);
+
+            await using (var db = new PlatformDbContext(options, new NullTenantContext()))
+                await db.Database.MigrateAsync(ct);
+
+            var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>()
+                .UseSqlServer(adminConnectionString)
+                .Options;
+            await using (var accounts = new AccountsDbContext(accountsOptions))
+                await accounts.Database.MigrateAsync(ct);
+
+            await ConvergeAsync(adminConnectionString, ct);
+            return result;
+        }
+        finally
+        {
+            if (people is not null)
+                await people.DisposeAsync();
+        }
+    }
+
+    private static async Task ConvergeAsync(string adminConnectionString, CancellationToken ct)
+    {
         // Plain ADO.NET: the scripts are executed verbatim (no EF format-string handling of braces).
         await using var conn = new SqlConnection(adminConnectionString);
         await conn.OpenAsync(ct);

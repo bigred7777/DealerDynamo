@@ -22,6 +22,14 @@ differ from an upgraded one. The rule below makes that impossible.
   therefore always runs the HEAD definition of every procedure and trigger, whichever migration first created it.
   `RepeatableApplyTests` proves re-applying is a no-op (routines, predicates and role permissions identical) and that
   every procedure and trigger in the database is defined by a repeatable.
+* **The people backfill sits between the migrations (people data encryption Task 6).** `DatabaseMigrator.MigrateAsync`
+  first applies the platform migrations up to `PeopleEncryptedColumns` (only when it is pending), then runs
+  `PeopleBackfill` (every person of every dealership converted to the encrypted columns, in batches under the dealership's
+  People lock, from C# with plain SQL: encryption needs the key-encryption key, which SQL cannot reach), then the rest of
+  the platform migrations, the account migrations, the repeatables, policies and grants. It needs the key-encryption key
+  only when someone is not converted yet; without it then, it refuses before changing anything (exit code 4). Like the
+  numbered scripts, the backfill visits each dealership with its id in `SESSION_CONTEXT`, the tenant list read by a
+  temporary dp_platform member (here inside a transaction that is rolled back).
 * Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
   `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
   only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged

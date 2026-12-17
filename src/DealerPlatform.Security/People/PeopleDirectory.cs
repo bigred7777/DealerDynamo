@@ -129,6 +129,25 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
         return await people.Select(u => (Guid?)u.Id).FirstOrDefaultAsync(ct);
     }
 
+    /// <summary>
+    /// Decrypts a person's stored values handed in as they are stored (people data encryption Task 6: the migrator's backfill and
+    /// <c>--verify-people</c> read the table with plain SQL, because they must also upgrade a database the EF model no longer matches). Nothing is
+    /// cached and nothing is logged; the caller decides what an unreadable person means.
+    /// </summary>
+    /// <exception cref="CryptographicException">A value does not decrypt (<see cref="DataKeyUnusableException"/> when the key itself does not work).</exception>
+    /// <exception cref="KeyEncryptionUnavailableException">The key-encryption key cannot be reached.</exception>
+    public async Task<Person> DecryptStoredAsync(Guid tenantId, Guid userId, byte[] emailEncrypted, byte[] displayNameEncrypted, string keyId,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(emailEncrypted);
+        ArgumentNullException.ThrowIfNull(displayNameEncrypted);
+        if (string.IsNullOrEmpty(keyId))
+            throw new CryptographicException("The value could not be decrypted.");
+        var email = await encryptor.DecryptAsync(tenantId, Purposes.PersonEmail, userId, new EncryptedValue(emailEncrypted, keyId), ct);
+        var name = await encryptor.DecryptAsync(tenantId, Purposes.PersonDisplayName, userId, new EncryptedValue(displayNameEncrypted, keyId), ct);
+        return new Person(userId, name, email, true);
+    }
+
     /// <summary>Drops <paramref name="userId"/> (and the cached list) from <paramref name="db"/>'s cache, after a change to the person.</summary>
     public void Forget(PlatformDbContext db, Guid userId)
     {

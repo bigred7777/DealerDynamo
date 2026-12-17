@@ -28,6 +28,7 @@ public sealed class MigratorPeople : IAsyncDisposable
         Directory = services.GetRequiredService<PeopleDirectory>();
         Fingerprints = services.GetRequiredService<PeopleFingerprints>();
         Encryptor = services.GetRequiredService<IFieldEncryptor>();
+        DataKeys = services.GetRequiredService<DataKeyStore>();
     }
 
     public PeopleWriter Writer { get; }
@@ -38,9 +39,18 @@ public sealed class MigratorPeople : IAsyncDisposable
 
     public IFieldEncryptor Encryptor { get; }
 
+    /// <summary>The data key store under <see cref="Encryptor"/> (Task 6: the backfill's pre-flight unwraps each dealership's active key).</summary>
+    public DataKeyStore DataKeys { get; }
+
     /// <exception cref="InvalidOperationException">The key-encryption key settings are not usable, or Unicode normalisation does not compose
     /// in this runtime (no ICU). The messages name settings only, never a value.</exception>
-    public static MigratorPeople Create(string adminConnectionString, Func<string, string?> getEnvironmentVariable)
+    public static MigratorPeople Create(string adminConnectionString, Func<string, string?> getEnvironmentVariable) =>
+        Create(adminConnectionString, getEnvironmentVariable, null);
+
+    /// <inheritdoc cref="Create(string, Func{string, string?})"/>
+    /// <param name="wrapKek">Replaces the key-encryption key provider with one that wraps it (tests: a key vault that goes away mid-run).</param>
+    internal static MigratorPeople Create(string adminConnectionString, Func<string, string?> getEnvironmentVariable,
+        Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(adminConnectionString);
         ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
@@ -52,6 +62,13 @@ public sealed class MigratorPeople : IAsyncDisposable
         services.AddSingleton(configuration);
         services.AddSingleton<IHostEnvironment>(new OperatorAccounts.Environment(OperatorAccounts.EnvironmentName(getEnvironmentVariable)));
         services.AddKeyEncryption(configuration);
+        if (wrapKek is not null)
+        {
+            var registered = services.Last(d => d.ServiceType == typeof(IKeyEncryptionKeyProvider));
+            services.Remove(registered);
+            services.AddSingleton(sp => wrapKek(Resolve(sp, registered)));
+        }
+
         services.AddSingleton<Func<Guid, PlatformDbContext>>(_ => tenantId => new PlatformDbContext(options, new Dealership(tenantId)));
         services.AddSingleton(sp => new DataKeyStore(
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
@@ -72,6 +89,11 @@ public sealed class MigratorPeople : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => _services.DisposeAsync();
+
+    private static IKeyEncryptionKeyProvider Resolve(IServiceProvider sp, ServiceDescriptor registered) =>
+        (IKeyEncryptionKeyProvider)(registered.ImplementationInstance
+            ?? registered.ImplementationFactory?.Invoke(sp)
+            ?? ActivatorUtilities.CreateInstance(sp, registered.ImplementationType!));
 
     private sealed record Dealership(Guid? TenantId) : ITenantContext
     {

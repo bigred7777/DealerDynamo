@@ -25,6 +25,32 @@ public class MigratorCliTests
         Assert.Contains("DEALERPLATFORM_ALLOW_DEV_SEED=1", err.ToString());
     }
 
+    [Theory]
+    [InlineData("--seed-dev")]
+    [InlineData("--create-operator")]
+    public async Task Verify_people_runs_alone(string other)
+    {
+        var err = new StringWriter();
+        string[] args = other == "--create-operator" ? [Unreachable, "--verify-people", other, "ops@example.com"] : [Unreachable, "--verify-people", other];
+
+        Assert.Equal(1, await MigratorCli.RunAsync(args, _ => "1", TextWriter.Null, err));
+        Assert.Contains("--verify-people reads only and runs alone", err.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>People data encryption Task 6: without a usable key-encryption key <c>--verify-people</c> refuses (4) before touching the database.</summary>
+    [Fact]
+    public async Task Verify_people_without_a_usable_key_exits_4()
+    {
+        var err = new StringWriter();
+        Assert.Equal(4, await MigratorCli.RunAsync([Unreachable, "--verify-people"], name => name == "DOTNET_ENVIRONMENT" ? "Production" : null, TextWriter.Null, err));
+        Assert.StartsWith("Refusing --verify-people:", err.ToString(), StringComparison.Ordinal);
+
+        var noIcu = new StringWriter();
+        Assert.Equal(4, await MigratorCli.RunAsync([Unreachable, "--verify-people"], TestPeople.MigratorEnvironment(), TextWriter.Null, noIcu,
+            CancellationToken.None, compose: s => s));
+        Assert.Contains("Unicode normalisation", noIcu.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Missing_connection_string_prints_usage()
     {
@@ -37,12 +63,14 @@ public class MigratorCliTests
 [Collection("sql")]
 public class MigratorCliDatabaseTests(SqlServerFixture sql)
 {
+    /// <summary>On a database of its own (people data encryption Task 6): a migrator run converts every person it sees.</summary>
     [Fact]
     public async Task Seed_dev_runs_when_allowed()
     {
+        await using var database = await ScratchDatabase.CreateAsync(sql, "SeedDev");
         var output = new StringWriter();
         var error = new StringWriter();
-        var exit = await MigratorCli.RunAsync([sql.AdminConnectionString, "--seed-dev"],
+        var exit = await MigratorCli.RunAsync([database.ConnectionString, "--seed-dev"],
             TestPeople.MigratorEnvironment((MigratorCli.AllowDevSeedVariable, "1")), output, error);
 
         Assert.True(exit == 0, error.ToString());

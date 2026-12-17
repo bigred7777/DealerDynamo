@@ -35,6 +35,9 @@ public sealed class PeopleColumnAccessTests
         "src/DealerPlatform.Identity/IdentityInvite.cs",
         "src/DealerPlatform.Identity/InviteService.cs",
         "src/DealerPlatform.Api/Endpoints/OpsEndpoints.cs",
+        // People data encryption Task 6: the migrator's backfill and --verify-people read and write the people columns with plain SQL (they
+        // must upgrade a database the EF model no longer matches); values are encrypted and decrypted by the people core.
+        "src/DealerPlatform.Migrator/PeopleBackfill.cs",
     ];
 
     /// <summary>The getters of <c>platform.User</c> that carry a person's name or address, plain or encrypted.</summary>
@@ -66,7 +69,8 @@ public sealed class PeopleColumnAccessTests
             Assert.True(allowed.EndsWith('/') ? Directory.Exists(Path.Combine(Root, allowed)) : File.Exists(Path.Combine(Root, allowed)), allowed);
         foreach (var required in new[] { "src/DealerPlatform.Data/Platform/User.cs", "src/DealerPlatform.Security/People/PeopleDirectory.cs",
                      "src/DealerPlatform.Security/People/PeopleWriter.cs", "src/DealerPlatform.Security/Encryption/Purposes.cs",
-                     "src/DealerPlatform.Api/Endpoints/OpsEndpoints.cs", "src/DealerPlatform.Identity/IdentityInvite.cs" })
+                     "src/DealerPlatform.Api/Endpoints/OpsEndpoints.cs", "src/DealerPlatform.Identity/IdentityInvite.cs",
+                     "src/DealerPlatform.Migrator/PeopleBackfill.cs" })
             Assert.Contains(hits, h => h.File == required);
     }
 

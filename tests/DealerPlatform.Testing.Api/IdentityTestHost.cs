@@ -26,7 +26,10 @@ public static class IdentityTestHost
 
     public const string EnvironmentName = "Development";
 
-    public static ServiceProvider Build(SqlServerFixture sql, IAccountEmailSender? email = null, Action<IServiceCollection>? configure = null)
+    /// <param name="accountStore">The account store's connection string (default: the fixture's dp_identity login), e.g. a database of a
+    /// test's own that the migrator built.</param>
+    public static ServiceProvider Build(SqlServerFixture sql, IAccountEmailSender? email = null, Action<IServiceCollection>? configure = null,
+        string? accountStore = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { [LocalKeyEncryptionKeyProvider.ConfigurationKey] = Kek })
@@ -42,7 +45,7 @@ public static class IdentityTestHost
         services.AddSingleton<IFieldEncryptor>(sp => new AesGcmFieldEncryptor(sp.GetRequiredService<DataKeyStore>()));
         services.AddPeopleDirectory();
         services.AddSingleton<IAccountEmailSender>(email ?? new CapturingAccountEmailSender());
-        services.AddAccountStore(sql.IdentityConnectionString).AddSignInManager();
+        services.AddAccountStore(accountStore ?? sql.IdentityConnectionString).AddSignInManager();
         services.AddAuthentication();
         configure?.Invoke(services);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });

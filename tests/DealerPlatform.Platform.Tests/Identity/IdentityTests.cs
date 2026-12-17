@@ -573,6 +573,10 @@ public class IdentityTests(PlatformFixture platform)
         Assert.Null(await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().FindByEmailAsync(email));
     }
 
+    /// <summary>
+    /// The command runs the whole migrator, so it runs on a database of its own (people data encryption Task 6: a migrator run converts every
+    /// person it sees, and the shared database holds people other tests left plain or broken on purpose).
+    /// </summary>
     [Fact]
     public async Task Create_operator_cli_creates_operator_account()
     {
@@ -583,37 +587,48 @@ public class IdentityTests(PlatformFixture platform)
             ["Encryption__LocalKek"] = IdentityTestHost.Kek,
             ["DOTNET_ENVIRONMENT"] = IdentityTestHost.EnvironmentName,
         };
+        await using var database = await ScratchDatabase.CreateAsync(Sql, "Operator");
 
         // Refused before anything is written: missing or weak password.
         foreach (var bad in new string?[] { null, "weakpassword" })
         {
             var badEnv = new Dictionary<string, string?>(env) { [MigratorCli.OperatorPasswordVariable] = bad };
             var (badOut, badErr) = (new StringWriter(), new StringWriter());
-            Assert.Equal(3, await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => badEnv.GetValueOrDefault(k), badOut, badErr));
+            Assert.Equal(3, await MigratorCli.RunAsync([database.ConnectionString, "--create-operator", email], k => badEnv.GetValueOrDefault(k), badOut, badErr));
             if (bad is not null)
                 Assert.DoesNotContain(bad, badOut + badErr.ToString());
         }
 
         var (output, error) = (new StringWriter(), new StringWriter());
-        var code = await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), output, error);
+        var code = await MigratorCli.RunAsync([database.ConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), output, error);
         Assert.True(code == 0, error.ToString());
         Assert.DoesNotContain(Password, output + error.ToString());
 
-        await using var services = IdentityTestHost.Build(Sql);
-        await using var scope = services.CreateAsyncScope();
-        var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
-        var account = await users.FindByEmailAsync(email);
-        Assert.NotNull(account);
-        Assert.True(account.IsPlatformOperator);
-        Assert.True(account.EmailConfirmed);
-        Assert.True(account.LockoutEnabled);
-        Assert.True(await users.CheckPasswordAsync(account, Password));
-        Assert.Empty(await Db.QueryAsync(Sql.AppConnectionString, "EXEC platform.usp_ResolveIdentity @Subject = @s", ("@s", account.Id.ToString("D"))));
+        await using (var services = IdentityTestHost.Build(Sql, accountStore: database.ConnectionString))
+        {
+            await using var scope = services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+            var created = await users.FindByEmailAsync(email);
+            Assert.NotNull(created);
+            Assert.True(created.IsPlatformOperator);
+            Assert.True(created.EmailConfirmed);
+            Assert.True(created.LockoutEnabled);
+            Assert.True(await users.CheckPasswordAsync(created, Password));
+            Assert.Empty(await Db.QueryAsync(database.ConnectionString, "EXEC platform.usp_ResolveIdentity @Subject = @s", ("@s", created.Id.ToString("D"))));
+        }
 
         // The same address cannot be created twice.
-        Assert.Equal(3, await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), new StringWriter(), new StringWriter()));
+        Assert.Equal(3, await MigratorCli.RunAsync([database.ConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), new StringWriter(), new StringWriter()));
 
-        // An operator account can never be linked to a tenant user.
+        // An operator account (made here without the migrator, on the shared database) can never be linked to a tenant user.
+        var operatorEmail = NewEmail();
+        Assert.True((await OperatorAccounts.CreateAsync(Sql.AdminConnectionString, operatorEmail, Password, k => env.GetValueOrDefault(k))).Succeeded);
+        IdentityAccount account;
+        await using (var services = IdentityTestHost.Build(Sql))
+        await using (var scope = services.CreateAsyncScope())
+            account = (await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().FindByEmailAsync(operatorEmail))!;
+        Assert.True(account.IsPlatformOperator);
+
         var (t, u, _) = await InvitedUserAsync();
         var token = await InviteAsync(t, u);
         var e = await SqlErrorAsync(async () =>
