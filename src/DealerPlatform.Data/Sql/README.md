@@ -47,12 +47,16 @@ differ from an upgraded one. The rule below makes that impossible.
   (platform to `PeopleEncryptedRequired`, then accounts to `IdentityInviteFingerprintRequired`, whose `012` still compares the plain
   addresses), then to their heads. `PeoplePlaintextRemoved` refuses (50163) unless that account migration has run, runs `011` again, then,
   outside its transaction, the frozen `013_people_audit_rewrite.sql` (old change-log rows of a person get markers; per dealership, batches
-  of 1000, a re-run changes nothing), drops the two defaults and columns (each only if still there, 30 s lock timeout) and rebuilds
-  `platform.User` and `platform.AuditLog` (online on Azure SQL Database and on Enterprise/Developer, offline elsewhere);
-  `IdentityInvitePlaintextRemoved` does the same for `identity.Invite.Email`. Every step can run again, so an interrupted run is finished by
-  the next. The migrator applies step (d) only in a run that starts at step (c) and only after verifying every person with the key (exit 4
-  without a usable key, exit 5 when the verification is not clean, nothing changed either way); a run that applies step (c) holds step (d)
-  back and says so. Without any person (a fresh database) everything is applied in one run. The Downs restore empty columns only.
+  of 1000, a re-run changes nothing), prints how many change-log rows belong to no dealership listed in `platform.Tenant` (row-level
+  security hides them from the rewrite; a count only), drops the two defaults and columns (each only if still there; one transaction per
+  attempt with a 3 s lock timeout, at most 5 attempts 5 s apart) and rebuilds `platform.User`, then `platform.AuditLog`, each by a command
+  of its own (online on Azure SQL Database and on Enterprise/Developer, offline elsewhere); `IdentityInvitePlaintextRemoved` refuses
+  (50164) while `platform.User` still has its plain `Email`, then does the same for `identity.Invite.Email`. The shared SQL is in
+  `PeopleStepDSql.cs`. Every step can run again, so an interrupted run is finished by the next. The migrator applies step (d) only in a run
+  that starts with step (c) applied in full (the platform migration, the account migration, and the superseded `usp_CreateInvite`
+  answering 50162, the start-up check's probe) and only after verifying every person with the key (exit 4 without a usable key, exit 5
+  when the verification is not clean, nothing changed either way); a run that applies or completes step (c) holds step (d) back and says
+  so. Without any person (a fresh database) everything is applied in one run. The Downs restore empty columns only.
 * Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
   `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
   only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged

@@ -54,7 +54,8 @@ public static class DatabaseMigrator
     /// People data encryption Task 8 (rulings Q1 to Q3 of 17 Dec 2026): both chains go to step (c) first (platform to
     /// <c>PeopleEncryptedRequired</c>, then accounts to <c>IdentityInviteFingerprintRequired</c>, whose 012 still compares the plain addresses),
     /// and only then to their heads, where rollout step (d) (<c>PeoplePlaintextRemoved</c>, <c>IdentityInvitePlaintextRemoved</c>) drops the
-    /// plain columns. Step (d) is applied only by a run that starts with step (c) already applied, after a read-only verification of every
+    /// plain columns. Step (d) is applied only by a run that starts with step (c) already applied in full (Task 8 review I1: the platform
+    /// migration, the account migration and the refusing <c>usp_CreateInvite</c> of that run's repeatables), after a read-only verification of every
     /// person with the key (<see cref="PeopleBackfill.StepDKeyUnusableException"/>, exit code 4;
     /// <see cref="PeopleBackfill.StepDRefusedException"/>, exit code 5; nothing changed in either case). A run that applies step (c) holds
     /// step (d) back and says so. Without any person (a fresh database) everything is applied in one run.
@@ -90,16 +91,21 @@ public static class DatabaseMigrator
         output ??= TextWriter.Null;
         // Task 7 review I1: before anything changes, while the invitation half of step (c) is to come, the invitations it could neither fill nor
         // delete stop the run (exit code 5): otherwise the platform half would commit and the account half fail on every run.
-        if (await AccountsPendingAsync(adminConnectionString, IdentityInviteFingerprintRequiredMigration, ct)
+        var accountsStepCPending = await AccountsPendingAsync(adminConnectionString, IdentityInviteFingerprintRequiredMigration, ct);
+        if (accountsStepCPending
             && await PeopleBackfill.UnresolvableInvitationsAsync(adminConnectionString, ct) is { Total: > 0 } unresolvable)
             throw new PeopleBackfill.InvitationsUnresolvableException(unresolvable);
 
         var needed = await PeopleBackfill.IsNeededAsync(adminConnectionString, ct);
-        bool stepC;
+        bool stepC, startedAtStepC;
         await using (var conn = new SqlConnection(adminConnectionString))
         {
             await conn.OpenAsync(ct);
             stepC = await PeopleBackfill.StepCAppliedAsync(conn, ct);
+            // Task 8 review I1: step (c) is three pieces committed one after the other (the platform migration, the account migration with
+            // 012, the repeatables). The run "starts at step (c)" only when all three are in place at its start; a run that finds step (c)
+            // half applied completes it and holds step (d) back, like any run that applies step (c).
+            startedAtStepC = stepC && !accountsStepCPending && await SupersededProcedureRefusesAsync(conn, ct);
         }
 
         // People data encryption Task 8 (rulings Q2, Q3): rollout step (d) removes the plain columns for good. It is applied only by a run that
@@ -111,7 +117,7 @@ public static class DatabaseMigrator
             platformPending = (await db.Database.GetPendingMigrationsAsync(ct)).ToList();
         var stepDPending = platformPending.Contains(PeoplePlaintextRemovedMigration);
         var stepDAtStake = stepDPending && await PeopleBackfill.AnyPersonAsync(adminConnectionString, ct);
-        var holdD = stepDAtStake && (holdStepD || !stepC);
+        var holdD = stepDAtStake && (holdStepD || !startedAtStepC);
         if (stepDAtStake && !holdD)
             await VerifyBeforeStepDAsync(adminConnectionString, getEnvironmentVariable, output, compose, wrapKek, ct);
 
@@ -243,6 +249,20 @@ public static class DatabaseMigrator
             throw new PeopleBackfill.StepDRefusedException();
     }
 
+    /// <summary>
+    /// Whether the superseded <c>[identity].usp_CreateInvite</c> refuses with 50162, that is whether the repeatables of a finished step (c) run
+    /// are in place: the start-up check's probe (<see cref="PeopleSchemaStartupCheck.SupersededProcedureProbe"/>, rolled back). Read only.
+    /// </summary>
+    private static async Task<bool> SupersededProcedureRefusesAsync(SqlConnection conn, CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(PeopleSchemaStartupCheck.SupersededProcedureProbe, conn) { CommandTimeout = 300 };
+        var answers = new List<int>();
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct))
+                answers.Add(reader.GetInt32(0));
+        return answers is [PeopleSchemaStartupCheck.SupersededProcedureError];
+    }
+
     /// <summary>The account migration of step (c) that executes <c>012_invite_fingerprint_fill.sql</c>.</summary>
     public const string IdentityInviteFingerprintRequiredMigration = "20261217232906_IdentityInviteFingerprintRequired";
 
@@ -277,8 +297,11 @@ public static class DatabaseMigrator
         // 013_people_audit_rewrite.sql
         new(@"^People audit rewrite: \d+ dealership\(s\) visited; change-log rows given markers: \d+ for Email, \d+ for DisplayName, \d+ for IdentityProviderSubject\.$",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant),
-        // PeoplePlaintextRemoved and IdentityInvitePlaintextRemoved: which kind of rebuild ran (fixed text)
-        new(@"^People data encryption step \(d\): (platform\.User and platform\.AuditLog|identity\.Invite) rebuilt (online|offline \(this edition has no online rebuild\))\.$",
+        // PeoplePlaintextRemoved and IdentityInvitePlaintextRemoved: which kind of rebuild ran, one line per table (fixed text)
+        new(@"^People data encryption step \(d\): (platform\.User|platform\.AuditLog|identity\.Invite) rebuilt (online|offline \(this edition has no online rebuild\))\.$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant),
+        // PeoplePlaintextRemoved (Task 8 review m5): change-log rows of no listed dealership, a count
+        new(@"^People audit rewrite: \d+ change-log row\(s\) belong to no dealership in platform\.Tenant and were not checked\.$",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant),
     ];
 

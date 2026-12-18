@@ -13,10 +13,15 @@ namespace DealerPlatform.Data.Migrations
     /// Not one transaction (an online rebuild of a table with large-object columns cannot follow data changes in the same transaction, and the
     /// rewrite commits batch by batch so the application's audit inserts are never held up): (1) in a transaction, refuse (50163) unless the
     /// account migration <c>IdentityInviteFingerprintRequired</c> has run (its <c>012</c> still compares the plain addresses: the migrator runs
-    /// the account chain up to it first), then the conversion guard <c>011</c> (50160); (2) the rewrite, batch by batch; (3) in a transaction
-    /// with a 30 s lock timeout, the two defaults and the two columns, each only if still there; (4) the rebuilds, online where the engine
-    /// allows it. Every step can run again, so a run interrupted anywhere is finished by the next one. The migrator applies this migration only
-    /// in a run that starts at rollout step (c), after verifying every person (or when there are no people).
+    /// the account chain up to it first), then the conversion guard <c>011</c> (50160); (2) the rewrite, batch by batch; (3) read only, the
+    /// number of change-log rows of no dealership listed in <c>platform.Tenant</c>, which the rewrite cannot see (Task 8 review m5); (4) the
+    /// two defaults and the two columns, each only if still there, in one transaction per attempt with a 3 s lock timeout, at most 5 attempts
+    /// 5 s apart (Task 8 review m3: while the drop waits for its lock, the application's requests for the table queue behind it, so a stall of
+    /// up to 3 s per attempt is possible; the timeout bounds it, it does not prevent it); (5) and (6) <c>platform.User</c>, then
+    /// <c>platform.AuditLog</c>, each rebuilt by a command of its own (Task 8 review m4), online where the engine allows it. Every step can
+    /// run again, so a run interrupted anywhere is finished by the next one; a run that fails starts the migration over (EF Core records it
+    /// only at its end), the rebuilds included. The migrator applies this migration only in a run that starts with rollout step (c) applied
+    /// in full, after verifying every person (or when there are no people).
     /// </para>
     /// Down restores empty columns with their defaults (schema only; the values are gone for good).
     /// </summary>
@@ -35,8 +40,19 @@ namespace DealerPlatform.Data.Migrations
             foreach (var batch in SqlScripts.GetBatches("013_people_audit_rewrite"))
                 migrationBuilder.Sql(batch, suppressTransaction: true);
 
-            migrationBuilder.Sql("""
-                SET LOCK_TIMEOUT 30000;
+            // Task 8 review m5: 013 visits the dealerships platform.Tenant lists; a change-log row of a dealership missing from it is hidden by
+            // row-level security from every session and so neither rewritten nor counted. Read only: the rows of every listed dealership (each
+            // visited with its id in SESSION_CONTEXT) are compared with the table's total from sys.dm_db_partition_stats (not filtered by
+            // row-level security), and the difference is printed as a count. The total is read last, so rows written while counting make the
+            // number larger, never smaller. Every entity's rows count: the hidden rows cannot be read, so whose they are cannot be told.
+            migrationBuilder.Sql(PeopleStepDSql.OutsideEveryDealership, suppressTransaction: true);
+
+            // Task 8 review m3: the drop needs a schema-modification lock on platform.User, and while it waits every later request for the table
+            // queues behind it. So each attempt waits at most 3 seconds (a stall of the application's people requests of up to 3 seconds per
+            // attempt), then lets go, waits 5 seconds and tries again, at most 5 times; the fifth timeout fails the run (exit code 6, nothing
+            // dropped by that attempt) and the next run starts over. Defaults and columns go in one transaction per attempt, each only if
+            // still there.
+            migrationBuilder.Sql(PeopleStepDSql.DropWithRetries("""
                 IF OBJECT_ID(N'platform.DF_User_Email', N'D') IS NOT NULL
                     ALTER TABLE platform.[User] DROP CONSTRAINT DF_User_Email;
                 IF OBJECT_ID(N'platform.DF_User_DisplayName', N'D') IS NOT NULL
@@ -45,24 +61,11 @@ namespace DealerPlatform.Data.Migrations
                     ALTER TABLE platform.[User] DROP COLUMN Email;
                 IF COL_LENGTH(N'platform.User', N'DisplayName') IS NOT NULL
                     ALTER TABLE platform.[User] DROP COLUMN DisplayName;
-                SET LOCK_TIMEOUT -1;
-                """);
+                """), suppressTransaction: true);
 
-            // Online where the engine allows it: 3 Enterprise, Developer and Evaluation; 5 Azure SQL Database; 8 Azure SQL Managed Instance.
-            migrationBuilder.Sql("""
-                IF CAST(SERVERPROPERTY('EngineEdition') AS int) IN (3, 5, 8)
-                BEGIN
-                    EXEC (N'ALTER TABLE platform.[User] REBUILD WITH (ONLINE = ON (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1 MINUTES, ABORT_AFTER_WAIT = SELF)));');
-                    EXEC (N'ALTER TABLE platform.AuditLog REBUILD WITH (ONLINE = ON (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1 MINUTES, ABORT_AFTER_WAIT = SELF)));');
-                    PRINT N'People data encryption step (d): platform.User and platform.AuditLog rebuilt online.';
-                END
-                ELSE
-                BEGIN
-                    EXEC (N'ALTER TABLE platform.[User] REBUILD;');
-                    EXEC (N'ALTER TABLE platform.AuditLog REBUILD;');
-                    PRINT N'People data encryption step (d): platform.User and platform.AuditLog rebuilt offline (this edition has no online rebuild).';
-                END
-                """, suppressTransaction: true);
+            // Task 8 review m4: each rebuild is a command of its own, with its own command timeout and its own low-priority wait.
+            migrationBuilder.Sql(PeopleStepDSql.Rebuild("platform.[User]", "platform.User"), suppressTransaction: true);
+            migrationBuilder.Sql(PeopleStepDSql.Rebuild("platform.AuditLog", "platform.AuditLog"), suppressTransaction: true);
         }
 
         /// <inheritdoc />

@@ -311,7 +311,10 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         var (exit, output, error) = await MigratorWithStepDAsync(db);
 
         Assert.True(exit == 0, output + error);
-        Assert.Contains("People data encryption step (d): platform.User and platform.AuditLog rebuilt online.", output, StringComparison.Ordinal);
+        Assert.Contains("People data encryption step (d): platform.User rebuilt online.", output, StringComparison.Ordinal);
+        Assert.Contains("People audit rewrite: 0 change-log row(s) belong to no dealership in platform.Tenant and were not checked.", output,
+            StringComparison.Ordinal);
+        Assert.Contains("People data encryption step (d): platform.AuditLog rebuilt online.", output, StringComparison.Ordinal);
         Assert.Contains("People data encryption step (d): identity.Invite rebuilt online.", output, StringComparison.Ordinal);
         Assert.Equal(0, await PagesHoldingAsync(db, "platform.[User]", "paged.avery.sample"));
         Assert.Equal(0, await PagesHoldingAsync(db, "platform.[User]", "Paged Avery Sample"));
@@ -549,6 +552,167 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
     }
 
+    /// <summary>
+    /// Task 8 review I1: step (c) is three pieces committed one after the other. A run that starts when only the platform half is applied
+    /// (the run that applied it died before the account half) is a run that applies step (c): it completes it and holds step (d) back.
+    /// </summary>
+    [Fact]
+    public async Task A_run_that_finds_step_c_half_applied_completes_it_and_holds_step_d_back()
+    {
+        await using var db = await DatabaseAsync(sql);
+        await using (var people = People(db))
+            await ConvertedAsync(db, people, await TenantAsync(db), "avery.sample@example.com", "Avery Sample");
+        await using (var accounts = Accounts(db))
+            await accounts.GetService<IMigrator>().MigrateAsync(IdentityInviteFingerprintMigration);
+        await using (var platform = Platform(db))
+            await platform.GetService<IMigrator>().MigrateAsync(DatabaseMigrator.PeopleEncryptedRequiredMigration);
+        Assert.Equal(0, await AllowsNullAsync(db)); // the platform half of step (c) is in place, the account half is not
+
+        var first = await MigratorWithStepDAsync(db);
+
+        Assert.True(first.Exit == 0, first.Output + first.Error);
+        Assert.Contains("was not applied: this run applied step (c).", first.Output, StringComparison.Ordinal);
+        Assert.Contains("Invitations: ", first.Output, StringComparison.Ordinal); // the account half ran in this run
+        Assert.DoesNotContain("People audit rewrite", first.Output, StringComparison.Ordinal);
+        Assert.True(await PlainColumnExistsAsync(db));
+        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
+        await using (var accounts = Accounts(db))
+            Assert.Equal(["20261218033246_IdentityInvitePlaintextRemoved"], await accounts.Database.GetPendingMigrationsAsync());
+        Assert.Equal(50162, await SupersededProbeAsync(db));
+        AssertNoPersonalData(first.Output + first.Error);
+
+        var second = await MigratorWithStepDAsync(db);
+
+        Assert.True(second.Exit == 0, second.Output + second.Error);
+        Assert.DoesNotContain("was not applied", second.Output, StringComparison.Ordinal);
+        Assert.False(await PlainColumnExistsAsync(db));
+        Assert.Empty(await PendingAsync(db));
+    }
+
+    /// <summary>
+    /// Task 8 review I1: both chains at step (c) but the repeatables of that run not in place (here the superseded procedure given back an older
+    /// body that does not refuse): the run re-applies the repeatables and holds step (d) back; the next run applies it.
+    /// </summary>
+    [Fact]
+    public async Task A_run_that_finds_the_superseded_procedure_not_refusing_holds_step_d_back()
+    {
+        await using var db = await AtStepCAsync(async (scratch, people) =>
+            await ConvertedAsync(scratch, people, await TenantAsync(scratch), "avery.sample@example.com", "Avery Sample"));
+        await Db.ExecAsync(db.ConnectionString, """
+            CREATE OR ALTER PROCEDURE [identity].usp_CreateInvite
+                @UserId   UNIQUEIDENTIFIER,
+                @RawToken VARBINARY(32) OUTPUT
+            AS
+            BEGIN
+                SET NOCOUNT ON;
+                SET @RawToken = NULL;
+            END
+            """);
+        Assert.Equal(0, await SupersededProbeAsync(db));
+
+        var first = await MigratorWithStepDAsync(db);
+
+        Assert.True(first.Exit == 0, first.Output + first.Error);
+        Assert.Contains("was not applied: this run applied step (c).", first.Output, StringComparison.Ordinal);
+        Assert.True(await PlainColumnExistsAsync(db));
+        Assert.Equal(50162, await SupersededProbeAsync(db)); // the run's repeatables are in place again
+
+        var second = await MigratorWithStepDAsync(db);
+
+        Assert.True(second.Exit == 0, second.Output + second.Error);
+        Assert.False(await PlainColumnExistsAsync(db));
+        Assert.Empty(await PendingAsync(db));
+    }
+
+    /// <summary>The start-up check's probe of the superseded procedure, run as the admin login: the error number it raised (0 for none).</summary>
+    private static async Task<int> SupersededProbeAsync(ScratchDatabase db) =>
+        (int)(await Db.QueryAsync(db.ConnectionString, DealerPlatform.Security.People.PeopleSchemaStartupCheck.SupersededProcedureProbe)).Single()[0]!;
+
+    /// <summary>Task 8 review m2: the invitation's step (d) refuses (50164) while platform.User still has its plain address; nothing is dropped.</summary>
+    [Fact]
+    public async Task The_invitation_drop_refuses_while_the_platform_plain_column_exists()
+    {
+        await using var db = await AtStepCAsync(async (scratch, people) =>
+            await ConvertedAsync(scratch, people, await TenantAsync(scratch), "avery.sample@example.com", "Avery Sample"));
+
+        await using (var accounts = Accounts(db))
+            Assert.Equal(50164, (await Assert.ThrowsAsync<SqlException>(() => accounts.Database.MigrateAsync())).Number);
+
+        Assert.NotNull(await Db.ScalarAsync(db.ConnectionString, "SELECT COL_LENGTH(N'identity.Invite', N'Email')"));
+        Assert.NotNull(await Db.ScalarAsync(db.ConnectionString, "SELECT OBJECT_ID(N'[identity].DF_Invite_Email', N'D')"));
+        await using (var accounts = Accounts(db))
+            Assert.Equal(["20261218033246_IdentityInvitePlaintextRemoved"], await accounts.Database.GetPendingMigrationsAsync());
+        Assert.True(await PlainColumnExistsAsync(db));
+    }
+
+    /// <summary>
+    /// Task 8 review m3: the drop waits for its lock at most 3 s per attempt and tries again. A reader holding a lock on platform.User past the
+    /// first attempt (seen waiting, then held longer than one timeout) does not fail the run.
+    /// </summary>
+    [Fact]
+    public async Task The_drop_outlasts_a_reader_holding_the_table_for_longer_than_one_attempt()
+    {
+        await using var db = await AtStepCAsync(async (scratch, people) =>
+            await ConvertedAsync(scratch, people, await TenantAsync(scratch), "avery.sample@example.com", "Avery Sample"));
+        await using var reader = await Db.OpenAsync(db.ConnectionString);
+        await using var hold = (SqlTransaction)await reader.BeginTransactionAsync();
+        await using (var take = new SqlCommand("SELECT COUNT(*) FROM platform.[User] WITH (TABLOCK, HOLDLOCK);", reader, hold))
+            await take.ExecuteScalarAsync();
+
+        // The table's id is read now: OBJECT_ID itself would wait behind the drop's pending lock.
+        var table = (int)(await Db.ScalarAsync(db.ConnectionString, "SELECT OBJECT_ID(N'platform.[User]')"))!;
+        var run = MigratorWithStepDAsync(db);
+        // Wait until the drop is seen waiting for its schema-modification lock, then hold one timeout longer, then let go.
+        var waited = false;
+        for (var i = 0; i < 600 && !run.IsCompleted; i++)
+        {
+            if ((int)(await Db.ScalarAsync(db.ConnectionString, """
+                    SELECT COUNT(*) FROM sys.dm_tran_locks
+                    WHERE resource_type = N'OBJECT' AND resource_associated_entity_id = @table
+                      AND request_mode = N'Sch-M' AND request_status = N'WAIT'
+                    """, ("@table", table)))! > 0)
+            {
+                waited = true;
+                break;
+            }
+
+            await Task.Delay(100);
+        }
+
+        if (!waited)
+        {
+            await hold.CommitAsync();
+            var early = await run;
+            Assert.Fail($"the drop was never seen waiting for its lock (exit {early.Exit}): {early.Output} {early.Error}");
+        }
+
+        await Task.Delay(PeopleStepDSqlTimeout + 1000);
+        await hold.CommitAsync();
+        var (exit, output, error) = await run;
+
+        Assert.True(exit == 0, output + error);
+        Assert.False(await PlainColumnExistsAsync(db));
+        Assert.Empty(await PendingAsync(db));
+    }
+
+    private const int PeopleStepDSqlTimeout = DealerPlatform.Data.Sql.PeopleStepDSql.DropLockTimeoutMilliseconds;
+
+    /// <summary>Task 8 review m5: change-log rows of a dealership missing from platform.Tenant cannot be rewritten; their number is printed.</summary>
+    [Fact]
+    public async Task Change_log_rows_of_no_listed_dealership_are_counted()
+    {
+        await using var db = await AtStepCAsync(async (scratch, people) =>
+            await ConvertedAsync(scratch, people, await TenantAsync(scratch), "avery.sample@example.com", "Avery Sample"));
+        await AuditAsync(db, Guid.NewGuid(), "User", Guid.NewGuid(), AuditSettings.Insert, null, new() { ["Email"] = Address, ["DisplayName"] = Name });
+
+        var (exit, output, error) = await MigratorWithStepDAsync(db);
+
+        Assert.True(exit == 0, output + error);
+        Assert.Contains("People audit rewrite: 1 change-log row(s) belong to no dealership in platform.Tenant and were not checked.", output,
+            StringComparison.Ordinal);
+        AssertNoPersonalData(output + error);
+    }
+
     // ---------------------------------------------------------------- interruptions and second runs
 
     /// <summary>
@@ -558,8 +722,10 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
     [Theory]
     [InlineData(1)] // the guards only
     [InlineData(2)] // and the rewrite
-    [InlineData(3)] // and the drop
-    [InlineData(4)] // and the rebuilds (not recorded)
+    [InlineData(3)] // and the count of rows of no listed dealership
+    [InlineData(4)] // and the drop (and the invitation's backstop and drop)
+    [InlineData(5)] // and the User rebuild
+    [InlineData(6)] // and the AuditLog rebuild (not recorded), and the invitation's rebuild
     public async Task A_run_interrupted_after_any_step_is_finished_by_the_next_and_a_second_run_changes_nothing(int stepsDone)
     {
         Guid a = default, avery = default;
@@ -573,12 +739,12 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         // The steps of both migrations, as EF runs them, the first stepsDone of each by hand (the platform one counts its 011 batches as step 1).
         var platformSteps = Steps(new PeoplePlaintextRemoved().UpOperations);
         var accountSteps = Steps(new DealerPlatform.Identity.Migrations.IdentityInvitePlaintextRemoved().UpOperations);
-        Assert.Equal(4, platformSteps.Count);
+        Assert.Equal(6, platformSteps.Count);
         Assert.Equal(2, accountSteps.Count);
         foreach (var step in platformSteps.Take(stepsDone))
             foreach (var batch in step)
                 await Db.ExecAsync(db.ConnectionString, batch);
-        foreach (var step in accountSteps.Take(Math.Max(0, stepsDone - 2)))
+        foreach (var step in accountSteps.Take(Math.Max(0, stepsDone == 6 ? 2 : stepsDone - 3)))
             foreach (var batch in step)
                 await Db.ExecAsync(db.ConnectionString, batch);
 

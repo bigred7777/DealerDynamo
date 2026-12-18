@@ -51,20 +51,7 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
         if (ready == 1)
         {
             // Not composable (a batch with TRY and a transaction): read as a list, never composed.
-            var answers = await db.Database.SqlQueryRaw<int>("""
-                SET NOCOUNT ON;
-                DECLARE @Answer int = 0, @Token varbinary(32), @Probe uniqueidentifier = NEWID();
-                BEGIN TRANSACTION;
-                BEGIN TRY
-                    EXEC [identity].usp_CreateInvite @UserId = @Probe, @RawToken = @Token OUTPUT;
-                END TRY
-                BEGIN CATCH
-                    SET @Answer = ERROR_NUMBER();
-                END CATCH;
-                IF @@TRANCOUNT > 0
-                    ROLLBACK TRANSACTION;
-                SELECT @Answer AS [Value];
-                """).ToListAsync(ct);
+            var answers = await db.Database.SqlQueryRaw<int>(SupersededProcedureProbe).ToListAsync(ct);
             if (answers is [SupersededProcedureError])
                 return null;
         }
@@ -73,6 +60,27 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
                + "IdentityInviteFingerprintRequired or the procedures of that run are not applied): this build keeps people's names and addresses "
                + "only in the encrypted columns. Run the migrator for this build first.";
     }
+
+    /// <summary>
+    /// The probe of the superseded <c>[identity].usp_CreateInvite</c>: executed with a random person id inside a transaction that is rolled
+    /// back, it returns one row, the error number the procedure raised (0 when it raised none). Since rollout step (c) the body refuses at once
+    /// with <see cref="SupersededProcedureError"/>; an older body fails on the random id before writing, and anything written is rolled back.
+    /// Shared with the migrator (Task 8 review I1: a run "starts at step (c)" only when this answers 50162). Not composable: read as a list.
+    /// </summary>
+    public const string SupersededProcedureProbe = """
+        SET NOCOUNT ON;
+        DECLARE @Answer int = 0, @Token varbinary(32), @Probe uniqueidentifier = NEWID();
+        BEGIN TRANSACTION;
+        BEGIN TRY
+            EXEC [identity].usp_CreateInvite @UserId = @Probe, @RawToken = @Token OUTPUT;
+        END TRY
+        BEGIN CATCH
+            SET @Answer = ERROR_NUMBER();
+        END CATCH;
+        IF @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+        SELECT @Answer AS [Value];
+        """;
 
     /// <summary>The error a superseded people procedure answers since rollout step (c) (<c>Repeatable/108</c>, <c>109</c>, <c>110</c>).</summary>
     public const int SupersededProcedureError = 50162;
