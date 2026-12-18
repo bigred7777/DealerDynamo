@@ -472,6 +472,38 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// Final review C M8: an invitation accepted while the key-encryption key cannot be reached answers 503 (the person is read before anything
+    /// is written), no account is created and the person is not linked; once the key is back the same link works.
+    /// </summary>
+    [Fact]
+    public async Task An_acceptance_while_the_key_encryption_key_cannot_be_reached_answers_503_and_the_invitation_stays_usable()
+    {
+        var d = await DealershipAsync();
+        var address = NewAddress("ace");
+        var id = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, address, "Ace Accepting")))).Body
+            .GetProperty("person").GetProperty("id").GetGuid();
+        var token = TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, address));
+        ExpireCachedKeys();
+        _kek.Unavailable = true;
+        try
+        {
+            await ExpectAsync(HttpStatusCode.ServiceUnavailable, AcceptAsync(token), "service-unavailable");
+        }
+        finally
+        {
+            _kek.Unavailable = false;
+        }
+
+        Assert.Null((await UserAsync(d.TenantId, id))!.IdentityProviderSubject);
+        await using (var scope = _api.Services.CreateAsyncScope())
+            Assert.Null(await scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<IdentityAccount>>().FindByEmailAsync(address));
+
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
+        await ExpectAsync(HttpStatusCode.NoContent, AcceptAsync(token));
+        Assert.NotNull((await UserAsync(d.TenantId, id))!.IdentityProviderSubject);
+    }
+
     [Fact]
     public async Task An_unreachable_key_answers_503_before_the_hourly_count_and_changes_nothing()
     {
@@ -652,6 +684,30 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
 
         // usp_CreateTenantV2 refuses the unknown time zone (50062) after the keys were made: 400, one transaction rolled back.
         await ExpectAsync(HttpStatusCode.BadRequest, SendAsync(op.Client, HttpMethod.Post, "/ops/tenants", NewTenantBody(name, address, "Not A Zone")), "validation-failed");
+
+        Assert.Equal(0, await TenantsNamedAsync(name));
+        Assert.Equal(invitations, await InvitationsAsync());
+    }
+
+    /// <summary>
+    /// Final review C M9: "create dealer" checks the first administrator's address with the invitations' rule: an address the invitations refuse
+    /// (the Kelvin sign the fingerprint folds, a display-name form, inner spaces, longer than the sign-in limit) is refused with the same 400,
+    /// before anything is encrypted or created.
+    /// </summary>
+    [Theory]
+    [InlineData("\u212Aim.{0}@example.com")]
+    [InlineData("Kim Sample <kim.{0}@example.com>")]
+    [InlineData("kim {0}@example.com")]
+    [InlineData("long")]
+    public async Task Create_dealer_refuses_a_first_administrator_address_the_invitations_refuse(string pattern)
+    {
+        var op = await OperatorAsync();
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var address = pattern == "long" ? new string('k', 250) + $".{tag}@example.com" : string.Format(System.Globalization.CultureInfo.InvariantCulture, pattern, tag);
+        var name = "Never Valid " + tag;
+        var invitations = await InvitationsAsync();
+
+        await ExpectAsync(HttpStatusCode.BadRequest, SendAsync(op.Client, HttpMethod.Post, "/ops/tenants", NewTenantBody(name, address)), "validation-failed");
 
         Assert.Equal(0, await TenantsNamedAsync(name));
         Assert.Equal(invitations, await InvitationsAsync());

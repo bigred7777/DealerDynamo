@@ -231,7 +231,7 @@ public static partial class AdminEndpoints
         try
         {
             // A quick answer for the usual case; the check that counts is the one under the lock.
-            if (await PersonWithAddressAsync(db, people, tenantId, email, ct) is { } existing)
+            if (await people.FindByAddressAsync(db, tenantId, email, ct) is { } existing)
                 return AddressInUse(existing);
             // Encrypted once, before the lock (never held across a key-vault round trip) and before the hourly count (a key failure
             // consumes nothing): every attempt below inserts this same id with these same values. Creates the dealership's data key and
@@ -240,7 +240,7 @@ public static partial class AdminEndpoints
 
             problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
             {
-                if (await PersonWithAddressAsync(db, people, tenantId, email, ct) is { } taken)
+                if (await people.FindByAddressAsync(db, tenantId, email, ct) is { } taken)
                     return AddressInUse(taken);
                 // Counted only now (F1): after the caller re-check and the refusals that send nothing, before anything is written, and once
                 // even if a deadlock makes the write run again.
@@ -269,7 +269,7 @@ public static partial class AdminEndpoints
             // Another writer took the address first (outside these endpoints: they run one at a time per dealership), caught by either
             // unique index: the address's or its fingerprint's.
             db.ChangeTracker.Clear();
-            if (await PersonWithAddressAsync(db, people, tenantId, email, ct) is { } winner)
+            if (await people.FindByAddressAsync(db, tenantId, email, ct) is { } winner)
                 return AddressInUse(winner);
             throw;
         }
@@ -408,9 +408,10 @@ public static partial class AdminEndpoints
                 return NotInvitable();
             // The address is read before the count (people data encryption, Task 4): a key-encryption key that cannot be reached answers 503
             // here without using up the hourly invitations. The invitation below reads it again from this context's cache.
-            await people.PersonOfAsync(db, id, ct);
-            // Counted only now (F1), once even if a deadlock makes the write run again.
-            if (!counted)
+            var recipient = await people.PersonOfAsync(db, id, ct);
+            // Counted only now (F1), once even if a deadlock makes the write run again. Final review C M1: an address that does not decrypt is
+            // never sent to (the answer is "not sent"), so it uses up no hourly invitation either.
+            if (!counted && recipient is { Readable: true })
             {
                 var hit = await limit.HitAsync(tenantId, ct);
                 if (!hit.Allowed)
@@ -806,15 +807,6 @@ public static partial class AdminEndpoints
         return ProjectPerson(new PersonRow(person.Id, person.DisplayName, person.Email, state.Status, state.Linked), callerId,
             await PeopleBookAsync(db, tenantId, id, ct));
     }
-
-    /// <summary>
-    /// The person of the dealership who has <paramref name="email"/>, or null: through the people directory
-    /// (<see cref="PeopleDirectory.FindByAddressAsync"/>: by fingerprint only, since people data encryption Task 7; never creates a key).
-    /// </summary>
-    /// <exception cref="CryptographicException">The dealership's fingerprint key does not unwrap, or is missing while the dealership has
-    /// people.</exception>
-    internal static Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, string email, CancellationToken ct) =>
-        people.FindByAddressAsync(db, tenantId, email, ct);
 
     private static IResult? RefusedUnderViewAs(RequestTenantContext request) =>
         request.IsImpersonating

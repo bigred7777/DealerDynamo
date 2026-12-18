@@ -30,7 +30,8 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
     /// <summary>
     /// The rooftop's queue in order, with each member's display name through the people directory (one read for the queue;
     /// <see cref="PeopleDirectory.UnavailableName"/> for a name that does not decrypt). While the key-encryption key cannot be reached (past
-    /// the key cache) this answers 503 through the global handler, also after a change that has already committed; accepted.
+    /// the key cache) this answers 503 through the global handler. A change reads its members' names before it commits (final review C M4), so
+    /// the answer after a change comes from the context's cache and a key outage refuses the change instead of answering 503 after it.
     /// </summary>
     public async Task<IReadOnlyList<UpQueueEntry>> ListAsync(Guid rooftopId, CancellationToken ct)
     {
@@ -166,6 +167,13 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
                 await change(queue);
                 if (db.ChangeTracker.Entries<UpQueue>().Any(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
                     EnqueueChanged(db, rooftopId);
+                // Final review C M4: the names the answer shows, read before the commit (names only; cached in this context). A key-encryption
+                // key that cannot be reached fails the change here, rolled back, instead of answering 503 after it committed.
+                var members = queue.Select(q => q.UserId)
+                    .Concat(db.ChangeTracker.Entries<UpQueue>().Where(e => e.State == EntityState.Added).Select(e => e.Entity.UserId))
+                    .Distinct().ToList();
+                if (members.Count > 0)
+                    await people.NamesOfAsync(db, members, token);
                 return ShowroomResult.Ok;
             }, ct);
         }

@@ -14,3 +14,10 @@ public sealed record Person(Guid Id, string DisplayName, string Email, bool Read
 /// the fingerprint of the normalised address. Produced by <see cref="PeopleWriter.EncryptAsync"/>.
 /// </summary>
 public sealed record EncryptedPerson(byte[] EmailEncrypted, byte[] DisplayNameEncrypted, string EncryptionKeyId, byte[] EmailFingerprint);
+
+/// <summary>
+/// A dealership person's name only (final review C M2: screens that show names decrypt the name and never the address, so a damaged address
+/// does not hide the name, and staff lists never hold an address in memory). <see cref="Readable"/> is false when the name does not decrypt:
+/// <see cref="DisplayName"/> is then <see cref="PeopleDirectory.UnavailableName"/>.
+/// </summary>
+public sealed record PersonName(Guid Id, string DisplayName, bool Readable);

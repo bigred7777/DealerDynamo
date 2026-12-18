@@ -9,6 +9,7 @@ using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.Encryption;
 using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using Microsoft.Data.SqlClient;
@@ -246,7 +247,20 @@ public static partial class OpsTenantListEndpoints
             figures = null;
         }
 
-        var pending = await PendingAdministratorsAsync(db, people, tenantId, ct);
+        // Final review C I1: like /api/me, the dealer page degrades instead of failing when the key-encryption key cannot be reached: the pending
+        // administrators are answered by id with the placeholder name (the id query needs no key), and one Warning says so.
+        var pendingIds = await PendingAdministratorIdsAsync(db, tenantId, ct);
+        List<PendingAdministrator> pending;
+        try
+        {
+            pending = await PendingAdministratorsAsync(db, people, pendingIds, ct);
+        }
+        catch (KeyEncryptionUnavailableException e)
+        {
+            LogPendingNamesUnavailable(Logger(loggers), tenantId, pendingIds.Count, e.GetType().Name);
+            pending = [.. pendingIds.Select(id => new PersonName(id, PeopleDirectory.UnavailableName, false)).Order(PeopleDirectory.NamesOrder)
+                .Select(p => new PendingAdministrator(p.Id, p.DisplayName))];
+        }
 
         var row = Summary(new TenantRow(tenantId, tenant.Name, tenant.Status.ToString(),
             tenant.TrialEndsAt is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Utc) : null, DateTime.SpecifyKind(tenant.CreatedAt, DateTimeKind.Utc)), figures);
@@ -256,23 +270,32 @@ public static partial class OpsTenantListEndpoints
     }
 
     /// <summary>
-    /// The <see cref="PendingAdministrator"/>s of <paramref name="tenantId"/>, in <see cref="PeopleDirectory.NameOrder"/>, read on
+    /// The <see cref="PendingAdministrator"/>s of <paramref name="tenantId"/>, in <see cref="PeopleDirectory.NamesOrder"/>, read on
     /// <paramref name="db"/> (bound to it: RLS): their ids from one query that reads no name or address, then only their names through the
     /// directory (nothing more when nobody is pending), so the page never decrypts the whole dealership for one or two names.
     /// </summary>
     internal static async Task<List<PendingAdministrator>> PendingAdministratorsAsync(
-        PlatformDbContext db, PeopleDirectory people, Guid tenantId, CancellationToken ct)
+        PlatformDbContext db, PeopleDirectory people, Guid tenantId, CancellationToken ct) =>
+        await PendingAdministratorsAsync(db, people, await PendingAdministratorIdsAsync(db, tenantId, ct), ct);
+
+    /// <summary>The ids of the pending administrators: one query that reads no name or address and needs no key.</summary>
+    private static async Task<List<Guid>> PendingAdministratorIdsAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
     {
         var administrators = PeopleRoles.AdministratorIds(db, tenantId);
-        var ids = await db.Set<User>().AsNoTracking()
+        return await db.Set<User>().AsNoTracking()
             .Where(u => u.TenantId == tenantId && u.Status == UserStatus.Invited && u.IdentityProviderSubject == null && administrators.Contains(u.Id))
             .Select(u => u.Id)
             .ToListAsync(ct);
+    }
+
+    /// <exception cref="KeyEncryptionUnavailableException">The key-encryption key cannot be reached (the caller degrades).</exception>
+    private static async Task<List<PendingAdministrator>> PendingAdministratorsAsync(
+        PlatformDbContext db, PeopleDirectory people, List<Guid> ids, CancellationToken ct)
+    {
         if (ids.Count == 0)
             return [];
         var names = await people.NamesOfAsync(db, ids, ct);
-        // NameOrder looks at the name and the id only; the address is not needed (nor read into the answer).
-        return [.. names.Select(n => new Person(n.Key, n.Value, "", true)).Order(PeopleDirectory.NameOrder)
+        return [.. names.Select(n => new PersonName(n.Key, n.Value, true)).Order(PeopleDirectory.NamesOrder)
             .Select(p => new PendingAdministrator(p.Id, p.DisplayName))];
     }
 
@@ -306,4 +329,8 @@ public static partial class OpsTenantListEndpoints
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The dealer list summary of tenant {TenantId} could not be read ({ErrorType}); its row is shown without it")]
     private static partial void LogSummaryFailed(ILogger logger, Guid tenantId, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "The names of {Count} pending administrator(s) of tenant {TenantId} could not be read ({ErrorType}); the dealer page answered with the placeholder")]
+    private static partial void LogPendingNamesUnavailable(ILogger logger, Guid tenantId, int count, string errorType);
 }

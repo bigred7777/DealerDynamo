@@ -98,12 +98,23 @@ public static partial class OpsEndpoints
             : TypedResults.Ok(new OperatorResponse(account.Id, account.Email));
     }
 
+    private static bool ValidAdministratorAddress(string address)
+    {
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        Admin.AdminEndpoints.ValidEmail(address, errors);
+        return errors.Count == 0;
+    }
+
     private static async Task<IResult> CreateTenantAsync(
         CreateTenantRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, InvitationSender invitations,
         PeopleWriter writer, ILoggerFactory loggers, CancellationToken ct)
     {
         if (Invalid(body.Name, 100) || Invalid(body.PlanCode, 40) || Invalid(body.RooftopName, 100) || Invalid(body.DealerCode, 40)
-            || Invalid(body.TimeZone, 100) || Invalid(body.AdminEmail, 320) || Invalid(body.AdminDisplayName, 100) || !body.AdminEmail!.Contains('@', StringComparison.Ordinal))
+            || Invalid(body.TimeZone, 100) || Invalid(body.AdminEmail, 320) || Invalid(body.AdminDisplayName, 100) || !body.AdminEmail!.Contains('@', StringComparison.Ordinal)
+            // Final review C M9: the first administrator's address follows the invitations' rule (AdminEndpoints.ValidEmail), so no address the
+            // invitations refuse (an address over the sign-in limit, a quoted or display-name form, hidden characters, the four compatibility
+            // characters the fingerprint folds) can be encrypted and fingerprinted through this path. Same 400 as before.
+            || !ValidAdministratorAddress(body.AdminEmail))
             return Problems.Validation("name, planCode, rooftopName, dealerCode, timeZone, adminEmail (an address) and adminDisplayName are required.");
 
         var subject = Subject(context);

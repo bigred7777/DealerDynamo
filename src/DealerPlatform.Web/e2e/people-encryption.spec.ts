@@ -12,15 +12,17 @@ import { signIn } from "./support/signIn";
 // address is typed in mixed case with a "+" tag and whose name has an accented letter and an apostrophe (the application's JSON writer
 // escapes all three, so a search must decode JSON to be worth anything); the same address in another case is refused as in use; the
 // colleague accepts the invitation from the development mail folder and signs in; People, chat in both directions, History and the staff
-// console's "People and access" show the names (and never "Name unavailable"); then the whole database is searched, read only, for both
-// people's names and addresses in several spellings: nothing is found, while the dealer's store name, which the dealership's change log
-// does hold, is found (so a search that sees nothing cannot pass). The search proves within itself that it reads escaped and nested JSON
-// and bytes (e2e/support/database.ts). Nothing here prints a value other than this file's own made-up ones. The test dealer is closed in
-// afterAll.
+// console's "People and access" show the names (and never "Name unavailable"); the colleague is renamed (the one write that re-encrypts an
+// existing person) and a third person is invited and sent the invitation again (final review C M6); then the whole database is searched,
+// read only, for every person's names (old and new) and addresses in several spellings: nothing is found, while the dealer's store name,
+// which only the dealership's change log and its store row hold, is found in the change log's column (so a search that skipped the change
+// log cannot pass; final review C M5). The search proves within itself that it reads escaped and nested JSON and bytes
+// (e2e/support/database.ts). Nothing here prints a value other than this file's own made-up ones. The test dealer is closed in afterAll.
 //
 // SIGN-INS: none for the operator (the setup project's stored sign-in); the administrator once; the colleague once. Each is its own
-// account, well inside 10 per 15 minutes. INVITATION EMAILS: 1 of the dealership's 20 an hour (the address-in-use attempt sends and
-// counts nothing; the create-dealer invitation is staff's and not counted). CHAT SENDS: 1 by each person.
+// account, well inside 10 per 15 minutes. INVITATION EMAILS: 3 of the dealership's 20 an hour (the colleague's; the third person's and its
+// send again; the address-in-use attempt sends and counts nothing; the create-dealer invitation is staff's and not counted). CHAT SENDS: 1
+// by each person.
 //
 // SECRETS: invitation tokens, passwords and authenticator keys stay in memory; no title or assertion message holds one.
 
@@ -33,6 +35,8 @@ const live = { timeout: 15_000 };
 const id = uniqueId();
 const run = runId();
 const colleague = { name: `Zoë O'Quinn E2E ${id}`, email: `Zoe.Quinn+E2E-${id}@example.com` };
+const renamed = `Zoë O'Quinn-Ramírez E2E ${id}`;
+const third = { name: `Rowan Thirdperson E2E ${id}`, email: `Rowan.Third+E2E-${id}@example.com` };
 const toColleague = `E2E test message to a colleague, not a real conversation (${run})`;
 const fromColleague = `E2E test reply from a colleague, not a real conversation (${run})`;
 
@@ -210,12 +214,43 @@ test("History and the staff console's People and access show the names", async (
   await expectNoUnavailableName(staff);
 });
 
-test("the database holds neither person's name nor address in any spelling, and the search can see the dealership", () => {
-  // The control: the store name, a made-up value of this run that the dealership's change log holds in JSON (the dealer's creation).
-  const control = searchDealershipForText(dealer.id, [dealer.storeName]);
-  expect(control.total, "the dealer's store name is found (the search sees the dealership's rows)").toBeGreaterThanOrEqual(1);
+test("the colleague is renamed, and a third person is invited and sent the invitation again", async () => {
+  await adminPage.goto(`/admin/people/${zoeId}`);
+  await expect(adminPage.getByRole("heading", { level: 1, name: colleague.name })).toBeVisible();
+  await adminPage.getByRole("button", { name: "Edit", exact: true }).click();
+  await adminPage.getByRole("textbox", { name: /^Name/ }).fill(renamed);
+  await adminPage.getByRole("button", { name: "Save changes" }).click();
+  await expect(adminPage.getByRole("heading", { level: 1, name: renamed })).toBeVisible();
+  await expectNoUnavailableName(adminPage);
 
-  const texts = [...spellings(colleague), ...spellings({ email: dealer.adminEmail, name: dealer.adminName })];
+  await adminPage.goto("/admin/people/invite");
+  await adminPage.getByRole("textbox", { name: /^Name/ }).fill(third.name);
+  await adminPage.getByRole("textbox", { name: /^Email address/ }).fill(third.email);
+  await adminPage.getByRole("checkbox", { name: /^Salesperson/ }).check();
+  await adminPage.getByRole("button", { name: "Send invitation" }).click();
+  await expect(adminPage).toHaveURL(/\/admin\/people$/);
+  await adminPage.getByRole("region", { name: "Invited (1)" }).getByRole("link").filter({ hasText: third.name }).click();
+  await expect(adminPage.getByRole("heading", { level: 1, name: third.name })).toBeVisible();
+  await adminPage.getByRole("button", { name: "Send again" }).click();
+  await expect(adminPage.getByText(`The invitation was sent to ${third.name} again. The earlier link no longer works.`)).toBeVisible();
+  expect((await invitationTokens(third.email, 2)).length, "invitations to the third person").toBe(2);
+  await expectNoUnavailableName(adminPage);
+});
+
+test("the database holds no person's name nor address in any spelling, and the search reads the change log", () => {
+  // Two searches, each up to 240 s in sqlcmd plus 30 s for docker (e2e/support/database.ts): room for both.
+  test.setTimeout(600_000);
+  // The control: the store name, a made-up value of this run that the dealership's change log holds in JSON (the dealer's creation row).
+  // Its hit in the change log's column proves the change log's rows were read (the store row alone would not).
+  const control = searchDealershipForText(dealer.id, [dealer.storeName]);
+  expect(control.byColumn["platform.AuditLog.AfterJson"] ?? 0, `the store name is found in the change log (${where(control)})`).toBeGreaterThanOrEqual(1);
+
+  const texts = [
+    ...spellings(colleague),
+    ...spellings({ email: colleague.email, name: renamed }),
+    ...spellings(third),
+    ...spellings({ email: dealer.adminEmail, name: dealer.adminName }),
+  ].filter((text, index, all) => all.indexOf(text) === index);
   const found = searchDealershipForText(dealer.id, texts);
   expect(found.total, `values holding a person's name or address in plain form (${where(found)})`).toBe(0);
 });

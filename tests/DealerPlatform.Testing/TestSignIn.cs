@@ -54,7 +54,7 @@ public static class TestSignIn
         await RefreshAntiforgeryAsync(client);
     }
 
-    /// <summary>A platform.User awaiting an invite, stored both ways (<see cref="TestPeople"/>), inserted as dp_app in its tenant.</summary>
+    /// <summary>A platform.User awaiting an invite, stored encrypted (<see cref="TestPeople"/>), inserted as dp_app in its tenant.</summary>
     public static async Task<(Guid UserId, string Email)> CreateInvitedUserAsync(SqlServerFixture sql, Guid tenantId, string? email = null, string displayName = "Test User")
     {
         email ??= NewEmail();

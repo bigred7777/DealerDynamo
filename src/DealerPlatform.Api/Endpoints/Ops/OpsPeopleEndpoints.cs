@@ -100,14 +100,14 @@ public static partial class OpsPeopleEndpoints
     }
 
     /// <summary>
-    /// The people of <paramref name="tenantId"/> as staff see them, in <see cref="PeopleDirectory.NameOrder"/>, read on <paramref name="db"/>
-    /// (bound to it: RLS). Names come from the directory (which also decrypts the address in memory: it is never put in the answer); state,
+    /// The people of <paramref name="tenantId"/> as staff see them, in <see cref="PeopleDirectory.NamesOrder"/>, read on <paramref name="db"/>
+    /// (bound to it: RLS). Names come from the directory, names only (final review C M2: no address is decrypted for staff); state,
     /// link and the Administrator flag from one query that reads no name, address or account subject. A person added between the two reads
     /// is left out of this answer.
     /// </summary>
     internal static async Task<List<TenantPerson>> PeopleOfAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, CancellationToken ct)
     {
-        var all = await people.AllAsync(db, ct);
+        var all = await people.AllNamesAsync(db, ct);
         var administrators = PeopleRoles.AdministratorIds(db, tenantId);
         var rows = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId)
             .Select(u => new { u.Id, u.Status, Joined = u.IdentityProviderSubject != null, Administrator = administrators.Contains(u.Id) })
@@ -194,7 +194,7 @@ public static partial class OpsPeopleEndpoints
             {
                 if (await TenantRefusalAsync(db, tenantId, ct) is { } refused)
                     return refused;
-                if (await AdminEndpoints.PersonWithAddressAsync(db, people, tenantId, email, ct) is not null)
+                if (await people.FindByAddressAsync(db, tenantId, email, ct) is not null)
                     return AddressInUse();
             }
 
@@ -217,7 +217,7 @@ public static partial class OpsPeopleEndpoints
         Task<IResult?> InviteLockedAsync(EncryptedPerson encrypted) => RunAsync(connections, tenantId, subject, request, loggers, async (db, tx) =>
         {
             invitation = null;
-            if (await AdminEndpoints.PersonWithAddressAsync(db, people, tenantId, email, ct) is not null)
+            if (await people.FindByAddressAsync(db, tenantId, email, ct) is not null)
                 return AddressInUse();
             var catalog = await AdminEndpoints.CatalogAsync(db, tenantId, ct);
             if (catalog.GroupAdminRoleId is null || catalog.StoreOrder.Count == 0)
@@ -236,7 +236,7 @@ public static partial class OpsPeopleEndpoints
                 // Another writer took the address first (outside the People writes: they run one at a time per dealership), caught by either
                 // unique index: the address's or its fingerprint's.
                 db.ChangeTracker.Clear();
-                if (await AdminEndpoints.PersonWithAddressAsync(db, people, tenantId, email, ct) is not null)
+                if (await people.FindByAddressAsync(db, tenantId, email, ct) is not null)
                     return AddressInUse();
                 throw;
             }

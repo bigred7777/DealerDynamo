@@ -10,7 +10,7 @@ namespace DealerPlatform.Settings;
 /// <para>
 /// Plan 3 keys keep their names and the ranges their readers already honour (a value a reader would ignore is refused on write):
 /// quiet hours may only narrow 08:00-21:00 (R34) and must leave a non-empty window; the reminder lead time is 1..720 hours; the lead
-/// SLA 1..10080 minutes; the time zone a Windows id (what <c>usp_CreateTenant</c> accepts). Tiers: <c>CampaignAudienceScope</c> and
+/// SLA 1..10080 minutes; the time zone a Windows id (what <c>usp_CreateTenantV2</c> accepts). Tiers: <c>CampaignAudienceScope</c> and
 /// <c>TimeZone</c> are Operator, the rest Dealer. <c>sms.enabled</c> / <c>email.enabled</c> (Task 4) are Dealer switches at the rooftop
 /// whose effective value is clamped by an entitlement (<see cref="EffectiveSettings"/>).
 /// </para>
@@ -167,7 +167,7 @@ public static partial class SettingsCatalog
     private static string? GuidValue(string value, EffectiveContext _) =>
         Guid.TryParseExact(value, "D", out var g) && g != Guid.Empty ? null : "Must be an id (a GUID).";
 
-    /// <summary>A Windows zone id, as <c>usp_CreateTenant</c> checks against <c>sys.time_zone_info</c> (SQL Server knows only those).</summary>
+    /// <summary>A Windows zone id, as <c>usp_CreateTenantV2</c> checks against <c>sys.time_zone_info</c> (SQL Server knows only those).</summary>
     private static string? WindowsTimeZone(string value, EffectiveContext _) =>
         TimeZoneInfo.TryConvertWindowsIdToIanaId(value, out var _) ? null : "Must be a Windows time zone id, for example \"Eastern Standard Time\".";
 

@@ -20,10 +20,16 @@ namespace DealerPlatform.Security.People;
 /// <para>
 /// Degradation: a value that does not decrypt (<see cref="CryptographicException"/>: unknown key id, altered bytes, another dealership's or
 /// another person's ciphertext) makes that one person <see cref="Person.Readable"/> false with <see cref="UnavailableName"/> and an empty
-/// address; the others are returned and one error is logged per call with the dealership id, the count and the person ids (never a value).
+/// address; the others are returned and an error is logged with the dealership id, the count and the person ids (never a value): once per
+/// dealership, kind of read and set of unreadable people per <see cref="UnreadableLogInterval"/> in a process (final review C M3, A m4), so
+/// one damaged row read by every client on every presence change does not write a line each time.
 /// A data key that does not work at all (<see cref="DataKeyUnusableException"/>) is tried once per call: later rows under it are unreadable
 /// without another key-store round trip.
 /// A <see cref="KeyEncryptionUnavailableException"/> is never caught here: it propagates (the API answers 503) and nothing is cached.
+/// </para>
+/// <para>
+/// Names only (final review C M2): <see cref="NamesOfAsync"/>, <see cref="NameOfAsync"/> and <see cref="AllNamesAsync"/> read and decrypt the
+/// name alone. A person whose address alone is damaged keeps their name there; the address is never decrypted for a list of names.
 /// </para>
 /// <para>
 /// Caching: <see cref="Person"/> results and the <see cref="AllAsync"/> list are cached per context instance (one request in the API, one job
@@ -39,41 +45,72 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
 
     private readonly ConditionalWeakTable<PlatformDbContext, Cache> _caches = new();
 
+    /// <summary>How long a process keeps quiet about the same unreadable people of a dealership after logging them (final review C M3).</summary>
+    public static readonly TimeSpan UnreadableLogInterval = TimeSpan.FromMinutes(10);
+
+    // (dealership, names only) -> the signature of the last unreadable set logged, and until when (Environment.TickCount64) it is not logged again.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Tenant, bool NamesOnly), (int Signature, long Until)> _unreadableLogged = new();
+
     /// <summary>
     /// Name order of people lists: invariant culture ignoring case, then ordinal (so names differing only in case keep one stable order),
     /// then the id as SQL Server orders a <c>uniqueidentifier</c> (as the <c>ORDER BY DisplayName, Id</c> queries did).
     /// </summary>
-    public static IComparer<Person> NameOrder { get; } = Comparer<Person>.Create((a, b) =>
+    public static IComparer<Person> NameOrder { get; } = Comparer<Person>.Create((a, b) => CompareNames(a.Id, a.DisplayName, b.Id, b.DisplayName));
+
+    /// <summary><see cref="NameOrder"/> for names only.</summary>
+    public static IComparer<PersonName> NamesOrder { get; } = Comparer<PersonName>.Create((a, b) => CompareNames(a.Id, a.DisplayName, b.Id, b.DisplayName));
+
+    private static int CompareNames(Guid aId, string aName, Guid bId, string bName)
     {
-        var byName = StringComparer.InvariantCultureIgnoreCase.Compare(a.DisplayName, b.DisplayName);
+        var byName = StringComparer.InvariantCultureIgnoreCase.Compare(aName, bName);
         if (byName != 0) return byName;
-        byName = string.CompareOrdinal(a.DisplayName, b.DisplayName);
-        return byName != 0 ? byName : new SqlGuid(a.Id).CompareTo(new SqlGuid(b.Id));
-    });
+        byName = string.CompareOrdinal(aName, bName);
+        return byName != 0 ? byName : new SqlGuid(aId).CompareTo(new SqlGuid(bId));
+    }
 
-    /// <summary>The person's name (<see cref="UnavailableName"/> when unreadable), or null when the dealership has no such person.</summary>
+    /// <summary>The person's name (<see cref="UnavailableName"/> when it does not decrypt), or null when the dealership has no such person. Names only.</summary>
     public async Task<string?> NameOfAsync(PlatformDbContext db, Guid userId, CancellationToken ct) =>
-        (await PersonOfAsync(db, userId, ct))?.DisplayName;
+        (await NamesOfAsync(db, [userId], ct)).GetValueOrDefault(userId);
 
-    /// <summary>The names of those of <paramref name="userIds"/> that are people of the dealership (absent ids are left out).</summary>
+    /// <summary>
+    /// The names of those of <paramref name="userIds"/> that are people of the dealership (absent ids are left out). Names only: the address is
+    /// neither read nor decrypted (a person already read whole in this context is answered from that).
+    /// </summary>
     public async Task<IReadOnlyDictionary<Guid, string>> NamesOfAsync(PlatformDbContext db, IReadOnlyCollection<Guid> userIds, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(userIds);
         var tenantId = TenantOf(db);
         var cache = _caches.GetOrCreateValue(db);
-        var missing = userIds.Distinct().Where(id => !cache.People.ContainsKey(id)).ToList();
+        var missing = userIds.Distinct().Where(id => !cache.People.ContainsKey(id) && !cache.Names.ContainsKey(id)).ToList();
         if (missing.Count > 0)
         {
-            var rows = await Rows(db.Set<User>().Where(u => u.TenantId == tenantId && missing.Contains(u.Id))).ToListAsync(ct);
-            foreach (var person in await DecodeAsync(tenantId, rows, ct))
-                cache.People[person.Id] = person;
+            var rows = await NameRows(db.Set<User>().Where(u => u.TenantId == tenantId && missing.Contains(u.Id))).ToListAsync(ct);
+            foreach (var name in await DecodeNamesAsync(tenantId, rows, ct))
+                cache.Names[name.Id] = name;
         }
 
         var names = new Dictionary<Guid, string>();
         foreach (var id in userIds)
             if (cache.People.TryGetValue(id, out var person))
                 names[id] = person.DisplayName;
+            else if (cache.Names.TryGetValue(id, out var name))
+                names[id] = name.DisplayName;
         return names;
+    }
+
+    /// <summary>Every person of the dealership by name only, in <see cref="NamesOrder"/> (the address is neither read nor decrypted).</summary>
+    public async Task<IReadOnlyList<PersonName>> AllNamesAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        var tenantId = TenantOf(db);
+        var cache = _caches.GetOrCreateValue(db);
+        if (cache.AllNames is { } all)
+            return all;
+        var rows = await NameRows(db.Set<User>().Where(u => u.TenantId == tenantId)).ToListAsync(ct);
+        var names = await DecodeNamesAsync(tenantId, rows, ct);
+        names.Sort(NamesOrder);
+        foreach (var name in names)
+            cache.Names[name.Id] = name;
+        return cache.AllNames = names.AsReadOnly();
     }
 
     /// <summary>The person, or null when the dealership has no such person (an unreadable person is returned with <see cref="Person.Readable"/> false).</summary>
@@ -109,7 +146,8 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
     /// <summary>
     /// The person of the dealership with <paramref name="address"/>, or null: the person whose fingerprint is the address's
     /// (<see cref="PeopleFingerprints.Normalize"/>: case, surrounding spaces and composition do not matter). The lookup never creates a key (it
-    /// writes nothing): when the dealership has no fingerprint key it has no person, and the answer is null. Never cached.
+    /// writes nothing): a dealership with no fingerprint key and no person answers null; one with people but no fingerprint key refuses
+    /// (below). Never cached.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="tenantId"/> is not the context's dealership, or the address has no fingerprint
     /// (see <see cref="PeopleFingerprints.Normalize"/>).</exception>
@@ -162,7 +200,9 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
         if (!_caches.TryGetValue(db, out var cache))
             return;
         cache.People.Remove(userId);
+        cache.Names.Remove(userId);
         cache.All = null;
+        cache.AllNames = null;
     }
 
     private static Guid TenantOf(PlatformDbContext db)
@@ -194,8 +234,68 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
         }
 
         if (unreadable is not null)
-            LogUnreadable(log, tenantId, unreadable.Count, string.Join(",", unreadable));
+            ReportUnreadable(tenantId, namesOnly: false, unreadable);
         return people;
+    }
+
+    private static IQueryable<NameRow> NameRows(IQueryable<User> people) =>
+        people.AsNoTracking().Select(u => new NameRow(u.Id, u.DisplayNameEncrypted, u.EncryptionKeyId));
+
+    /// <summary>Decodes every row's name; a <see cref="KeyEncryptionUnavailableException"/> propagates.</summary>
+    private async Task<List<PersonName>> DecodeNamesAsync(Guid tenantId, List<NameRow> rows, CancellationToken ct)
+    {
+        var names = new List<PersonName>(rows.Count);
+        List<Guid>? unreadable = null;
+        var unusableKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            var name = await DecodeNameAsync(tenantId, row, unusableKeys, ct);
+            if (!name.Readable)
+                (unreadable ??= []).Add(name.Id);
+            names.Add(name);
+        }
+
+        if (unreadable is not null)
+            ReportUnreadable(tenantId, namesOnly: true, unreadable);
+        return names;
+    }
+
+    private async Task<PersonName> DecodeNameAsync(Guid tenantId, NameRow row, HashSet<string> unusableKeys, CancellationToken ct)
+    {
+        if (row.DisplayNameEncrypted.Length == 0 || string.IsNullOrEmpty(row.EncryptionKeyId) || unusableKeys.Contains(row.EncryptionKeyId))
+            return new PersonName(row.Id, UnavailableName, false);
+        try
+        {
+            var name = await encryptor.DecryptAsync(tenantId, Purposes.PersonDisplayName, row.Id, new EncryptedValue(row.DisplayNameEncrypted, row.EncryptionKeyId), ct);
+            return new PersonName(row.Id, name, true);
+        }
+        catch (DataKeyUnusableException)
+        {
+            unusableKeys.Add(row.EncryptionKeyId);
+            return new PersonName(row.Id, UnavailableName, false);
+        }
+        catch (CryptographicException)
+        {
+            return new PersonName(row.Id, UnavailableName, false);
+        }
+    }
+
+    /// <summary>
+    /// Logs the unreadable people of a read (ids and a count only), unless this process logged the same set for the same dealership and kind
+    /// of read less than <see cref="UnreadableLogInterval"/> ago (final review C M3, A m4). Memory: one entry per dealership and kind.
+    /// </summary>
+    private void ReportUnreadable(Guid tenantId, bool namesOnly, List<Guid> unreadable)
+    {
+        var signature = new HashCode();
+        foreach (var id in unreadable.Order())
+            signature.Add(id);
+        var now = Environment.TickCount64;
+        var key = (tenantId, namesOnly);
+        var entry = (Signature: signature.ToHashCode(), Until: now + (long)UnreadableLogInterval.TotalMilliseconds);
+        if (_unreadableLogged.TryGetValue(key, out var last) && last.Signature == entry.Signature && now < last.Until)
+            return;
+        _unreadableLogged[key] = entry;
+        LogUnreadable(log, tenantId, unreadable.Count, string.Join(",", unreadable));
     }
 
     private async Task<Person> DecodeAsync(Guid tenantId, Row row, HashSet<string> unusableKeys, CancellationToken ct)
@@ -232,9 +332,16 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
 
     private sealed record Row(Guid Id, byte[] EmailEncrypted, byte[] DisplayNameEncrypted, string EncryptionKeyId);
 
+    private sealed record NameRow(Guid Id, byte[] DisplayNameEncrypted, string EncryptionKeyId);
+
     private sealed class Cache
     {
         public Dictionary<Guid, Person> People { get; } = [];
         public IReadOnlyList<Person>? All { get; set; }
+
+        /// <summary>Names only (never an address).</summary>
+        public Dictionary<Guid, PersonName> Names { get; } = [];
+
+        public IReadOnlyList<PersonName>? AllNames { get; set; }
     }
 }

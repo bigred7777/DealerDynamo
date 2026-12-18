@@ -153,7 +153,8 @@ export interface SearchResult {
 /**
  * People data encryption Task 9: searches the local stack's database, read only, for any of `texts` in plain form, with the dealership
  * `tenantId` in SESSION_CONTEXT (row-level security satisfied as the API does it). Searched:
- * - every text column (`char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext`, `xml`) of every table of the database: rows of the dealership
+ * - every text column (`char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext`, `xml`, `sql_variant`, chosen by the column's base system
+ *   type, so a column of an alias type over one of them is searched too) of every table of the database: rows of the dealership
  *   where the table has a `TenantId` column (whether row-level security covers it or not, as `identity.Invite`), every row otherwise. Each
  *   value is matched as it is stored and, where it is JSON, decoded: every key and every value of every nested object and array
  *   (`OPENJSON`), because the application's JSON writer escapes `+`, `<`, `>`, apostrophes and every non-ASCII letter (`\u00EB`), while
@@ -161,11 +162,14 @@ export interface SearchResult {
  * - every `binary` and `varbinary` column of `platform.User` and of schema `identity`, for the UTF-16 and the UTF-8 bytes of each text (the
  *   ciphertexts must not hold the plain value). Bytes are compared as they are: pass the spellings to look for.
  *
- * Returns the number of matching values per column. Before answering, it proves in the same statement that the search could have found
- * something, and throws (naming only the check) if not: the dealership has people under its SESSION_CONTEXT; and five made-up values exist
+ * Returns the number of matching values per column. Before answering, it checks in the same statement that the search could have found
+ * something, and throws (naming only the check) if not: the dealership has people under its SESSION_CONTEXT; at least one column was
+ * searched; and five made-up values exist
  * only inside the query (nothing is written anywhere): the first text plain, as JSON with every character escaped (found only by
  * decoding), the same nested two levels down (found only by descending), and its UTF-16 and UTF-8 bytes (found only by the byte search).
- * It also checks that the texts reached SQL Server unchanged (a hash of what it decoded). Only the suite's own made-up values may be passed
+ * It also checks that the texts reached SQL Server unchanged (a hash of what it decoded). These checks prove the search's machinery, not that
+ * a given table's real rows were read: a caller that needs that asserts a hit in that table's column (people-encryption.spec.ts does, for
+ * the change log). Only the suite's own made-up values may be passed
  * (`searchableText`); nothing searched for is ever printed, not even on failure.
  */
 export function searchDealershipForText(tenantId: string, texts: string[]): SearchResult {
@@ -231,16 +235,17 @@ EXEC sys.sp_executesql @sql, @params, @needles = @needles, @tenant = @tenant, @c
 SELECT 'CONTROL|UTF-8 bytes|' + CAST(@hits AS varchar(12));
 
 -- The real search.
-DECLARE @schema sysname, @table sysname, @column sysname, @binary bit, @perTenant bit;
+DECLARE @schema sysname, @table sysname, @column sysname, @binary bit, @perTenant bit, @searched int = 0;
+-- By the column's base system type (sys.types row of c.system_type_id): an alias type over nvarchar is an nvarchar column here.
 DECLARE columns CURSOR LOCAL FAST_FORWARD FOR
     SELECT s.name, t.name, c.name, IIF(ty.name IN (N'binary', N'varbinary'), 1, 0),
            IIF(EXISTS (SELECT 1 FROM sys.columns tc WHERE tc.object_id = t.object_id AND tc.name = N'TenantId'), 1, 0)
     FROM sys.tables t
     JOIN sys.schemas s ON s.schema_id = t.schema_id
     JOIN sys.columns c ON c.object_id = t.object_id
-    JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+    JOIN sys.types ty ON ty.user_type_id = c.system_type_id
     WHERE t.is_ms_shipped = 0
-      AND (ty.name IN (N'char', N'nchar', N'varchar', N'nvarchar', N'text', N'ntext', N'xml')
+      AND (ty.name IN (N'char', N'nchar', N'varchar', N'nvarchar', N'text', N'ntext', N'xml', N'sql_variant')
            OR (ty.name IN (N'binary', N'varbinary') AND ((s.name = N'platform' AND t.name = N'User') OR s.name = N'identity')))
     ORDER BY s.name, t.name, c.column_id;
 OPEN columns;
@@ -255,6 +260,7 @@ BEGIN
             + QUOTENAME(@schema) + N'.' + QUOTENAME(@table) + IIF(@perTenant = 1, N' WHERE TenantId = @tenant', N'') + N'), '
             + STUFF(@textQuery, 1, CHARINDEX(N'nodes AS', @textQuery) - 1, N'');
     EXEC sys.sp_executesql @sql, @params, @needles = @needles, @tenant = @tenant, @ctl = NULL, @hits = @hits OUTPUT;
+    SET @searched += 1;
     IF @hits > 0
         SELECT 'HIT|' + @schema + N'.' + @table + N'.' + @column + N'|' + CAST(@hits AS nvarchar(12));
     FETCH NEXT FROM columns INTO @schema, @table, @column, @binary, @perTenant;
@@ -262,6 +268,7 @@ END;
 CLOSE columns;
 DEALLOCATE columns;
 EXEC sys.sp_set_session_context @key = N'TenantId', @value = NULL;
+SELECT 'COLUMNS|' + CAST(@searched AS varchar(12));
 SELECT 'DONE|';
 `,
     "The database search",
@@ -273,6 +280,8 @@ SELECT 'DONE|';
   if (!lines.includes(`HASH|${expectedHash}`)) throw new Error("The texts did not reach the database unchanged.");
   const people = Number(lines.find((line) => line.startsWith("PEOPLE|"))?.slice("PEOPLE|".length) ?? "0");
   if (!(people > 0)) throw new Error("The database search sees no person of the dealership: SESSION_CONTEXT is not in effect.");
+  const columns = Number(lines.find((line) => line.startsWith("COLUMNS|"))?.slice("COLUMNS|".length) ?? "0");
+  if (!(columns > 0)) throw new Error("The database search searched no column.");
   for (const control of ["plain", "escaped JSON", "nested JSON", "UTF-16 bytes", "UTF-8 bytes"]) {
     const line = lines.find((l) => l.startsWith(`CONTROL|${control}|`));
     if (line === undefined || Number(line.split("|")[2]) !== 1) throw new Error(`The database search is blind to ${control}.`);

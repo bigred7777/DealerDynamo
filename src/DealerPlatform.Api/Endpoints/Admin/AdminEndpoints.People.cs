@@ -13,7 +13,7 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// <c>/api/admin</c>; staff viewing as the dealer read them with an impersonation session and are never "you".
 /// <list type="bullet">
 /// <item><c>GET /api/admin/people</c> [adminListPeople]: every person of the dealership (RLS, the tenant also named), by name then id
-/// (<see cref="PeopleDirectory.NameOrder"/>, in the application: names and addresses come from the directory, decrypted or plain):
+/// (<see cref="PeopleDirectory.NameOrder"/>, in the application: names and addresses come from the directory, decrypted):
 /// <c>[{id, displayName, email, state, isYou, isAdministrator, invitationExpiresAt, invitationWithdrawn, stores: [{rooftopId, roleIds}]}]</c>
 /// (<see cref="ProjectPerson"/>).</item>
 /// <item><c>GET /api/admin/people/options</c> [adminGetPeopleOptions]: what an administrator can assign, <c>{stores: [{id, name}], roles: [{id,

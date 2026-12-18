@@ -69,7 +69,8 @@ public sealed record ChatUnread(long Colleagues, long? Support);
 /// connection's for staff), so the tenant is always the context's (RLS). Message text is never logged, audited or put in an exception.
 /// Names come from the <see cref="PeopleDirectory"/> (people data encryption, Task 5), cached on the given context: a page of messages reads
 /// the names of its distinct senders in one statement, the colleague list reads the dealership once. While the key-encryption key cannot be
-/// reached (past the key cache), a page with a converted sender and the colleague list answer 503 (the global handler); accepted.
+/// reached (past the key cache), a page with a sender and the colleague list answer 503 (the global handler); accepted. Names only: no
+/// address is decrypted here (final review C M2).
 /// <list type="bullet">
 /// <item>Who may read a thread: <see cref="FindReadableAsync"/> (a direct thread's two members; the support thread for holders of
 /// <c>chat.support</c>). Anything else, of this dealership or another, is "not there".</item>
@@ -462,8 +463,8 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, P
     /// <summary>
     /// Task 3: the colleagues of <paramref name="userId"/>: every other Active user of the dealership (RLS), plus any user who is not Active but
     /// shares a direct thread with them, each with that thread, its unread count (<c>LastSeq - LastReadSeq</c> of the reader's member row) and
-    /// its last message time. Names come from the people directory (every person of the dealership, read first, in
-    /// <see cref="PeopleDirectory.NameOrder"/>), then the colleagues are queried without any people column (one statement); a person added
+    /// its last message time. Names come from the people directory (every person's name, read first, in
+    /// <see cref="PeopleDirectory.NamesOrder"/>; names only), then the colleagues are queried without any people column (one statement); a person added
     /// between the two reads is left out of this answer. Status is not here: it lives in Redis (<see cref="ChatPresence"/>).
     /// </summary>
     public Task<IReadOnlyList<ChatColleagueRow>> ColleaguesAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
@@ -474,7 +475,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, P
 
     private async Task<IReadOnlyList<ChatColleagueRow>> ColleaguesOnceAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
     {
-        var everyone = await people.AllAsync(db, ct);
+        var everyone = await people.AllNamesAsync(db, ct);
         var rows = await (
                 from u in db.Set<User>().AsNoTracking()
                 join d in DirectThreadsOf(db, userId) on u.Id equals d.OtherUserId into threads

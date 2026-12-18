@@ -35,7 +35,6 @@ public sealed class PeopleColumnAccessTests
         "src/DealerPlatform.Security/People/",
         "src/DealerPlatform.Security/Encryption/Purposes.cs",
         "src/DealerPlatform.Identity/IdentityInvite.cs",
-        "src/DealerPlatform.Identity/InviteService.cs",
         "src/DealerPlatform.Api/Endpoints/OpsEndpoints.cs",
         // People data encryption Task 6: the migrator's backfill and --verify-people read and write the people columns with plain SQL (they
         // must upgrade a database the EF model no longer matches); values are encrypted and decrypted by the people core.
@@ -105,6 +104,32 @@ public sealed class PeopleColumnAccessTests
         Assert.Contains(reads, r => r.File == "src/DealerPlatform.Security/People/PeopleDirectory.cs" && r.Getter == "get_EmailEncrypted");
         Assert.Contains(reads, r => r.File == "src/DealerPlatform.Security/People/PeopleDirectory.cs"
             && r.Member.Contains(nameof(DealerPlatform.Security.People.PeopleDirectory.FindByAddressAsync), StringComparison.Ordinal) && r.Getter == "get_EmailFingerprint");
+    }
+
+    /// <summary>
+    /// Final review C M7: the compiled-code fact sees calls and expression trees, not reflection. So no type of the API (an endpoint's answer,
+    /// a request, a DTO) may have a member whose type is the <c>User</c> entity or holds it (a list, an array, a dictionary): a serializer would
+    /// put its ciphertext, key id and fingerprint into an answer unseen.
+    /// </summary>
+    [Fact]
+    public void No_api_type_carries_the_person_entity()
+    {
+        var user = typeof(DealerPlatform.Data.Platform.User);
+        static bool Holds(Type type, Type entity) =>
+            type == entity || (type.IsArray && Holds(type.GetElementType()!, entity))
+            || (type.IsGenericType && type.GetGenericArguments().Any(a => Holds(a, entity)));
+        var api = typeof(DealerPlatform.Api.Endpoints.OpsEndpoints).Assembly;
+        const System.Reflection.BindingFlags Members = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+        var carrying = api.GetTypes()
+            .Where(t => !t.Name.Contains('<', StringComparison.Ordinal))
+            .SelectMany(t => t.GetProperties(Members).Select(p => (Type: t, p.Name, p.PropertyType))
+                .Concat(t.GetFields(Members).Select(f => (Type: t, f.Name, PropertyType: f.FieldType))))
+            .Where(m => Holds(m.PropertyType, user))
+            .Select(m => $"{m.Type.FullName}.{m.Name}").ToList();
+        Assert.True(carrying.Count == 0, "API members carrying the User entity: " + string.Join("; ", carrying));
+        // Not vacuous: the same test finds a member that holds the entity.
+        Assert.True(Holds(typeof(List<DealerPlatform.Data.Platform.User>), user));
+        Assert.True(api.GetTypes().Length > 100);
     }
 
     /// <summary>
@@ -178,9 +203,11 @@ public sealed class PeopleColumnAccessTests
                 string l = "SELECT COUNT(*) FROM platform.[User] AS u";
                 string m = "SELECT r.Email FROM platform.[UserRooftopRole] AS r";
                 string n = "SELECT * FROM crm.Customer";
+                string o = "SELECT u.Email FROM [User] AS u";
+                string p = "SELECT r.Email FROM [UserRooftopRole] AS r";
             }
             """.Replace("\\\"", "\"", StringComparison.Ordinal));
-        Assert.Equal(10, planted.Count);
+        Assert.Equal(11, planted.Count);
 
         // The SQL scripts: every script under src/**/Sql but the routines that compare or return plain values (AllowedSqlScripts). A batch
         // counts when it names platform.User and a people column (or a star select). Scripts that create tables are told apart by that same
@@ -242,17 +269,25 @@ public sealed class PeopleColumnAccessTests
     private static string StripSqlComments(string sql) => Regex.Replace(Regex.Replace(sql, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"--[^\n]*", " ");
 
     /// <summary>
-    /// A placeholder naming a person's address, name or mail domain (Task 5 review m1): <c>{Email}</c>, <c>{@Email}</c>, <c>{email:l}</c>,
-    /// <c>{Address}</c>, <c>{RecipientDomain}</c>, <c>{DisplayName}</c>, <c>{Name}</c>, in any letter case.
+    /// A placeholder naming a person's address, name or mail domain (Task 5 review m1, final review C M7): <c>{Email}</c>, <c>{@Email}</c>,
+    /// <c>{email:l}</c>, <c>{Address}</c>, <c>{RecipientDomain}</c>, <c>{Recipient}</c>, <c>{To}</c>, <c>{Domain}</c>, <c>{Mailbox}</c>,
+    /// <c>{DisplayName}</c>, <c>{Name}</c>, in any letter case.
     /// </summary>
-    private static readonly Regex ForbiddenPlaceholder = new(@"\{@?(Email|Address|RecipientDomain|DisplayName|Name)(:[^}]*)?\}",
+    private static readonly Regex ForbiddenPlaceholder = new(@"\{@?(Email|Address|RecipientDomain|Recipient|To|Domain|Mailbox|DisplayName|Name)(:[^}]*)?\}",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Templates allowed to use one of those placeholders because it names no person, by file and template text, each with its reason.
+    /// Templates allowed to use one of those placeholders because it names no dealership person, by file and template text, each with its
+    /// reason.
     /// </summary>
     private static readonly (string File, string Template, string Reason)[] AllowedTemplates =
     [
+        ("src/DealerPlatform.Crm/Messaging/LoggingEmailProvider.cs",
+            "Stub provider accepted {Channel} message to {Recipient} (extra headers: {HeaderNames}) as {ProviderMessageId}.",
+            "The development stub for CRM email logs the customer recipient (CRM customer data is a separate project, outside people data encryption); never registered in production."),
+        ("src/DealerPlatform.Crm/Messaging/LoggingSmsProvider.cs",
+            "Stub provider accepted {Channel} message to {Recipient} as {ProviderMessageId}.",
+            "The development stub for CRM SMS logs the customer recipient (CRM customer data is a separate project, outside people data encryption); never registered in production."),
     ];
 
     [Fact]
@@ -330,8 +365,12 @@ public sealed class PeopleColumnAccessTests
             .Where(t => t.IsKind(SyntaxKind.IdentifierToken) && EncryptedNames.Contains(t.ValueText, StringComparer.Ordinal))
             .Select(t => (LineOf(t), t.ValueText))];
 
-    /// <summary><c>platform.User</c> in any letter case, with or without brackets and spaces around the dot (not <c>platform.UserRooftopRole</c>).</summary>
-    private static readonly Regex UserTable = new(@"\[?platform\]?\s*\.\s*\[?user\]?(?![\w])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>
+    /// <c>platform.User</c> in any letter case, with or without brackets and spaces around the dot (not <c>platform.UserRooftopRole</c>); final
+    /// review C M7: also the table without its schema after FROM, JOIN, UPDATE or INTO (<c>FROM [User] u</c>).
+    /// </summary>
+    private static readonly Regex UserTable = new(@"\[?platform\]?\s*\.\s*\[?user\]?(?![\w])|\b(from|join|update|into)\s+\[?user\]?(?![\w.])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex PeopleColumn = new(
         @"(?<![\w])(DisplayName|Email|EmailEncrypted|DisplayNameEncrypted|EncryptionKeyId|EmailFingerprint)(?![\w])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

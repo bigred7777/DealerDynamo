@@ -31,7 +31,6 @@ namespace DealerPlatform.Platform.Tests.Api;
 public sealed class PeopleEncryptionReadTests : IAsyncLifetime
 {
     private const string Errors = "https://dealer-platform/errors/";
-    private const string UnknownKeyId = "dek-20261214000000-00000000";
 
     private readonly PlatformFixture _platform;
     private readonly SwitchableKek _kek = new(TestPeople.KekProvider());
@@ -97,10 +96,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         return id;
     }
 
-    /// <summary>
-    /// A person with the given address, Invited, a pending administrator (until Task 7 this helper made a person not converted yet; since
-    /// Task 7 every person is converted, and since Task 8 there are no plain columns).
-    /// </summary>
+    /// <summary>A person with the given address, Invited, a pending administrator.</summary>
     private async Task<Guid> WithAddressAsync(Dealership d, string name, string email)
     {
         var id = await TestPeople.AddAsync(Sql, d.TenantId, email, name);
@@ -114,9 +110,8 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         await Db.ExecAsync(conn, sql, args);
     }
 
-    /// <summary>Makes a converted person unreadable: their key id is one the dealership does not have.</summary>
-    private Task BreakAsync(Guid tenantId, Guid userId) =>
-        ExecAsync(tenantId, "UPDATE platform.[User] SET EncryptionKeyId = @k WHERE Id = @id", ("@k", UnknownKeyId), ("@id", userId));
+    /// <summary>Makes a person unreadable: their key id is one the dealership does not have (<see cref="TestPeople.BreakAsync"/>).</summary>
+    private Task BreakAsync(Guid tenantId, Guid userId) => TestPeople.BreakAsync(Sql, tenantId, userId);
 
     /// <summary>
     /// A mix of names whose order differs between comparers: letter case, a hyphen, an apostrophe, accents, numbers (the plain name column is
@@ -305,15 +300,15 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var d = await DealershipAsync();
         var broken = await ConvertedAsync(d, "Bri Broken");
         var fine = await ConvertedAsync(d, "Fay Fine");
-        var plainAddress = NewAddress("pat");
-        var plain = await WithAddressAsync(d, "Pat Plain", plainAddress);
+        var readableAddress = NewAddress("pat");
+        var readable = await WithAddressAsync(d, "Pat Readable", readableAddress);
         await BreakAsync(d.TenantId, broken);
 
         var list = (await GetAsync(d.Admin.Client, "/api/admin/people")).EnumerateArray().ToDictionary(p => p.GetProperty("id").GetGuid());
         Assert.Equal(4, list.Count);
         Assert.Equal(("Name unavailable", ""), (list[broken].GetProperty("displayName").GetString(), list[broken].GetProperty("email").GetString()));
         Assert.Equal("Fay Fine", list[fine].GetProperty("displayName").GetString());
-        Assert.Equal(("Pat Plain", plainAddress), (list[plain].GetProperty("displayName").GetString(), list[plain].GetProperty("email").GetString()));
+        Assert.Equal(("Pat Readable", readableAddress), (list[readable].GetProperty("displayName").GetString(), list[readable].GetProperty("email").GetString()));
         Assert.Equal("Invited", list[broken].GetProperty("state").GetString());
         Assert.True(list[broken].GetProperty("isAdministrator").GetBoolean());
         Assert.DoesNotContain("example.com", LogText, StringComparison.OrdinalIgnoreCase);
@@ -340,14 +335,14 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var d = await DealershipAsync();
         var convertedAddress = NewAddress("cora");
         await AssignAsync(d.TenantId, await TestPeople.AddAsync(Sql, d.TenantId, convertedAddress, "Cora Converted"), d.Salesperson, d.Main);
-        var plainAddress = NewAddress("pia");
-        await WithAddressAsync(d, "Pia Plain", plainAddress);
+        var otherAddress = NewAddress("pia");
+        await WithAddressAsync(d, "Pia Other", otherAddress);
 
         var list = await StaffGetAsync($"/ops/tenants/{d.TenantId}/people");
         Assert.All(list.EnumerateArray(), p => Assert.Equal(["displayName", "isAdministrator", "joined", "state", "userId"],
             p.EnumerateObject().Select(x => x.Name).Order(StringComparer.Ordinal)));
         var text = list.GetRawText();
-        foreach (var address in new[] { convertedAddress, plainAddress, d.Admin.Email, "example" })
+        foreach (var address in new[] { convertedAddress, otherAddress, d.Admin.Email, "example" })
             Assert.DoesNotContain(address, text, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -401,6 +396,126 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         _api.Time.Advance(DataKeyStore.UnavailableWindow);
         me = await GetAsync(d.Admin.Client, "/api/me");
         Assert.Equal(("Ada Admin", d.Admin.Email), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
+    }
+
+    /// <summary>
+    /// Final review C I1: the staff console's dealer page (<c>GET /ops/tenants/{id}</c>, which every page of the dealer area loads) does not fail
+    /// during a key-encryption key outage: the pending administrators come back by id with "Name unavailable", and one Warning says so.
+    /// </summary>
+    [Fact]
+    public async Task The_staff_dealer_page_answers_pending_administrators_with_the_placeholder_when_the_key_encryption_key_cannot_be_reached()
+    {
+        var d = await DealershipAsync();
+        var pending = await ConvertedAsync(d, "Cy Pending");
+        await ReencryptUnderAFreshKeyAsync(d.TenantId, pending, NewAddress("cy"), "Cy Pending");
+        await OperatorAsync();
+        _kek.Unavailable = true;
+
+        var detail = await StaffGetAsync($"/ops/tenants/{d.TenantId}");
+
+        Assert.Equal([(pending, "Name unavailable")], Rows(detail.GetProperty("pendingAdministrators"), "userId"));
+        var warning = Assert.Single(_api.Logs.Entries, e => e.Category == typeof(OpsTenantListEndpoints).FullName && e.Level == LogLevel.Warning
+                                                           && e.Message.Contains("pending administrator", StringComparison.Ordinal));
+        Assert.Equal($"The names of 1 pending administrator(s) of tenant {d.TenantId} could not be read (KeyEncryptionUnavailableException); the dealer page answered with the placeholder",
+            warning.Message);
+        Assert.DoesNotContain("example.com", LogText, StringComparison.OrdinalIgnoreCase);
+
+        _kek.Unavailable = false;
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
+        detail = await StaffGetAsync($"/ops/tenants/{d.TenantId}");
+        Assert.Equal([(pending, "Cy Pending")], Rows(detail.GetProperty("pendingAdministrators"), "userId"));
+    }
+
+    /// <summary>
+    /// Final review C M8: the reads that show names answer 503 while the key-encryption key cannot be reached (past the key cache): the chat
+    /// colleague list, History, the staff console's people list. (<c>/api/me</c> and the dealer page degrade instead: tests above.)
+    /// </summary>
+    [Theory]
+    [InlineData("/api/chat/colleagues")]
+    [InlineData("/api/admin/history")]
+    [InlineData("staff people")]
+    public async Task Reads_that_show_names_answer_503_while_the_key_encryption_key_cannot_be_reached(string path)
+    {
+        var d = await DealershipAsync();
+        var colleague = await TestSignIn.CreateAsync(Sql, _api.NewClient, d.TenantId, _api.Time, displayName: "Lou Colleague");
+        await AssignAsync(d.TenantId, colleague.UserId, d.Salesperson, d.Main);
+        // A history row whose actor is the administrator: a rename through the API.
+        await ExpectAsync(HttpStatusCode.OK, SendAsync(d.Admin.Client, HttpMethod.Put, $"/api/admin/people/{colleague.UserId}",
+            new { displayName = "Lou Renamed", administrator = false, assignments = new[] { new { rooftopId = d.Main, roleIds = new[] { d.Salesperson } } } }));
+        await ReencryptUnderAFreshKeyAsync(d.TenantId, d.Admin.UserId, d.Admin.Email, "Ada Admin");
+        await ReencryptUnderAFreshKeyAsync(d.TenantId, colleague.UserId, colleague.Email, "Lou Renamed");
+        var op = await OperatorAsync();
+        _kek.Unavailable = true;
+
+        var (client, url) = path == "staff people" ? (op.Client, $"/ops/tenants/{d.TenantId}/people") : (d.Admin.Client, path);
+        await ExpectAsync(HttpStatusCode.ServiceUnavailable, SendAsync(client, HttpMethod.Get, url), "service-unavailable");
+        Assert.DoesNotContain("example.com", LogText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Final review C M1: "send again" to a person whose address does not decrypt is reported as not sent and uses up no hourly invitation, so
+    /// following the advice to send it again later never exhausts the dealership's invitations.
+    /// </summary>
+    [Fact]
+    public async Task Sending_again_to_an_unreadable_address_uses_up_no_hourly_invitation()
+    {
+        var d = await DealershipAsync();
+        var unreadable = await ConvertedAsync(d, "Una Unreadable");
+        await BreakAsync(d.TenantId, unreadable);
+
+        for (var i = 0; i <= DealerPlatform.Api.Endpoints.Admin.PeopleInvitationLimit.Limit; i++)
+            await ExpectAsync(HttpStatusCode.BadGateway, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{unreadable}/invitation"), "invite-email-failed");
+
+        var readable = await ConvertedAsync(d, "Rae Readable");
+        await ExpectAsync(HttpStatusCode.NoContent, SendAsync(d.Admin.Client, HttpMethod.Post, $"/api/admin/people/{readable}/invitation"));
+    }
+
+    /// <summary>
+    /// Final review C M2: screens that show names decrypt the name only. A person whose address alone is damaged keeps their name on the staff
+    /// list, among the pending administrators and among the chat colleagues; the dealer's People page, which shows addresses, shows them as
+    /// "Name unavailable".
+    /// </summary>
+    [Fact]
+    public async Task A_person_whose_address_alone_does_not_decrypt_keeps_their_name_where_only_names_are_shown()
+    {
+        var d = await DealershipAsync();
+        var damaged = await ConvertedAsync(d, "Dee Damaged", UserStatus.Active);
+        var pending = await ConvertedAsync(d, "Pip Pending");
+        foreach (var id in new[] { damaged, pending })
+            await ExecAsync(d.TenantId,
+                "UPDATE platform.[User] SET EmailEncrypted = CAST(STUFF(EmailEncrypted, 20, 1, IIF(SUBSTRING(EmailEncrypted, 20, 1) = 0xFF, 0x00, 0xFF)) AS varbinary(max)) WHERE Id = @id",
+                ("@id", id));
+
+        var staff = Rows(await StaffGetAsync($"/ops/tenants/{d.TenantId}/people"), "userId").ToDictionary(r => r.Id, r => r.Name);
+        Assert.Equal(("Dee Damaged", "Pip Pending"), (staff[damaged], staff[pending]));
+        var pendingRows = Rows((await StaffGetAsync($"/ops/tenants/{d.TenantId}")).GetProperty("pendingAdministrators"), "userId").ToDictionary(r => r.Id, r => r.Name);
+        Assert.Equal("Pip Pending", pendingRows[pending]);
+        var colleagues = Rows(await GetAsync(d.Admin.Client, "/api/chat/colleagues"), "userId").ToDictionary(r => r.Id, r => r.Name);
+        Assert.Equal("Dee Damaged", colleagues[damaged]);
+
+        var people = (await GetAsync(d.Admin.Client, "/api/admin/people")).EnumerateArray().ToDictionary(p => p.GetProperty("id").GetGuid());
+        Assert.Equal(("Name unavailable", ""), (people[damaged].GetProperty("displayName").GetString(), people[damaged].GetProperty("email").GetString()));
+    }
+
+    /// <summary>
+    /// Final review C M3, A m4: an unreadable person is logged once per dealership and kind of read per interval in a process, not on every
+    /// read (each chat client re-reads the colleague list on every presence change).
+    /// </summary>
+    [Fact]
+    public async Task An_unreadable_person_is_logged_once_for_many_reads()
+    {
+        var d = await DealershipAsync();
+        var broken = await ConvertedAsync(d, "Bri Broken", UserStatus.Active);
+        await BreakAsync(d.TenantId, broken);
+
+        for (var i = 0; i < 3; i++)
+        {
+            await StaffGetAsync($"/ops/tenants/{d.TenantId}/people");
+            await GetAsync(d.Admin.Client, "/api/chat/colleagues");
+        }
+
+        Assert.Single(_api.Logs.Entries, e => e.Category == typeof(PeopleDirectory).FullName && e.Level == LogLevel.Error
+                                              && e.Message.Contains(broken.ToString(), StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -652,7 +767,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
             {
                 if (parameter.Value is string value && value.StartsWith("dek-", StringComparison.Ordinal))
                 {
-                    parameter.Value = UnknownKeyId;
+                    parameter.Value = TestPeople.UnknownKeyId;
                     Armed = false;
                 }
             }
