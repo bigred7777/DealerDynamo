@@ -245,6 +245,69 @@ public class PeopleFingerprintTests(PlatformFixture platform)
         Assert.Empty(await KeysAsync(t));
     }
 
+    /// <summary>
+    /// Final review A m3: the creator itself refuses a new fingerprint key for a dealership whose people have fingerprints (its key row lost),
+    /// whoever calls it: a second key would make every existing address look free. Nothing is created.
+    /// </summary>
+    [Fact]
+    public async Task No_new_fingerprint_key_is_created_for_a_dealership_whose_people_have_fingerprints()
+    {
+        var t = await TenantAsync();
+        await TestPeople.AddAsync(Sql, t, "jade.sample@example.com", "Jade Sample");
+        Assert.Single(await KeysAsync(t));
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            await Db.ExecAsync(conn, "DELETE platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", t));
+
+        using var fingerprints = New();
+        await Assert.ThrowsAsync<CryptographicException>(() => fingerprints.OfAsync(t, "kai.sample@example.com", default));
+        Assert.Empty(await KeysAsync(t));
+    }
+
+    /// <summary>Holds every unwrap until released; remembers the last key it unwrapped (the instance takes ownership of it).</summary>
+    private sealed class HeldKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider, IDisposable
+    {
+        private readonly ManualResetEventSlim _gate = new(false);
+        private int _unwraps;
+        public int Unwraps => Volatile.Read(ref _unwraps);
+        public byte[]? LastUnwrapped { get; private set; }
+        public void Release() => _gate.Set();
+        public void Dispose() => _gate.Dispose();
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) => inner.Wrap(dek, context);
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
+        {
+            Interlocked.Increment(ref _unwraps);
+            Assert.True(_gate.Wait(TimeSpan.FromSeconds(60)), "never released");
+            return LastUnwrapped = inner.Unwrap(kekId, wrapped, context);
+        }
+    }
+
+    /// <summary>Final review A m1: a key whose load finishes after the instance is disposed is zeroed and not cached.</summary>
+    [Fact]
+    public async Task A_fingerprint_key_whose_load_finishes_after_dispose_is_zeroed()
+    {
+        var t = await TenantAsync();
+        using (var first = New())
+            await first.OfAsync(t, "lane.sample@example.com", default);
+        using var kek = new HeldKek(TestPeople.KekProvider());
+        var fingerprints = New(kek);
+
+        var read = Task.Run(() => fingerprints.TryOfAsync(t, "lane.sample@example.com", default));
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (kek.Unwraps == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the load never reached the key-encryption key");
+            await Task.Delay(10);
+        }
+
+        fingerprints.Dispose();
+        kek.Release();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => read);
+        var key = Assert.IsType<byte[]>(kek.LastUnwrapped);
+        Assert.Equal(PeopleFingerprints.Size, key.Length);
+        Assert.All(key, b => Assert.Equal(0, b));
+    }
+
     [Fact]
     public async Task The_fingerprint_does_not_change_when_the_data_key_rotates()
     {

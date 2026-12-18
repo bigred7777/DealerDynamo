@@ -424,7 +424,9 @@ public class PeopleDirectoryTests(PlatformFixture platform)
 
         await using (var db = As(t))
             Assert.Equal(200, (await directory.AllAsync(db, default)).Count(p => !p.Readable));
-        Assert.Equal(2, kek.UnwrapAttempts);
+        // Final review A m4: the key that does not unwrap is remembered for DataKeyStore.UnavailableWindow, so the next call within it makes
+        // no attempt at all (the data-key store's own tests cover asking again after the window).
+        Assert.Equal(1, kek.UnwrapAttempts);
     }
 
     /// <summary>One value that does not decrypt under a good key is not a broken key: the people after it under that key stay readable.</summary>

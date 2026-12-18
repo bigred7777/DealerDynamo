@@ -473,8 +473,10 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         await using var db = await DatabaseAsync();
         await using var people = People(db);
         var tenantId = await TenantAsync(db);
-        var half = await PlainAsync(db, tenantId, "avery.sample@example.com", "Avery Sample", RandomNumberGenerator.GetBytes(32));
+        // The converted rows first: they create the dealership's keys (final review A m3: no fingerprint key is created for a dealership whose
+        // people already have fingerprints, as the half-converted row below has).
         var drifted = await ConvertedAsync(db, people, tenantId, "blake.sample@example.com", "Blake Sample");
+        var half = await PlainAsync(db, tenantId, "avery.sample@example.com", "Avery Sample", RandomNumberGenerator.GetBytes(32));
         await ExecAsTenantAsync(db, tenantId, "UPDATE platform.[User] SET DisplayName = N'Blake Renamed' WHERE Id = @id", ("@id", drifted)); // an older build's rename
         var tampered = await ConvertedAsync(db, people, tenantId, "casey.sample@example.com", "Casey Sample");
         await ExecAsTenantAsync(db, tenantId,
@@ -507,6 +509,31 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     }
 
     // ---------------------------------------------------------------- keys
+
+    /// <summary>
+    /// Final review A m3: before step (c), a dealership whose fingerprint key row is lost while some of its people have fingerprints is skipped by
+    /// the backfill (exit 5) and gets no new key: a new key would make every existing fingerprint, and every pending invitation, wrong.
+    /// </summary>
+    [Fact]
+    public async Task A_dealership_whose_fingerprint_key_row_is_lost_is_skipped_and_gets_no_new_key()
+    {
+        await using var db = await DatabaseAsync();
+        await using (var people = People(db))
+        {
+            var tenantId = await TenantAsync(db);
+            await ConvertedAsync(db, people, tenantId, "fern.sample@example.com", "Fern Sample");
+            await PlainAsync(db, tenantId, "gil.sample@example.com", "Gil Sample");
+            await ExecAsTenantAsync(db, tenantId, "DELETE platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", tenantId));
+
+            var (exit, output, error) = await MigratorAsync(db);
+
+            Assert.True(exit == 5, output + error);
+            Assert.Contains($"Dealership {tenantId}: skipped, its keys do not unwrap (CryptographicException).", output, StringComparison.Ordinal);
+            await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
+            Assert.Equal(0, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", tenantId)))!);
+            AssertNoPersonalData(output + error);
+        }
+    }
 
     [Fact]
     public async Task Without_a_usable_key_the_migrator_exits_4_and_no_migration_and_no_row_changed()

@@ -40,6 +40,9 @@ public sealed class PeopleFingerprints : IDisposable
     private readonly TimeProvider _clock;
     private readonly ConcurrentDictionary<Guid, CachedKey> _keys = new();
 
+    // Set by Dispose (final review A m1): a load or creation that finishes afterwards zeroes its key and caches nothing.
+    private volatile bool _disposed;
+
     /// <param name="contexts">Creates a context scoped to the given dealership (row-level security applies); this class disposes each one.</param>
     public PeopleFingerprints(Func<Guid, PlatformDbContext> contexts, IKeyEncryptionKeyProvider kek, TimeProvider? clock = null)
     {
@@ -98,6 +101,7 @@ public sealed class PeopleFingerprints : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         foreach (var key in _keys.Values)
             key.Dispose();
         _keys.Clear();
@@ -165,17 +169,29 @@ public sealed class PeopleFingerprints : IDisposable
         throw new InvalidOperationException("Could not obtain or create the dealership's fingerprint key.");
     }
 
-    /// <summary>Inserts the dealership's key; null when the unique index says another caller created it first.</summary>
+    /// <summary>
+    /// Inserts the dealership's key; null when the unique index says another caller created it first. Final review A m3: the rule "never a new
+    /// fingerprint key for a dealership whose people have fingerprints" is kept here, in the creator, not only in the lookup that callers are
+    /// expected to make first: a second key would make every existing address look free. Before rollout step (c) a dealership may have people
+    /// without fingerprints (the backfill then creates the first key), so the test is "a person with a fingerprint", in plain SQL (the model
+    /// calls the column required).
+    /// </summary>
+    /// <exception cref="CryptographicException">The dealership has people with fingerprints (its key row was lost).</exception>
     private async Task<CachedKey?> TryCreateAsync(Guid tenantId, CancellationToken ct)
     {
         var key = RandomNumberGenerator.GetBytes(Size);
         var keep = false;
         try
         {
+            await using var db = _contexts(tenantId);
+            var fingerprinted = await db.Database.SqlQuery<int>(
+                    $"SELECT CASE WHEN EXISTS (SELECT 1 FROM platform.[User] WHERE TenantId = {tenantId} AND EmailFingerprint IS NOT NULL) THEN 1 ELSE 0 END AS [Value]")
+                .SingleAsync(ct);
+            if (fingerprinted == 1)
+                throw new CryptographicException("The dealership's fingerprint key is missing.");
             var now = _clock.GetUtcNow().UtcDateTime;
             var keyId = $"fpk-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
             var wrapped = _kek.Wrap(key, KeyContext(tenantId, keyId));
-            await using var db = _contexts(tenantId);
             db.Add(new TenantFingerprintKey { TenantId = tenantId, KeyId = keyId, WrappedKey = wrapped.WrappedKey, KekId = wrapped.KekId, ActivatedAt = now });
             try
             {
@@ -197,13 +213,28 @@ public sealed class PeopleFingerprints : IDisposable
     }
 
     /// <summary>Caches <paramref name="key"/> (taking ownership). If another thread cached the dealership's key first, ours is zeroed and theirs returned.</summary>
+    /// <exception cref="ObjectDisposedException">This instance was disposed (a load that outlived it): the key is zeroed, nothing is cached.</exception>
     private CachedKey Put(Guid tenantId, byte[] key)
     {
+        if (_disposed)
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw new ObjectDisposedException(nameof(PeopleFingerprints));
+        }
+
         Sweep();
         var entry = new CachedKey(key, _clock.GetUtcNow() + DataKeyStore.CacheLifetime);
         var stored = _keys.GetOrAdd(tenantId, entry);
         if (!ReferenceEquals(stored, entry))
             entry.Dispose();
+        if (_disposed)
+        {
+            // Disposed while this was being added (final review A m1): zero the entry whether or not Dispose saw it.
+            _keys.TryRemove(new KeyValuePair<Guid, CachedKey>(tenantId, stored));
+            stored.Dispose();
+            throw new ObjectDisposedException(nameof(PeopleFingerprints));
+        }
+
         return stored;
     }
 

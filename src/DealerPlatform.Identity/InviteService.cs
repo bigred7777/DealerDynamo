@@ -16,7 +16,8 @@ namespace DealerPlatform.Identity;
 /// <item>finds the invite by the SHA-256 of the token on the dp_identity connection (<see cref="AccountsDbContext"/>), without a lock;</item>
 /// <item>reads the invited person through the people directory on a context of the invite's dealership (<paramref name="dealerships"/>, the
 /// app login: dp_identity cannot read <c>platform.User</c>) and the fingerprint of their address (<see cref="PeopleFingerprints.TryOfAsync"/>:
-/// never creates a key; null while the dealership has none). Both happen before the transaction opens, so the identity transaction never
+/// never creates a key; null only when the dealership has no fingerprint key, which after rollout step (c) can only end in 50046, an
+/// invalid invitation). Both happen before the transaction opens, so the identity transaction never
 /// waits on a People write from application code (a People write holds the person and then waits on the invite);</item>
 /// <item>then, in one transaction: the invite again <c>WITH (UPDLOCK)</c>, the <see cref="IdentityAccount"/> with the person's address
 /// (confirmed: following the emailed link proves it), and <c>platform.usp_AcceptInviteLinkV2</c> given the fingerprint, which links it. If

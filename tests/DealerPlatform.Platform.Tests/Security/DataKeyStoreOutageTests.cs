@@ -101,11 +101,16 @@ public sealed class DataKeyStoreOutageTests(PlatformFixture platform)
         Assert.Equal(2, kek.Unwraps); // cached as before
     }
 
+    /// <summary>
+    /// A key that does not unwrap is not an outage (the other keys are still asked for), but final review A m4: it is remembered as unusable
+    /// for the window, so the next reads of that key within it make no key-store round trip; after the window it is asked again.
+    /// </summary>
     [Fact]
-    public async Task A_key_that_does_not_unwrap_is_not_remembered_as_an_outage()
+    public async Task A_key_that_does_not_unwrap_is_remembered_as_unusable_for_the_window_not_as_an_outage()
     {
         var (tenantId, value) = await ValueAsync();
-        var (store, encryptor, kek, _) = Cold();
+        var (otherTenant, otherValue) = await ValueAsync();
+        var (store, encryptor, kek, clock) = Cold();
         using var _store = store;
         kek.NotAuthentic = true;
 
@@ -114,10 +119,114 @@ public sealed class DataKeyStoreOutageTests(PlatformFixture platform)
             var thrown = await Assert.ThrowsAnyAsync<CryptographicException>(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default));
             Assert.IsType<DataKeyUnusableException>(thrown);
         }
-        Assert.Equal(3, kek.Unwraps); // asked every time: no window
+        Assert.Equal(1, kek.Unwraps); // asked once; remembered as unusable, not as an outage
 
         kek.NotAuthentic = false;
-        Assert.Equal("123-45-6789", await encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default));
+        Assert.Equal("123-45-6789", await encryptor.DecryptAsync(otherTenant, Purposes.CustomerSsn, Row, otherValue, default)); // no outage window
+        Assert.Equal(2, kek.Unwraps);
+        Assert.IsType<DataKeyUnusableException>(
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default)));
+        Assert.Equal(2, kek.Unwraps);
+
+        clock.Advance(DataKeyStore.UnavailableWindow);
+        Assert.Equal("123-45-6789", await encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default)); // the key was restored
+        Assert.Equal(3, kek.Unwraps);
+    }
+
+    /// <summary>
+    /// Maps each dealership's data key to a key-encryption key version of its own (the rows' <c>KekId</c> rewritten in the test) and refuses
+    /// one version as "unavailable", as Key Vault answers 403 for a disabled version (final review A I1). Counts and can hold unwraps.
+    /// </summary>
+    private sealed class VersionedKek(IKeyEncryptionKeyProvider inner, string realKekId) : IKeyEncryptionKeyProvider, IDisposable
+    {
+        private readonly ManualResetEventSlim _gate = new(true);
+        private int _unwraps;
+        public volatile string? Refused;
+        public volatile bool AllUnavailable;
+        public int Unwraps => Volatile.Read(ref _unwraps);
+        public void Hold() => _gate.Reset();
+        public void Release() => _gate.Set();
+        public void Dispose() => _gate.Dispose();
+
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) => inner.Wrap(dek, context);
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
+        {
+            Interlocked.Increment(ref _unwraps);
+            Assert.True(_gate.Wait(TimeSpan.FromSeconds(60)), "never released");
+            if (AllUnavailable || kekId == Refused)
+                throw new KeyEncryptionUnavailableException("test: this key-encryption key version is refused");
+            return inner.Unwrap(realKekId, wrapped, context);
+        }
+    }
+
+    /// <summary>A value of a new dealership whose data key row says it was wrapped by <paramref name="kekVersion"/>, and the real KEK id.</summary>
+    private async Task<(Guid TenantId, EncryptedValue Value, string RealKekId)> ValueUnderAsync(string kekVersion)
+    {
+        var (tenantId, value) = await ValueAsync();
+        await using var conn = await Db.OpenAsync(platform.Sql.AdminConnectionString, tenantId);
+        var real = (string)(await Db.ScalarAsync(conn, "SELECT TOP (1) KekId FROM platform.TenantDataKey WHERE TenantId = @t", ("@t", tenantId)))!;
+        await Db.ExecAsync(conn, "UPDATE platform.TenantDataKey SET KekId = @k WHERE TenantId = @t", ("@k", kekVersion), ("@t", tenantId));
+        return (tenantId, value, real);
+    }
+
+    /// <summary>
+    /// Final review A I1: one refused key-encryption key version (a disabled one) is remembered for that version only: a dealership whose data
+    /// key another version wrapped still loads its key, while the refused one fails fast within the window.
+    /// </summary>
+    [Fact]
+    public async Task A_refused_key_encryption_key_version_does_not_fail_dealerships_under_another_version()
+    {
+        var (a, valueA, real) = await ValueUnderAsync("kek-version-1");
+        var (b, valueB, _) = await ValueUnderAsync("kek-version-2");
+        using var kek = new VersionedKek(TestPeople.KekProvider(), real) { Refused = "kek-version-1" };
+        using var store = new DataKeyStore(t => TenantScope.Create(platform.Sql, t), kek, new TestClock(DateTimeOffset.UtcNow));
+        var encryptor = new AesGcmFieldEncryptor(store);
+
+        await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => encryptor.DecryptAsync(a, Purposes.CustomerSsn, Row, valueA, default));
+        Assert.Equal("123-45-6789", await encryptor.DecryptAsync(b, Purposes.CustomerSsn, Row, valueB, default));
+        Assert.Equal(2, kek.Unwraps);
+        await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => encryptor.DecryptAsync(a, Purposes.CustomerSsn, Row, valueA, default));
+        Assert.Equal(2, kek.Unwraps); // version 1: remembered, not asked again within the window
+    }
+
+    /// <summary>
+    /// Final review A I2: once a failure is remembered and its window is over, exactly one caller asks the key-encryption key again; every other
+    /// caller (here sixteen cold keys of sixteen dealerships) fails fast until that probe returns, instead of blocking a thread each.
+    /// </summary>
+    [Fact]
+    public async Task After_a_remembered_failure_one_caller_probes_and_the_others_fail_fast()
+    {
+        var values = new List<(Guid TenantId, EncryptedValue Value)>();
+        string real = "";
+        for (var i = 0; i <= Burst; i++)
+        {
+            var (tenantId, value, kekId) = await ValueUnderAsync("kek-version-1");
+            values.Add((tenantId, value));
+            real = kekId;
+        }
+
+        using var kek = new VersionedKek(TestPeople.KekProvider(), real) { AllUnavailable = true };
+        var clock = new TestClock(DateTimeOffset.UtcNow);
+        using var store = new DataKeyStore(t => TenantScope.Create(platform.Sql, t), kek, clock);
+        var encryptor = new AesGcmFieldEncryptor(store);
+        await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => encryptor.DecryptAsync(values[0].TenantId, Purposes.CustomerSsn, Row, values[0].Value, default));
+        Assert.Equal(1, kek.Unwraps);
+
+        clock.Advance(DataKeyStore.UnavailableWindow);
+        kek.Hold();
+        var reads = values.Skip(1).Select(v => Task.Run(() => encryptor.DecryptAsync(v.TenantId, Purposes.CustomerSsn, Row, v.Value, default))).ToList();
+        await UntilAsync(() => kek.Unwraps == 2 && reads.Count(r => r.IsCompleted) == Burst - 1, "the other callers did not fail fast while one probed");
+        kek.Release();
+        foreach (var read in reads)
+            await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => read);
+        Assert.Equal(2, kek.Unwraps); // the priming call and one probe
+
+        // The key-encryption key is back: after the next window the probe succeeds and the failure is forgotten.
+        kek.AllUnavailable = false;
+        clock.Advance(DataKeyStore.UnavailableWindow);
+        foreach (var (tenantId, value) in values)
+            Assert.Equal("123-45-6789", await encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, Row, value, default));
     }
 
     [Fact]
