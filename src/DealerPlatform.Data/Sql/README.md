@@ -56,7 +56,8 @@ differ from an upgraded one. The rule below makes that impossible.
   that starts with step (c) applied in full (the platform migration, the account migration, and the superseded `usp_CreateInvite`
   answering 50162, the start-up check's probe) and only after verifying every person with the key (exit 4 without a usable key, exit 5
   when the verification is not clean, nothing changed either way); a run that applies or completes step (c) holds step (d) back and says
-  so. Without any person (a fresh database) everything is applied in one run. The Downs restore empty columns only.
+  so. Without any person (a fresh database) everything is applied in one run. The Downs restore empty columns only. The operator's
+  runbook for all four steps is [docs/operations/people-data-encryption.md](../../../docs/operations/people-data-encryption.md).
 * Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
   `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
   only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged

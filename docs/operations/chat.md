@@ -52,7 +52,7 @@ Choose a dealer in the inbox, or **"Open chat"** on the dealer's page (the first
 every status, a closed dealer included). The page shows the dealer's name and account status, "Waiting since {time}" while the
 dealership waits, a link to the dealer's page, and the conversation:
 
-- each dealership user's message under their name;
+- each dealership user's message under their name ("Name unavailable" if their name cannot be read);
 - each staff message under the staff member's sign-in address, yours as "You", and "DealerDynamo staff" for a staff account that no
   longer exists;
 - messages oldest first, grouped by day; "Show earlier messages" at the top loads older ones.
