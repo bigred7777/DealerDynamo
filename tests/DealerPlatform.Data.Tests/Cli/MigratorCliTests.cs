@@ -73,6 +73,48 @@ public class MigratorCliTests
     public void The_statement_timeout_defaults_to_7200_seconds(string? value, int expected) =>
         Assert.Equal(expected, DatabaseMigrator.CommandTimeoutSeconds(name => name == DatabaseMigrator.CommandTimeoutVariable ? value : null));
 
+    /// <summary>
+    /// Final re-review N3: an unknown or misspelt switch, in any form, is refused (exit 1) before anything touches the database (the connection
+    /// string cannot connect: a migrating run would exit 6). Only the switch's own name is printed, up to any "=".
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "--verify-poeple" }, "--verify-poeple")]
+    [InlineData(new[] { "--verify_people" }, "--verify_people")]
+    [InlineData(new[] { "--remove-plain-people", "--Seed-Dev" }, "--Seed-Dev")]
+    [InlineData(new[] { "--verify-people", "--quiet" }, "--quiet")]
+    [InlineData(new[] { "--create-operator", "ops@example.com", "--force" }, "--force")]
+    [InlineData(new[] { "--create-operator=ops@example.com" }, "--create-operator")]
+    [InlineData(new[] { "--Password x;User Id=sa" }, "(an argument beginning with --, not printed)")]
+    [InlineData(new[] { "--" }, "(an argument beginning with --, not printed)")]
+    public async Task An_unknown_switch_is_refused_and_nothing_is_done(string[] rest, string named)
+    {
+        var (output, err) = (new StringWriter(), new StringWriter());
+
+        Assert.Equal(1, await MigratorCli.RunAsync([Unreachable, .. rest], _ => "1", output, err));
+
+        Assert.Equal($"Unknown argument {named}. Nothing was changed.{Environment.NewLine}", err.ToString());
+        Assert.Equal("", output.ToString());
+        Assert.DoesNotContain("@", err.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Password", err.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>Final re-review N3: a second positional argument is refused in every form (exit 1); its text (a connection string) is not printed.</summary>
+    [Theory]
+    [InlineData(new[] { "Password=second" }, 2)]
+    [InlineData(new[] { "--seed-dev", "Password=second" }, 3)]
+    [InlineData(new[] { "--verify-people", "Password=second" }, 3)]
+    [InlineData(new[] { "--create-operator", "ops@example.com", "Password=second" }, 4)]
+    public async Task A_second_positional_argument_is_refused_and_nothing_is_done(string[] rest, int position)
+    {
+        var (output, err) = (new StringWriter(), new StringWriter());
+
+        Assert.Equal(1, await MigratorCli.RunAsync([Unreachable, .. rest], _ => "1", output, err));
+
+        Assert.Equal($"Unexpected argument at position {position}: only one connection string is taken. Nothing was changed.{Environment.NewLine}",
+            err.ToString());
+        Assert.Equal("", output.ToString());
+    }
+
     [Fact]
     public async Task Missing_connection_string_prints_usage()
     {

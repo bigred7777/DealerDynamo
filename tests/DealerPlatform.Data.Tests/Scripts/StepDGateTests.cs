@@ -241,6 +241,36 @@ public sealed class StepDGateTests(SqlServerFixture sql)
     }
 
     /// <summary>
+    /// Final re-review N1: when EVERY person belongs to a dealership missing from <c>platform.Tenant</c> (row-level security hides them all), the
+    /// database still has people: a plain run applies step (c) and holds step (d) back, and the run with the switch that follows is refused by
+    /// the verification (exit 5), nothing changed. Before the fix the plain run applied step (d) with no switch, marker or verification.
+    /// </summary>
+    [Fact]
+    public async Task People_all_of_unlisted_dealerships_still_count_as_people_and_step_d_is_refused()
+    {
+        await using var db = await DatabaseAsync(sql);
+        await TenantAsync(db); // a listed dealership with nobody
+        await using (var people = People(db))
+            await ConvertedAsync(db, people, Guid.NewGuid(), "casey.sample@example.com", "Casey Sample"); // no platform.Tenant row
+
+        var plain = await MigratorAsDeployedAsync(db, TestPeople.MigratorEnvironment());
+        Assert.True(plain.Exit == 0, plain.Output + plain.Error);
+        Assert.Contains(DatabaseMigrator.HeldBackLine(switchGiven: false, stepCCompleteAtStart: false), plain.Output, StringComparison.Ordinal);
+        Assert.True(await PlainColumnExistsAsync(db));
+        Assert.Equal(0, await StepCAllowsNullAsync(db));
+        Assert.Equal(1, await MarkerAsync(db));
+
+        var stepD = await MigratorWithStepDAsync(db);
+        Assert.True(stepD.Exit == 5, stepD.Output + stepD.Error);
+        Assert.Contains("People of no dealership in platform.Tenant (row-level security hides them from every session, so nothing here checked them): 1.",
+            stepD.Output, StringComparison.Ordinal);
+        Assert.Contains("People verification: FAILED.", stepD.Output, StringComparison.Ordinal);
+        Assert.True(await PlainColumnExistsAsync(db));
+        Assert.Contains(DatabaseMigrator.PeoplePlaintextRemovedMigration, await PendingAsync(db));
+        AssertNoPersonalData(plain.Output + plain.Error + stepD.Output + stepD.Error);
+    }
+
+    /// <summary>
     /// Final review B M5: what follows a complete migration (the dev seed, the operator account, the completion marker) is reported like the
     /// migration, by type and SQL error number, never by message (exit 6, no marker). Here the marker's insert is refused by a trigger whose
     /// message quotes an address.

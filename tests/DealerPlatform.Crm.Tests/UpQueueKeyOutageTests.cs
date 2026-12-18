@@ -5,6 +5,7 @@ using DealerPlatform.Data.Crm;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -41,11 +42,48 @@ public sealed class UpQueueKeyOutageTests : IAsyncLifetime
     {
         public volatile bool Unavailable;
 
+        /// <summary>Called on every unwrap (the key-vault round trip a data key not cached costs).</summary>
+        public volatile Action? OnUnwrap;
+
         public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) =>
             Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Wrap(dek, context);
 
-        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context) =>
-            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Unwrap(kekId, wrapped, context);
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
+        {
+            OnUnwrap?.Invoke();
+            return Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Unwrap(kekId, wrapped, context);
+        }
+    }
+
+    /// <summary>
+    /// Whether another session would have to wait for the rooftop's queue lock right now: the same <c>UPDLOCK, HOLDLOCK</c> seek as
+    /// <see cref="DealerPlatform.Crm.Showroom.UpQueueService"/>'s, with <c>LOCK_TIMEOUT 0</c> (error 1222 when the lock is held), rolled back.
+    /// </summary>
+    private bool QueueLocked(Guid tenantId, Guid rooftopId)
+    {
+        using var conn = Db.OpenAsync(Sql.AdminConnectionString + ";Pooling=false", tenantId).GetAwaiter().GetResult();
+        using var tx = conn.BeginTransaction();
+        using var cmd = new SqlCommand("""
+            SET LOCK_TIMEOUT 0;
+            SELECT COUNT(*) FROM crm.UpQueue WITH (UPDLOCK, HOLDLOCK, FORCESEEK (IX_UpQueue_TenantId_RooftopId (TenantId, RooftopId)))
+            WHERE TenantId = @t AND RooftopId = @r;
+            """, conn, tx);
+        cmd.Parameters.AddWithValue("@t", tenantId);
+        cmd.Parameters.AddWithValue("@r", rooftopId);
+        try
+        {
+            cmd.ExecuteScalar();
+            return false;
+        }
+        catch (SqlException e) when (e.Number == 1222)
+        {
+            return true;
+        }
+        finally
+        {
+            if (tx.Connection is not null)
+                tx.Rollback();
+        }
     }
 
     /// <summary>Re-encrypts the person under a new data key of the dealership that the API host has never unwrapped (so nothing is cached).</summary>
@@ -90,5 +128,28 @@ public sealed class UpQueueKeyOutageTests : IAsyncLifetime
         await ReencryptUnderAFreshKeyAsync(tenantId, user.UserId, user.Email, "Sal Seller");
         _kek.Unavailable = true;
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await user.Client.GetAsync($"/api/showroom/{a}/up-queue")).StatusCode);
+    }
+
+    /// <summary>
+    /// Final re-review N4: a change reads the names before it opens its transaction, so the key-vault round trip of a data key that is not cached
+    /// never happens while the rooftop's queue lock is held (every other change and walk-in at the rooftop would wait behind it).
+    /// </summary>
+    [Fact]
+    public async Task A_queue_change_reads_names_before_it_takes_the_queue_lock()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "UpQueueKekLock");
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time, displayName: "Sal Seller");
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Sales, a);
+        await ReencryptUnderAFreshKeyAsync(tenantId, user.UserId, user.Email, "Sal Seller");
+        var lockedAtUnwrap = new System.Collections.Concurrent.ConcurrentQueue<bool>();
+        _kek.OnUnwrap = () => lockedAtUnwrap.Enqueue(QueueLocked(tenantId, a));
+
+        var join = await user.Client.PostAsJsonAsync($"/api/showroom/{a}/up-queue/join", new { });
+        _kek.OnUnwrap = null;
+
+        Assert.Equal(HttpStatusCode.OK, join.StatusCode);
+        Assert.Contains("Sal Seller", await join.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.NotEmpty(lockedAtUnwrap); // the fresh data key was unwrapped during the change
+        Assert.DoesNotContain(true, lockedAtUnwrap);
     }
 }

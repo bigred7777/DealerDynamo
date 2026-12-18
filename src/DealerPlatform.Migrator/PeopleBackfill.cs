@@ -373,8 +373,11 @@ public static class PeopleBackfill
     }
 
     /// <summary>
-    /// Whether any dealership has a person (Task 8: rollout step (d) is at stake only then). Visits each dealership with its id in SESSION_CONTEXT;
-    /// false when <c>platform.User</c> does not exist yet. Read only.
+    /// Whether the database has a person (Task 8: rollout step (d) is at stake only then). True when the table's row count
+    /// (<c>sys.dm_db_partition_stats</c>, which row-level security does not filter) is above 0, so that a person of a dealership missing from
+    /// <c>platform.Tenant</c> counts too (final re-review N1: otherwise a database whose every person is such a person would reach step (d)
+    /// without the switch, the marker or the verification); else visits each listed dealership with its id in SESSION_CONTEXT. False when
+    /// <c>platform.User</c> does not exist yet. Read only.
     /// </summary>
     public static async Task<bool> AnyPersonAsync(string adminConnectionString, CancellationToken ct)
     {
@@ -383,6 +386,8 @@ public static class PeopleBackfill
         await conn.OpenAsync(ct);
         if (await ScalarAsync(conn, null, "SELECT OBJECT_ID(N'platform.[User]', N'U')", ct) is null)
             return false;
+        if (await TotalRowsAsync(conn, "platform.[User]", ct) > 0)
+            return true;
         try
         {
             foreach (var tenantId in await TenantsAsync(adminConnectionString, ct))

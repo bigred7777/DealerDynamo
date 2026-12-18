@@ -31,7 +31,8 @@ public static class MigratorCli
     private const string RemovePlainPeople = DatabaseMigrator.RemovePlainPeopleSwitch;
 
     /// <summary>
-    /// Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed,
+    /// Returns the process exit code: 0 success, 1 usage error (among them any unknown argument beginning with <c>--</c> and a
+    /// second positional argument, in every form: nothing is done), 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed,
     /// 4 people need converting (or rollout step (c) is to come on a database with people, or <c>--verify-people</c> was asked, or rollout step
     /// (d) is due) and the key-encryption key, the existing dealership keys or Unicode normalisation cannot be used: nothing was changed (a wrong
     /// key-encryption key is exit 4 only for the backfill's pre-flight; the verification lists the dealerships instead, exit 5), 5 the people backfill is incomplete (collisions, addresses without a fingerprint,
@@ -63,6 +64,19 @@ public static class MigratorCli
     /// <param name="wrapKek">Test seam: wraps the key-encryption key provider the people backfill uses.</param>
     /// <param name="holdStepD">Test seam (people data encryption Task 8, ruling Q5): rollout step (d) is never applied. No switch or variable
     /// sets it; only tests of steps (b) and (c) pass it.</param>
+    /// <summary>
+    /// Final re-review N3: how an unknown <c>--</c> argument is named in the refusal: its text up to the first "=", when that is a plain switch
+    /// name (letters, digits, "-" and "_", at most 40 characters); otherwise no text of it at all.
+    /// </summary>
+    internal static string SwitchNameForOutput(string argument)
+    {
+        var equals = argument.IndexOf('=', StringComparison.Ordinal);
+        var name = equals < 0 ? argument : argument[..equals];
+        return name.Length is > 2 and <= 40 && name.Skip(2).All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+            ? name
+            : "(an argument beginning with --, not printed)";
+    }
+
     internal static async Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
         CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek, bool holdStepD)
     {
@@ -87,6 +101,22 @@ public static class MigratorCli
                 continue;
             }
 
+            // Final re-review N3: a misspelt switch (say --verify-poeple) must not turn into a migrating run. Only the switch's own name is
+            // printed, up to any "=", and only when it looks like a switch name (an argument can carry an address or a password).
+            if (args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                await error.WriteLineAsync($"Unknown argument {SwitchNameForOutput(args[i])}. Nothing was changed.");
+                return 1;
+            }
+
+            // Final re-review N3: one positional argument at most (the connection string), in every form. Its text is never printed: it may
+            // hold a password.
+            if (positional.Count == 1)
+            {
+                await error.WriteLineAsync($"Unexpected argument at position {i + 1}: only one connection string is taken. Nothing was changed.");
+                return 1;
+            }
+
             positional.Add(args[i]);
         }
 
@@ -99,7 +129,7 @@ public static class MigratorCli
 
         if (verify)
         {
-            if (seedDev || removePlainPeople || operatorEmail is not null || positional.Count > 1)
+            if (seedDev || removePlainPeople || operatorEmail is not null)
             {
                 await error.WriteLineAsync($"Usage: {VerifyPeople} reads only and runs alone: DealerPlatform.Migrator <admin-connection-string> {VerifyPeople}");
                 return 1;
