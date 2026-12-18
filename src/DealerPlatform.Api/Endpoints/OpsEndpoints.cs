@@ -150,9 +150,6 @@ public static partial class OpsEndpoints
             command.Parameters.Add(new SqlParameter("@AdminDisplayNameEncrypted", SqlDbType.VarBinary, -1) { Value = admin.DisplayNameEncrypted });
             command.Parameters.Add(new SqlParameter("@AdminEncryptionKeyId", SqlDbType.NVarChar, 100) { Value = admin.EncryptionKeyId });
             command.Parameters.Add(new SqlParameter("@AdminEmailFingerprint", SqlDbType.Binary, 32) { Value = admin.EmailFingerprint });
-            // Until Task 7 the plain values are stored too (the readers still use them).
-            command.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = adminEmail });
-            command.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = adminName });
             var raw = command.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
             await command.ExecuteNonQueryAsync(ct);
             token = (byte[])raw.Value;

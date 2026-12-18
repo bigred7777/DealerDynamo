@@ -106,6 +106,8 @@ public static class PlatformServices
         // People data encryption (Task 2): the one reader and the one writer of people's encrypted names and addresses. Refuses to start
         // where Unicode normalisation does not compose (no ICU).
         services.AddPeopleDirectory();
+        // People data encryption Task 7: refuse to start on a database before rollout step (c).
+        services.AddHostedService<PeopleSchemaStartupCheck>();
 
         // No RabbitMQ connection (ruling R18): the API writes events to the outbox; the Workers relay publishes them.
         return services;

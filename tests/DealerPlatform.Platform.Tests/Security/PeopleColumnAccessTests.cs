@@ -16,8 +16,9 @@ namespace DealerPlatform.Platform.Tests.Security;
 /// columns or their purposes; no string literal is SQL naming <c>platform.User</c> together with a name or address column outside them;
 /// no log template names an address or a mail domain.</item>
 /// <item>Compiled code (System.Reflection.Metadata over the built assemblies, mapped to source lines through their portable PDBs): only the
-/// people core reads a <c>platform.User</c> name, address or encrypted column, in code or in a LINQ expression tree. The one ruled exception
-/// is <c>AdminEndpoints.PersonWithAddressAsync</c>'s plain fallback (removed in Task 7).</item>
+/// people core reads a <c>platform.User</c> name, address or encrypted column, in code or in a LINQ expression tree. (Until Task 7 one ruled
+/// exception, <c>AdminEndpoints.PersonWithAddressAsync</c>'s plain fallback, was allowed; Task 7 removed it with the plain properties.)</item>
+/// <item>Task 7: <c>User</c> has no <c>Email</c> or <c>DisplayName</c> property any more, and <c>IdentityInvite</c> no <c>Email</c> (reflection).</item>
 /// <item>Source, Task 5 review: a people column read by name through EF Core (<c>EF.Property</c>, <c>entry.Property("Email")</c>), SQL in
 /// any spelling (letter case, brackets, concatenations, star selects) and the SQL scripts, log templates in every form.</item>
 /// </list>
@@ -39,20 +40,18 @@ public sealed class PeopleColumnAccessTests
         // People data encryption Task 6: the migrator's backfill and --verify-people read and write the people columns with plain SQL (they
         // must upgrade a database the EF model no longer matches); values are encrypted and decrypted by the people core.
         "src/DealerPlatform.Migrator/PeopleBackfill.cs",
+        // People data encryption Task 7 (spec E7): the change log audits a person's address fingerprint and encrypted name under the names
+        // Email and DisplayName, as markers. It names the two properties to map them and reads no value.
+        "src/DealerPlatform.Data/Auditing/AuditSettings.cs",
     ];
 
-    /// <summary>The getters of <c>platform.User</c> that carry a person's name or address, plain or encrypted.</summary>
-    private static readonly HashSet<string> PersonGetters =
-        ["get_Email", "get_DisplayName", "get_EmailEncrypted", "get_DisplayNameEncrypted", "get_EncryptionKeyId", "get_EmailFingerprint"];
+    /// <summary>The getters of <c>platform.User</c> that carry a person's name or address (encrypted; the plain properties are gone since Task 7).</summary>
+    private static readonly HashSet<string> PersonGetters = ["get_EmailEncrypted", "get_DisplayNameEncrypted", "get_EncryptionKeyId", "get_EmailFingerprint"];
 
     private const string UserType = "DealerPlatform.Data.Platform.User";
 
     /// <summary>Files whose compiled code may read those getters.</summary>
     private static readonly string[] AllowedToRead = ["src/DealerPlatform.Data/Platform/User.cs", "src/DealerPlatform.Security/People/"];
-
-    /// <summary>The ruled exception (until Task 7): the plain-address fallback of the address lookup.</summary>
-    private const string PlainFallbackFile = "src/DealerPlatform.Api/Endpoints/Admin/AdminEndpoints.PeopleWrites.cs";
-    private const string PlainFallbackMember = "PersonWithAddressAsync";
 
     // ---------------------------------------------------------------- facts
 
@@ -94,17 +93,34 @@ public sealed class PeopleColumnAccessTests
         var reads = assemblies.SelectMany(ReadsOfPersonGetters).ToList();
 
         var outside = reads
-            .Where(r => !IsAllowed(r.File, AllowedToRead) && !(r.File == PlainFallbackFile && r.Member.Contains(PlainFallbackMember, StringComparison.Ordinal)))
+            .Where(r => !IsAllowed(r.File, AllowedToRead))
             .Select(r => $"{r.File}:{r.Line} {r.Member} reads User.{r.Getter[4..]}").Distinct().ToList();
         Assert.True(outside.Count == 0, "Read outside the people directory: " + string.Join("; ", outside));
 
-        // Not vacuous: every server assembly is scanned (with its symbols), the directory's own reads are seen, and so is the ruled fallback,
-        // which reads the address only inside a LINQ expression tree (so expression trees are seen too).
+        // Not vacuous: every server assembly is scanned (with its symbols), the directory's own reads are seen, and so is its address lookup,
+        // which reads the fingerprint only inside a LINQ expression tree (so expression trees are seen too).
         var expected = Directory.GetFiles(Path.Combine(Root, "src"), "*.csproj", SearchOption.AllDirectories)
             .Select(Path.GetFileNameWithoutExtension).Where(n => n is not ("DealerPlatform.AppHost")).Order(StringComparer.Ordinal).ToList();
         Assert.Equal(expected, assemblies.Select(Path.GetFileNameWithoutExtension).Order(StringComparer.Ordinal).ToList());
         Assert.Contains(reads, r => r.File == "src/DealerPlatform.Security/People/PeopleDirectory.cs" && r.Getter == "get_EmailEncrypted");
-        Assert.Contains(reads, r => r.File == PlainFallbackFile && r.Member.Contains(PlainFallbackMember, StringComparison.Ordinal) && r.Getter == "get_Email");
+        Assert.Contains(reads, r => r.File == "src/DealerPlatform.Security/People/PeopleDirectory.cs"
+            && r.Member.Contains(nameof(DealerPlatform.Security.People.PeopleDirectory.FindByAddressAsync), StringComparison.Ordinal) && r.Getter == "get_EmailFingerprint");
+    }
+
+    /// <summary>
+    /// People data encryption Task 7: the model of a person has no plain name or address any more (the columns stay in the table, with empty
+    /// defaults, until Task 8), so no code can read or write them through EF; nor does an invitation have its plain address.
+    /// </summary>
+    [Fact]
+    public void No_source_file_names_the_removed_plain_properties_of_a_person()
+    {
+        var user = typeof(DealerPlatform.Data.Platform.User);
+        Assert.Null(user.GetProperty("Email"));
+        Assert.Null(user.GetProperty("DisplayName"));
+        Assert.Null(typeof(DealerPlatform.Identity.IdentityInvite).GetProperty("Email"));
+        // Not vacuous: the encrypted ones are found the same way.
+        Assert.NotNull(user.GetProperty(nameof(DealerPlatform.Data.Platform.User.EmailEncrypted)));
+        Assert.NotNull(typeof(DealerPlatform.Identity.IdentityInvite).GetProperty(nameof(DealerPlatform.Identity.IdentityInvite.EmailFingerprint)));
     }
 
     /// <summary>
@@ -118,10 +134,11 @@ public sealed class PeopleColumnAccessTests
     ];
 
     /// <summary>
-    /// The routines that compare or return a person's plain address or name (plan Global Constraints): the old and the V2 invitation, acceptance
-    /// and dealership creation procedures. Every other SQL script under <c>src/**/Sql</c> is scanned.
+    /// The scripts allowed to name a person's columns: the V2 invitation, acceptance and dealership creation procedures (fingerprint and
+    /// ciphertext only since Task 7; the old 108, 109 and 110 refuse every call and name no column), the step (c) conversion guard (011) and
+    /// the invitation fill (012). Every other SQL script under <c>src/**/Sql</c> is scanned.
     /// </summary>
-    private static readonly string[] AllowedSqlScripts = ["108_", "109_", "110_", "117_", "118_", "119_"];
+    private static readonly string[] AllowedSqlScripts = ["011_", "012_", "117_", "118_", "119_"];
 
     [Fact]
     public void No_string_outside_the_people_core_is_SQL_reading_a_persons_name_or_address()

@@ -260,9 +260,13 @@ public class AuditTests(PlatformFixture platform) : IAsyncLifetime
 
         await using (var db = As(t))
         {
+            // A new address and name, as the people writer stores them (Task 7: encrypted only).
             var person = await db.Set<User>().SingleAsync(u => u.Id == user.Id);
-            person.Email = $"pia.other.{tag}@example.com";
-            person.DisplayName = "Pia Renamed" + tag;
+            var values = await TestPeople.Writer(Sql).EncryptAsync(t, user.Id, $"pia.other.{tag}@example.com", "Pia Renamed" + tag, default);
+            person.EmailEncrypted = values.EmailEncrypted;
+            person.DisplayNameEncrypted = values.DisplayNameEncrypted;
+            person.EncryptionKeyId = values.EncryptionKeyId;
+            person.EmailFingerprint = values.EmailFingerprint;
             person.Status = UserStatus.Disabled;
             await db.SaveChangesAsync();
         }
@@ -305,6 +309,51 @@ public class AuditTests(PlatformFixture platform) : IAsyncLifetime
             Assert.DoesNotContain("Fingerprint", json, StringComparison.Ordinal);
             Assert.DoesNotContain("EncryptionKeyId", json, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// People data encryption Task 7 (spec E7, ruling Q3): a rename re-encrypts both fields under one key id, yet the change log says only that
+    /// the name changed: a marker under <c>DisplayName</c> (from the encrypted name), none under <c>Email</c> (from the address fingerprint,
+    /// which a rename leaves alone), and no ciphertext, key id or fingerprint.
+    /// </summary>
+    [Fact]
+    public async Task A_rename_writes_a_changed_marker_under_DisplayName_and_no_ciphertext()
+    {
+        var (t, _) = await TenantAsync();
+        var tag = Unique();
+        var user = await TestPeople.NewAsync(Sql, t, $"ren.{tag}@example.com", "Ren Audit" + tag);
+        await using (var db = As(t))
+        {
+            db.Add(user);
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = As(t))
+        {
+            var person = await db.Set<User>().SingleAsync(u => u.Id == user.Id);
+            Assert.True(await TestPeople.Writer(Sql).RenameAsync(db, person, "Ren Renamed" + tag, default));
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var update = Assert.Single(await LogsAsync(read, "User"), a => a.EntityId == user.Id && a.Action == "Update");
+        Assert.Equal(["DisplayName"], Keys(update.BeforeJson));
+        Assert.Equal(["DisplayName"], Keys(update.AfterJson));
+        Assert.Equal(AuditSettings.ChangedMarker, JsonDocument.Parse(update.BeforeJson!).RootElement.GetProperty("DisplayName").GetString());
+        Assert.Equal(AuditSettings.ChangedMarker, JsonDocument.Parse(update.AfterJson!).RootElement.GetProperty("DisplayName").GetString());
+        var json = update.BeforeJson + update.AfterJson;
+        foreach (var never in new[] { "Encrypted", "Fingerprint", "EncryptionKeyId", "Ren", tag, "example.com" })
+            Assert.DoesNotContain(never, json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Only_a_persons_fingerprint_and_encrypted_name_are_audited_under_another_name()
+    {
+        Assert.Equal("Email", AuditSettings.AuditName(typeof(User), nameof(User.EmailFingerprint)));
+        Assert.Equal("DisplayName", AuditSettings.AuditName(typeof(User), nameof(User.DisplayNameEncrypted)));
+        Assert.Equal(nameof(User.EmailEncrypted), AuditSettings.AuditName(typeof(User), nameof(User.EmailEncrypted)));
+        Assert.Equal("EmailFingerprint", AuditSettings.AuditName(typeof(AuditProbe), "EmailFingerprint"));
+        Assert.True(AuditSettings.IsRedacted(typeof(User), "IdentityProviderSubject"));
     }
 
     [Fact]

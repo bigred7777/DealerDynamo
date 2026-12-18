@@ -223,7 +223,7 @@ public static partial class OpsPeopleEndpoints
             if (catalog.GroupAdminRoleId is null || catalog.StoreOrder.Count == 0)
                 return NoAdministratorRole();
 
-            var user = PeopleWriter.Build(tenantId, userId, email, name, UserStatus.Invited, encrypted);
+            var user = PeopleWriter.Build(tenantId, userId, UserStatus.Invited, encrypted);
             db.Add(user);
             foreach (var (rooftopId, roleId) in AdminEndpoints.AdministratorGrants(catalog))
                 db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });

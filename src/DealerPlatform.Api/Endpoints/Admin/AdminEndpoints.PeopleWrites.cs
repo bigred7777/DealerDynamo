@@ -252,7 +252,7 @@ public static partial class AdminEndpoints
                     counted = true;
                 }
 
-                var user = PeopleWriter.Build(tenantId, userId, email, name, UserStatus.Invited, encrypted);
+                var user = PeopleWriter.Build(tenantId, userId, UserStatus.Invited, encrypted);
                 db.Add(user);
                 foreach (var (rooftopId, roleId) in grants.Concat(administrator ? AdministratorGrants(catalog) : []))
                     db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });
@@ -810,19 +810,12 @@ public static partial class AdminEndpoints
 
     /// <summary>
     /// The person of the dealership who has <paramref name="email"/>, or null: through the people directory
-    /// (<see cref="PeopleDirectory.FindByAddressAsync"/>: by fingerprint, or by the plain address for a person not converted yet; never
-    /// creates a key), then, while the unique index on the plain address exists, anyone the index would call the same: the plain address
-    /// compared under the column's collation. The two disagree on exactly the accepted differences (full-width against ordinary letters,
-    /// sharp s against ss): today's refusal stays. Task 7 removes this fallback together with the index.
+    /// (<see cref="PeopleDirectory.FindByAddressAsync"/>: by fingerprint only, since people data encryption Task 7; never creates a key).
     /// </summary>
-    /// <exception cref="CryptographicException">The dealership's fingerprint key does not unwrap.</exception>
-    internal static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, string email, CancellationToken ct)
-    {
-        if (await people.FindByAddressAsync(db, tenantId, email, ct) is { } found)
-            return found;
-        return await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Email == email).Select(u => (Guid?)u.Id)
-            .FirstOrDefaultAsync(ct);
-    }
+    /// <exception cref="CryptographicException">The dealership's fingerprint key does not unwrap, or is missing while the dealership has
+    /// people.</exception>
+    internal static Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, string email, CancellationToken ct) =>
+        people.FindByAddressAsync(db, tenantId, email, ct);
 
     private static IResult? RefusedUnderViewAs(RequestTenantContext request) =>
         request.IsImpersonating

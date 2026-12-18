@@ -39,7 +39,7 @@ public static class TestPeople
         if (id is not { } userId)
             return await Writer(sql).NewAsync(tenantId, email, displayName, status, CancellationToken.None);
         var encrypted = await Writer(sql).EncryptAsync(tenantId, userId, email, displayName, CancellationToken.None);
-        return PeopleWriter.Build(tenantId, userId, email, displayName, status, encrypted);
+        return PeopleWriter.Build(tenantId, userId, status, encrypted);
     }
 
     /// <summary>The run's people core over <paramref name="sql"/>'s app login: fingerprints (one per fixture).</summary>
@@ -62,19 +62,9 @@ public static class TestPeople
     public const string UnknownKeyId = "dek-20261214000000-00000000";
 
     /// <summary>
-    /// Adds a person written only in the plain columns (not converted yet, as before the backfill) and returns its id. Hand-built on purpose:
-    /// a plain-only row is what this helper makes.
+    /// The plain name column of a person holds <paramref name="plain"/> (as a write by an older build, or a rename after rollout step (c), would
+    /// leave it): proves a reader never shows the plain column. People data encryption Task 8 drops the column and this helper.
     /// </summary>
-    public static async Task<Guid> AddPlainAsync(SqlServerFixture sql, Guid tenantId, string email, string displayName, UserStatus status = UserStatus.Invited)
-    {
-        await using var db = TenantScope.Create(sql, tenantId);
-        var user = new User { Id = PeopleWriter.NewId(), TenantId = tenantId, Email = email, DisplayName = displayName, Status = status };
-        db.Add(user);
-        await db.SaveChangesAsync();
-        return user.Id;
-    }
-
-    /// <summary>The plain name of a converted person drifts from its encrypted one (as a write by an older build would leave it).</summary>
     public static Task DriftPlainNameAsync(SqlServerFixture sql, Guid tenantId, Guid userId, string plain) =>
         ExecAsync(sql, tenantId, "UPDATE platform.[User] SET DisplayName = @n WHERE Id = @id", ("@n", plain), ("@id", userId));
 

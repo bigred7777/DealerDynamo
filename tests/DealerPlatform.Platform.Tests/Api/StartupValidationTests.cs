@@ -3,6 +3,7 @@ using DealerPlatform.Testing;
 using DealerPlatform.Workers;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 
@@ -275,6 +276,68 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         // The dp_killswitch login: starts. Test skips the check whatever the login.
         await Check(platform.Sql.KillSwitchConnectionString, "Production").StartAsync(default);
         await Check(platform.Sql.AppConnectionString, "Test").StartAsync(default);
+    }
+
+    /// <summary>
+    /// People data encryption Task 7 (ruling Q8): the API and the Workers refuse to start on a database before rollout step (c) (the fingerprint
+    /// still nullable, or the plain address without its default), naming the migrator and no value; the Test environment skips the check.
+    /// </summary>
+    [Fact]
+    public async Task Hosts_refuse_to_start_on_a_database_before_people_data_encryption_step_c()
+    {
+        DealerPlatform.Security.People.PeopleSchemaStartupCheck Check(string connectionString, string environment) => new(
+            t => TenantScope.Create(platform.Sql, t, connectionString: connectionString), new Env(environment),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<DealerPlatform.Security.People.PeopleSchemaStartupCheck>.Instance);
+
+        // The test database is at step (c), read on the app login: starts.
+        await Check(platform.Sql.AppConnectionString, "Production").StartAsync(default);
+
+        // A database whose platform.User is as step (b) left it.
+        await using var before = await ScratchDatabase.CreateAsync(platform.Sql, "BeforeStepC");
+        await Db.ExecAsync(before.ConnectionString, "CREATE SCHEMA platform;");
+        await Db.ExecAsync(before.ConnectionString, "CREATE TABLE platform.[User] (Id uniqueidentifier NOT NULL, Email nvarchar(320) NOT NULL, EmailFingerprint binary(32) NULL);");
+        foreach (var environment in new[] { "Production", "Development" })
+        {
+            var e = await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, environment).StartAsync(default));
+            Assert.Contains("PeopleEncryptedRequired", e.Message, StringComparison.Ordinal);
+            Assert.Contains("migrator", e.Message, StringComparison.Ordinal);
+            AssertNoValues(e.Message, before.ConnectionString);
+        }
+
+        // The fingerprint required but the plain address without its default: still refused; with it: starts.
+        await Db.ExecAsync(before.ConnectionString, "ALTER TABLE platform.[User] ALTER COLUMN EmailFingerprint binary(32) NOT NULL;");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        await Db.ExecAsync(before.ConnectionString, "ALTER TABLE platform.[User] ADD CONSTRAINT DF_User_Email DEFAULT N'' FOR Email;");
+        await Check(before.ConnectionString, "Production").StartAsync(default);
+
+        // Test skips the check whatever the database.
+        await Db.ExecAsync(before.ConnectionString, "DROP TABLE platform.[User];");
+        await Check(before.ConnectionString, "Test").StartAsync(default);
+    }
+
+    /// <summary>Both hosts register the step (c) check.</summary>
+    [Fact]
+    public async Task Both_hosts_register_the_people_data_encryption_step_c_check()
+    {
+        await using (var api = new ApiFactory(platform))
+            Assert.Contains(api.Services.GetServices<IHostedService>(), s => s is DealerPlatform.Security.People.PeopleSchemaStartupCheck);
+
+        using var workers = WorkersHost.CreateBuilder([], new Dictionary<string, string?>
+        {
+            ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
+            ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
+            ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
+            ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
+            ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,
+            ["ConnectionStrings:KillSwitch"] = platform.Sql.KillSwitchConnectionString,
+            ["Security:Kek:Provider"] = "Local",
+            ["Security:AllowLocalKek"] = "true",
+            ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
+            ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
+            ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
+            ["Redis:Environment"] = "t" + Guid.NewGuid().ToString("N")[..8],
+        }).Build();
+        Assert.Contains(workers.Services.GetServices<IHostedService>(), s => s is DealerPlatform.Security.People.PeopleSchemaStartupCheck);
     }
 
     private static void AssertNoValues(string message, string? value)

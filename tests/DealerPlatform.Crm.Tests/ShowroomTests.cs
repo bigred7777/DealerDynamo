@@ -782,7 +782,8 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
     /// <summary>
     /// Three salespeople: one converted whose plain name drifted (the encrypted name must show), one whose values do not decrypt ("Name
-    /// unavailable"), one plain only (not converted yet). The up queue and the board name them through the people directory.
+    /// unavailable"), one whose plain columns keep their empty defaults (since people data encryption Task 7 nobody is unconverted). The up
+    /// queue and the board name them through the people directory.
     /// </summary>
     [Fact]
     public async Task Dashboard_showroom_and_up_queue_name_people_through_the_directory()
@@ -793,7 +794,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await TestPeople.DriftPlainNameAsync(Sql, tenantId, converted, "Drifted Rita");
         var broken = await RepAsync(tenantId, Sales, a);
         await TestPeople.BreakAsync(Sql, tenantId, broken);
-        var plain = await TestPeople.AddPlainAsync(Sql, tenantId, $"pia.{Guid.NewGuid():N}@example.test", "Pia Plain", UserStatus.Active);
+        var plain = await TestPeople.AddAsync(Sql, tenantId, $"pia.{Guid.NewGuid():N}@example.test", "Pia Plain", UserStatus.Active);
         await CrmTestData.GrantAsync(Sql, tenantId, plain, Sales, a);
         await SeedQueueAsync(tenantId, a, (converted, UpQueueStatus.Available), (broken, UpQueueStatus.Available), (plain, UpQueueStatus.Available));
         var expected = new Dictionary<Guid, string> { [converted] = "Rita Converted", [broken] = "Name unavailable", [plain] = "Pia Plain" };

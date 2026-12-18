@@ -52,6 +52,7 @@ public sealed class PeopleFingerprints : IDisposable
     /// The one place the address normalisation is written (Decision D2): <see cref="string.Trim()"/>, then Unicode normalisation form C, then
     /// <see cref="string.ToUpperInvariant"/>. The fingerprint is HMAC-SHA256 of the UTF-8 bytes of the result.
     /// <para>
+    /// Since people data encryption Task 7 (rollout step (c)) the fingerprint alone decides; the index below was dropped then.
     /// Before it, "the same address" had two layers (recorded pair by pair in <c>AddressIndexVectors</c>): the unique index
     /// <c>IX_User_TenantId_Email</c>, which compares under <c>SQL_Latin1_General_CP1_CI_AS</c>, and the application's lookup (until people
     /// data encryption Task 3: the trimmed address upper-cased with <see cref="string.ToUpperInvariant"/>, compared with SQL's <c>UPPER</c> of

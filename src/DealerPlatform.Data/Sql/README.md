@@ -30,6 +30,13 @@ differ from an upgraded one. The rule below makes that impossible.
   only when someone is not converted yet; without it then, it refuses before changing anything (exit code 4). Like the
   numbered scripts, the backfill visits each dealership with its id in `SESSION_CONTEXT`, the tenant list read by a
   temporary dp_platform member (here inside a transaction that is rolled back).
+* **Rollout step (c) is guarded (people data encryption Task 7).** Migration `PeopleEncryptedRequired` runs the frozen
+  `011_people_conversion_guard.sql` first (THROW 50160, counts only, when any person of any dealership is not fully converted),
+  and the migrator does not even reach it when the backfill was incomplete: it stops right after the backfill (exit code 5),
+  so no account migration, repeatable, policy or grant of the new build is applied over a database the old build still runs
+  on. `IdentityInviteFingerprintRequired` (Accounts) runs `012_invite_fingerprint_fill.sql` before the invitation's
+  fingerprint becomes required. Once step (c) is applied the migrator does no people work. The superseded procedures
+  `108`, `109` and `110` refuse every call (50162) but stay, because applied migrations create them mid-chain.
 * Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
   `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
   only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged

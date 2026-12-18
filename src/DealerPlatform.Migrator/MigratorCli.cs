@@ -31,7 +31,8 @@ public static class MigratorCli
     /// Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed,
     /// 4 people need converting (or <c>--verify-people</c> was asked) and the key-encryption key, the existing dealership keys or Unicode
     /// normalisation cannot be used: nothing was changed, 5 the people backfill is incomplete (collisions, addresses without a fingerprint,
-    /// skipped dealerships, the key-encryption key lost mid-run: run again) or <c>--verify-people</c> found a problem, 6 the migration failed
+    /// skipped dealerships, the key-encryption key lost mid-run: run again; while rollout step (c) is pending the run then stops right after
+    /// the backfill, see <see cref="PeopleBackfill.StepCRefusedException"/>) or <c>--verify-people</c> found a problem, 6 the migration failed
     /// (the exception's type is printed).
     /// </summary>
     public static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
@@ -131,6 +132,11 @@ public static class MigratorCli
         {
             await error.WriteLineAsync($"Refusing to migrate: people need converting to the encrypted columns, but {e.Message} Nothing was changed.");
             return 4;
+        }
+        catch (PeopleBackfill.StepCRefusedException e)
+        {
+            await error.WriteLineAsync(e.Message);
+            return 5;
         }
         catch (Exception e)
         {

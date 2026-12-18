@@ -111,7 +111,7 @@ public sealed partial class InviteService(
 
             // Pins the invite's tenant in SESSION_CONTEXT (read-only) on this connection. EF closes the connection when the
             // transaction ends, and SqlClient resets session context before the pooled connection is used again.
-            // The procedure compares the fingerprint where the invite or the person has one, and the plain addresses where either has none.
+            // The procedure requires the invitation's and the person's fingerprint to be the account address's (people data encryption Task 7).
             var fingerprint = new SqlParameter("@EmailFingerprint", SqlDbType.Binary, PeopleFingerprints.Size) { Value = (object?)invitee.Fingerprint ?? DBNull.Value };
             await db.Database.ExecuteSqlRawAsync("EXEC platform.usp_AcceptInviteLinkV2 @InviteId = @InviteId, @AccountId = @AccountId, @EmailFingerprint = @EmailFingerprint",
                 [new SqlParameter("@InviteId", invite.Id), new SqlParameter("@AccountId", account.Id), fingerprint], ct);

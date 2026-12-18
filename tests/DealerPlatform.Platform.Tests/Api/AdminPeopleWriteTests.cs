@@ -187,6 +187,15 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         return await db.Set<User>().AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId);
     }
 
+    /// <summary>The person's name and address as the application reads them (the people directory; the plain columns are not read).</summary>
+    private async Task<DealerPlatform.Security.People.Person?> PersonOfAsync(Guid tenantId, Guid userId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await TestPeople.Directory(Sql).PersonOfAsync(db, userId, default);
+    }
+
+    private async Task<string?> NameOfAsync(Guid tenantId, Guid userId) => (await PersonOfAsync(tenantId, userId))?.DisplayName;
+
     private async Task<int> UserCountAsync(Guid tenantId)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
@@ -257,8 +266,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         Assert.Equal([Store(d.Annex, d.Roles["Technician"]), Store(d.Main, d.Roles["Salesperson"], d.Roles["BdcAgent"])], Stores(person));
 
         var stored = await UserAsync(d.TenantId, id);
+        var read = await PersonOfAsync(d.TenantId, id);
         Assert.Equal((address, "Ivy Example", UserStatus.Invited, (string?)null, admin.UserId),
-            (stored!.Email, stored.DisplayName, stored.Status, stored.IdentityProviderSubject, stored.CreatedBy));
+            (read!.Email, read.DisplayName, stored!.Status, stored.IdentityProviderSubject, stored.CreatedBy));
         var email = await _api.Emails.WaitForAsync(AccountEmailKind.Invite, address);
         var token = TokenOf(email.Link);
         Assert.Equal(43, token.Length);
@@ -612,7 +622,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.Contains(field, (await ExpectAsync(HttpStatusCode.BadRequest, UpdateAsync(admin.Client, sam.UserId, body), "validation-failed")).ErrorFields);
 
         Assert.Equal(before, await AssignmentsAsync(d.TenantId, sam.UserId));
-        Assert.Equal("Sam Sales", (await UserAsync(d.TenantId, sam.UserId))!.DisplayName);
+        Assert.Equal("Sam Sales", (await NameOfAsync(d.TenantId, sam.UserId)));
         Assert.Empty(await PeopleActionsAsync(d.TenantId));
     }
 
@@ -706,7 +716,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.Equal(users, await UserCountAsync(d.TenantId));
             Assert.Equal(audit, (await AuditAsync(d.TenantId)).Count);
             Assert.Equal(sent, _api.Emails.Sent.Count);
-            Assert.Equal(("Sam Sales", UserStatus.Active), ((await UserAsync(d.TenantId, sam.UserId))!.DisplayName, (await UserAsync(d.TenantId, keeper.UserId))!.Status));
+            Assert.Equal(("Sam Sales", UserStatus.Active), ((await NameOfAsync(d.TenantId, sam.UserId)), (await UserAsync(d.TenantId, keeper.UserId))!.Status));
             Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, joe.UserId))!.Status);
         }
     }
@@ -1172,7 +1182,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
 
         Assert.Equal(users, await UserCountAsync(d.TenantId));
         Assert.Equal(sent, _api.Emails.Sent.Count);
-        Assert.Equal(("Sam Sales", UserStatus.Active), ((await UserAsync(d.TenantId, sam.UserId))!.DisplayName, (await UserAsync(d.TenantId, sam.UserId))!.Status));
+        Assert.Equal(("Sam Sales", UserStatus.Active), ((await NameOfAsync(d.TenantId, sam.UserId)), (await UserAsync(d.TenantId, sam.UserId))!.Status));
         Assert.Equal(["People:Invited"], await PeopleActionsAsync(d.TenantId));
     }
 

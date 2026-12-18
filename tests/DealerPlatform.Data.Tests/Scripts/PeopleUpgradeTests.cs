@@ -25,7 +25,10 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     private static (string BeforeColumns, string WithColumns)? _templates;
 
     /// <summary>A database restored from the template at <c>PeopleEncryptedColumns</c> (or, with <paramref name="beforeColumns"/>, the migration before it).</summary>
-    private async Task<ScratchDatabase> DatabaseAsync(bool beforeColumns = false)
+    private Task<ScratchDatabase> DatabaseAsync(bool beforeColumns = false) => DatabaseAsync(sql, beforeColumns);
+
+    /// <inheritdoc cref="DatabaseAsync(bool)"/>
+    internal static async Task<ScratchDatabase> DatabaseAsync(SqlServerFixture sql, bool beforeColumns = false)
     {
         await TemplateGate.WaitAsync();
         try
@@ -57,7 +60,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
 
     // ---------------------------------------------------------------- seeding (plain SQL, as older builds left the data)
 
-    private static async Task<Guid> TenantAsync(ScratchDatabase db, string status = "Active", Guid? id = null)
+    internal static async Task<Guid> TenantAsync(ScratchDatabase db, string status = "Active", Guid? id = null)
     {
         var tenantId = id ?? Guid.NewGuid();
         await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
@@ -66,7 +69,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         return tenantId;
     }
 
-    private static async Task<Guid> PlainAsync(ScratchDatabase db, Guid tenantId, string email, string name, byte[]? fingerprint = null)
+    internal static async Task<Guid> PlainAsync(ScratchDatabase db, Guid tenantId, string email, string name, byte[]? fingerprint = null)
     {
         var id = PeopleWriter.NewId();
         await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
@@ -81,7 +84,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     }
 
     /// <summary><paramref name="count"/> plain people named "Person n" at person.n.{tenant}@example.com.</summary>
-    private static async Task ManyPlainAsync(ScratchDatabase db, Guid tenantId, int count)
+    internal static async Task ManyPlainAsync(ScratchDatabase db, Guid tenantId, int count)
     {
         await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
         await Db.ExecAsync(conn, """
@@ -92,7 +95,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     }
 
     /// <summary>A converted person, written as the application (G1) writes one.</summary>
-    private static async Task<Guid> ConvertedAsync(ScratchDatabase db, MigratorPeople people, Guid tenantId, string email, string name)
+    internal static async Task<Guid> ConvertedAsync(ScratchDatabase db, MigratorPeople people, Guid tenantId, string email, string name)
     {
         var id = PeopleWriter.NewId();
         var values = await people.Writer.EncryptAsync(tenantId, id, email, name, default);
@@ -105,20 +108,20 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         return id;
     }
 
-    private static async Task ExecAsTenantAsync(ScratchDatabase db, Guid tenantId, string text, params (string, object)[] args)
+    internal static async Task ExecAsTenantAsync(ScratchDatabase db, Guid tenantId, string text, params (string, object)[] args)
     {
         await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
         await Db.ExecAsync(conn, text, args);
     }
 
-    private sealed record Stored(Guid Id, string Email, string DisplayName, byte[]? EmailEncrypted, byte[]? DisplayNameEncrypted, string? KeyId,
+    internal sealed record Stored(Guid Id, string Email, string DisplayName, byte[]? EmailEncrypted, byte[]? DisplayNameEncrypted, string? KeyId,
         byte[]? Fingerprint, byte[] RowVersion, DateTime UpdatedAt)
     {
         public bool Plain => EmailEncrypted is null && DisplayNameEncrypted is null && KeyId is null && Fingerprint is null;
         public string Version => Convert.ToHexString(RowVersion);
     }
 
-    private static async Task<List<Stored>> PeopleOfAsync(ScratchDatabase db, Guid tenantId)
+    internal static async Task<List<Stored>> PeopleOfAsync(ScratchDatabase db, Guid tenantId)
     {
         await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
         return (await Db.QueryAsync(conn, """
@@ -129,10 +132,10 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
             .ToList();
     }
 
-    private static async Task<Stored> PersonAsync(ScratchDatabase db, Guid tenantId, Guid id) => (await PeopleOfAsync(db, tenantId)).Single(p => p.Id == id);
+    internal static async Task<Stored> PersonAsync(ScratchDatabase db, Guid tenantId, Guid id) => (await PeopleOfAsync(db, tenantId)).Single(p => p.Id == id);
 
     /// <summary>Every person of the dealership is converted: the decrypted values are the plain ones and the fingerprint is the address's.</summary>
-    private static async Task AssertConvertedAsync(MigratorPeople people, ScratchDatabase db, Guid tenantId, IEnumerable<Guid>? only = null)
+    internal static async Task AssertConvertedAsync(MigratorPeople people, ScratchDatabase db, Guid tenantId, IEnumerable<Guid>? only = null)
     {
         var rows = await PeopleOfAsync(db, tenantId);
         if (only is not null)
@@ -148,13 +151,13 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         }
     }
 
-    private static MigratorPeople People(ScratchDatabase db, string? kek = null) =>
+    internal static MigratorPeople People(ScratchDatabase db, string? kek = null) =>
         MigratorPeople.Create(db.ConnectionString, kek is null ? TestPeople.MigratorEnvironment() : TestPeople.MigratorEnvironment(("Encryption__LocalKek", kek)));
 
-    private static async Task<(int Exit, string Output, string Error)> MigratorAsync(ScratchDatabase db, params string[] switches) =>
+    internal static async Task<(int Exit, string Output, string Error)> MigratorAsync(ScratchDatabase db, params string[] switches) =>
         await MigratorAsync(db, TestPeople.MigratorEnvironment(), switches);
 
-    private static async Task<(int Exit, string Output, string Error)> MigratorAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches)
+    internal static async Task<(int Exit, string Output, string Error)> MigratorAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches)
     {
         var (output, error) = (new StringWriter(), new StringWriter());
         var exit = await MigratorCli.RunAsync([db.ConnectionString, .. switches], environment, output, error);
@@ -162,7 +165,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     }
 
     /// <summary>No name, no address and no mail domain in what the migrator printed (fixtures use example.com and "Sample" names).</summary>
-    private static void AssertNoPersonalData(string text)
+    internal static void AssertNoPersonalData(string text)
     {
         Assert.DoesNotContain("example.com", text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Sample", text, StringComparison.Ordinal);
@@ -215,7 +218,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         AssertNoPersonalData(verify.Output + verify.Error);
     }
 
-    private static async Task<int> KeyRowsAsync(ScratchDatabase db, Guid tenantId)
+    internal static async Task<int> KeyRowsAsync(ScratchDatabase db, Guid tenantId)
     {
         await using var conn = await Db.OpenAsync(db.ConnectionString, tenantId);
         return (int)(await Db.ScalarAsync(conn,
@@ -235,7 +238,8 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         var (exit, output, _) = await MigratorAsync(db);
 
         Assert.Equal(0, exit);
-        Assert.Contains("0 converted, 0 repaired", output, StringComparison.Ordinal);
+        // People data encryption Task 7: the first run applied rollout step (c), so the second does no people work at all.
+        Assert.DoesNotContain("People backfill", output, StringComparison.Ordinal);
         Assert.Equal(first, (await PeopleOfAsync(db, tenantId)).Select(p => (p.Id, p.Version)).ToList());
     }
 
@@ -312,6 +316,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
 
         await AssertConvertedAsync(people, db, tenantId, [other]);
         await AssertConvertedAsync(people, db, elsewhere);
+        await AssertStepCNotAppliedAsync(db, output, error);
 
         var verify = await MigratorAsync(db, "--verify-people");
         Assert.Equal(5, verify.Exit);
@@ -335,10 +340,10 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
             var backfill = MigratorAsync(db);
             await WaitForTheBackfillToWaitAsync(db, backfill);
 
-            // The application's rename, under the People lock it holds (what AdminEndpoints does).
-            var person = await app.Set<User>().FromSql($"SELECT * FROM platform.[User] WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND Id = {id}").SingleAsync();
-            Assert.True(await people.Writer.RenameAsync(app, person, "Avery Renamed", default));
-            await app.SaveChangesAsync();
+            // The application's rename, under the People lock it holds (what AdminEndpoints does). Rollout step (b) runs beside the build
+            // before Task 7, which renames a person not converted yet in the plain column only: done here as that build did it.
+            Assert.Equal(1, await app.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE platform.[User] SET DisplayName = N'Avery Renamed' WHERE TenantId = {tenantId} AND Id = {id}"));
             await tx.CommitAsync();
 
             var (exit, output, error) = await backfill;
@@ -369,18 +374,23 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
             var backfill = MigratorAsync(db);
             await WaitForTheBackfillToWaitAsync(db, backfill);
 
-            // After the pre-check, the application stores a person whose address the fingerprint calls the same.
-            var person = await people.Writer.NewAsync(tenantId, pair.Second, "Casey Sample", UserStatus.Invited, default);
-            app.Add(person);
-            await app.SaveChangesAsync();
+            // After the pre-check, the application stores a person whose address the fingerprint calls the same (as the build before Task 7
+            // does: both ways; done with plain SQL, because this build writes nothing in the plain columns and step (b) has no defaults).
+            taken = PeopleWriter.NewId();
+            var values = await people.Writer.EncryptAsync(tenantId, taken, pair.Second, "Casey Sample", default);
+            await app.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT platform.[User] (Id, TenantId, Email, DisplayName, Status, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, CreatedAt, UpdatedAt)
+                VALUES ({taken}, {tenantId}, {pair.Second}, N'Casey Sample', N'Invited', {values.EmailEncrypted}, {values.DisplayNameEncrypted},
+                        {values.EncryptionKeyId}, {values.EmailFingerprint}, SYSUTCDATETIME(), SYSUTCDATETIME())
+                """);
             await tx.CommitAsync();
-            taken = person.Id;
 
             var (exit, output, error) = await backfill;
             Assert.Equal(5, exit);
             Assert.Contains(waiting.ToString(), Assert.Single(output.Split('\n'), l => l.Contains("refused by the fingerprint's unique index", StringComparison.Ordinal)),
                 StringComparison.Ordinal);
             AssertNoPersonalData(output + error);
+            await AssertStepCNotAppliedAsync(db, output, error);
         }
 
         Assert.True((await PersonAsync(db, tenantId, waiting)).Plain);
@@ -473,33 +483,6 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         Assert.Equal(0, (await MigratorAsync(db, "--verify-people")).Exit);
     }
 
-    [Fact]
-    public async Task Without_the_plain_index_a_drifted_row_is_reported_and_never_repaired()
-    {
-        await using var db = await DatabaseAsync();
-        await using var people = People(db);
-        var tenantId = await TenantAsync(db);
-        var drifted = await ConvertedAsync(db, people, tenantId, "avery.sample@example.com", "Avery Sample");
-        await ExecAsTenantAsync(db, tenantId, "UPDATE platform.[User] SET DisplayName = N'' WHERE Id = @id", ("@id", drifted));
-        var before = await PersonAsync(db, tenantId, drifted);
-        // As after Task 7, which drops the plain index (only this test database).
-        await Db.ExecAsync(db.ConnectionString, $"DROP INDEX {PeopleBackfill.PlainAddressIndex} ON platform.[User]");
-
-        var (exit, output, _) = await DatabaseMigratorRunAsync(db);
-
-        Assert.Equal(0, exit);
-        Assert.Contains(drifted.ToString(), Assert.Single(output.Split('\n'), l => l.Contains("no longer the truth", StringComparison.Ordinal)), StringComparison.Ordinal);
-        Assert.Equal(before.Version, (await PersonAsync(db, tenantId, drifted)).Version);
-    }
-
-    /// <summary>The migration step alone (the CLI would recreate nothing): exit 0 when the result is complete.</summary>
-    private static async Task<(int Exit, string Output, string Error)> DatabaseMigratorRunAsync(ScratchDatabase db)
-    {
-        var output = new StringWriter();
-        var result = await DatabaseMigrator.MigrateAsync(db.ConnectionString, TestPeople.MigratorEnvironment(), output);
-        return (result is { Complete: false } ? 5 : 0, output.ToString(), "");
-    }
-
     // ---------------------------------------------------------------- keys
 
     [Fact]
@@ -570,6 +553,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         Assert.Contains($"{broken} (keys-do-not-unwrap)", output, StringComparison.Ordinal);
         Assert.True((await PersonAsync(db, broken, brokenPlain)).Plain);
         await AssertConvertedAsync(people, db, good);
+        Assert.Contains(DatabaseMigrator.PeopleEncryptedRequiredMigration, await PendingAsync(db));
 
         var verify = await MigratorAsync(db, "--verify-people");
         Assert.Equal(5, verify.Exit);
@@ -577,7 +561,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task A_key_encryption_key_lost_mid_run_stops_the_backfill_and_the_rest_of_the_migration_still_runs()
+    public async Task A_key_encryption_key_lost_mid_run_stops_the_backfill_and_step_c_is_not_applied_until_a_run_finishes_it()
     {
         await using var db = await DatabaseAsync(beforeColumns: true);
         await using var people = People(db);
@@ -594,12 +578,15 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         Assert.Equal(5, exit);
         Assert.Contains("Incomplete, run again", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("1 still not converted", output.ToString(), StringComparison.Ordinal); // Task 6 review m6: never "0" while people remain
-        Assert.Contains("Database migrated.", output.ToString(), StringComparison.Ordinal);
-        Assert.Empty(await PendingAsync(db));
+        // People data encryption Task 7 (ruling Q2, replacing Task 6 ruling 12 for step (c)): the run stops after the backfill.
+        await AssertStepCNotAppliedAsync(db, output.ToString(), error.ToString());
         await AssertConvertedAsync(people, db, first);
         Assert.True((await PersonAsync(db, second, waiting)).Plain);
 
-        Assert.Equal(0, (await MigratorAsync(db)).Exit);
+        var again = await MigratorAsync(db);
+        Assert.True(again.Exit == 0, again.Output + again.Error);
+        Assert.Contains("Database migrated.", again.Output, StringComparison.Ordinal);
+        Assert.Empty(await PendingAsync(db));
         await AssertConvertedAsync(people, db, second);
     }
 
@@ -782,7 +769,20 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
 
     // ---------------------------------------------------------------- helpers
 
-    private static async Task<List<string>> PendingAsync(ScratchDatabase db)
+    /// <summary>
+    /// People data encryption Task 7 (ruling Q2): an incomplete backfill stops the run before rollout step (c); it says so and migrates
+    /// nothing further (the platform's step (c) migration and every account migration after the backfill are still pending).
+    /// </summary>
+    private static async Task AssertStepCNotAppliedAsync(ScratchDatabase db, string output, string error)
+    {
+        Assert.Contains("Rollout step (c) of people data encryption was not applied", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("Database migrated.", output, StringComparison.Ordinal);
+        Assert.Contains(DatabaseMigrator.PeopleEncryptedRequiredMigration, await PendingAsync(db));
+        Assert.Equal(1, (int)(await Db.ScalarAsync(db.ConnectionString,
+            "SELECT COLUMNPROPERTY(OBJECT_ID(N'platform.[User]'), N'EmailFingerprint', 'AllowsNull')"))!);
+    }
+
+    internal static async Task<List<string>> PendingAsync(ScratchDatabase db)
     {
         await using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(db.ConnectionString).Options, new NullTenantContext());
         return (await context.Database.GetPendingMigrationsAsync()).ToList();

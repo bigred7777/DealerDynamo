@@ -77,8 +77,8 @@ function runSql(query: string): string {
       "-c",
       // The password stays inside the container: expanded by its own shell, never on this machine's command line. -t 30: a query that
       // waits on a lock longer than 30 seconds is stopped by sqlcmd itself (the docker timeout above is the backstop). -I: QUOTED_IDENTIFIER ON,
-      // which sqlcmd leaves OFF by default and SQL Server requires for any write to a table with a filtered index (platform.User has one
-      // since people data encryption Task 1).
+      // which sqlcmd leaves OFF by default and SQL Server requires for any write to a table with a filtered index (platform.User had one from
+      // people data encryption Task 1 to Task 7; other tables have them, so the switch stays).
       '/opt/mssql-tools18/bin/sqlcmd -C -b -I -t 30 -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DealerPlatform -h -1 -W -Q "$0"',
       query,
     ],
@@ -96,22 +96,23 @@ export function rawSetupAvailable(): void {
 }
 
 const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The suite's own made-up addresses only (letters, digits, dots and hyphens at example.com): safe inside a SQL literal. */
-const testAddress = /^[a-z0-9.-]+@example\.com$/i;
 
 /**
- * Deactivates the Active person with `email` at the dealership `tenantId` straight in the database, as if done long ago by means this
- * suite cannot reproduce: no audit row, no History entry, no cache eviction (call it before the person signs in). The row-level security
- * policy is satisfied the way the API does it, with the dealership pinned in SESSION_CONTEXT. Fails unless exactly one row changed.
+ * Deactivates the Active person `userId` of the dealership `tenantId` straight in the database, as if done long ago by means this suite
+ * cannot reproduce: no audit row, no History entry, no cache eviction (call it before the person signs in). The person is found by id: since
+ * people data encryption Task 7 the database holds no plain address to find them by (the caller passes `adminUserId` from the create-dealer
+ * answer). The row-level security policy is satisfied the way the API does it, with the dealership pinned in SESSION_CONTEXT. Fails unless
+ * exactly one row changed.
  */
-export function deactivateByRawSetup(tenantId: string, email: string): void {
+export function deactivateByRawSetup(tenantId: string, userId: string): void {
   if (!guid.test(tenantId)) throw new Error("Not a dealer id.");
-  if (!testAddress.test(email)) throw new Error("Only the suite's own example.com addresses are changed here.");
+  if (!guid.test(userId)) throw new Error("Not a person id.");
   const changed = runSql(
     "SET NOCOUNT ON; " +
       `DECLARE @tenant uniqueidentifier = '${tenantId}'; ` +
+      `DECLARE @user uniqueidentifier = '${userId}'; ` +
       "EXEC sys.sp_set_session_context @key = N'TenantId', @value = @tenant; " +
-      `UPDATE platform.[User] SET Status = N'Disabled' WHERE TenantId = @tenant AND Email = N'${email}' AND Status = N'Active'; ` +
+      "UPDATE platform.[User] SET Status = N'Disabled' WHERE TenantId = @tenant AND Id = @user AND Status = N'Active'; " +
       "SELECT @@ROWCOUNT;",
   );
   if (changed !== "1") throw new Error(`The raw deactivation changed ${changed} rows, not 1.`);

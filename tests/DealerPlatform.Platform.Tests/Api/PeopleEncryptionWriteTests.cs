@@ -25,10 +25,10 @@ using Microsoft.Extensions.Logging;
 namespace DealerPlatform.Platform.Tests.Api;
 
 /// <summary>
-/// People data encryption, Task 3: every writer stores a new or renamed person both ways (plain and encrypted, with the address's
-/// fingerprint): the dealer's invite and rename, the staff console's invite of an administrator and its creation of a dealership, and
-/// invitations created and accepted through the successor procedures. Uniqueness holds under both unique indexes; a key that cannot be used
-/// answers 503, never 500, and costs nothing. Names and addresses are made up (example.com).
+/// People data encryption, Task 3 as Task 7 (rollout step (c)) left it: every writer stores a new or renamed person encrypted, with the
+/// address's fingerprint, and nothing in the plain columns: the dealer's invite and rename, the staff console's invite of an administrator
+/// and its creation of a dealership, and invitations created and accepted through the successor procedures. Uniqueness is the fingerprint's;
+/// a key that cannot be used answers 503, never 500, and costs nothing. Names and addresses are made up (example.com).
 /// </summary>
 [Collection("platform")]
 public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
@@ -132,6 +132,8 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         return await SendAsync(invitee, HttpMethod.Post, "/api/account/invites/accept", new { token, password = TestSignIn.Password });
     }
 
+    private static string TokenOf(string link) => QueryHelpers.ParseQuery(new Uri(link).Query)["token"].ToString();
+
     private async Task<User?> UserAsync(Guid tenantId, Guid userId)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
@@ -152,15 +154,12 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         return person;
     }
 
-    /// <summary>A person written only in the plain columns, as every person was before this plan (not converted yet).</summary>
-    private async Task<Guid> AddPlainAsync(Guid tenantId, string email, string name)
+    /// <summary>What the plain columns of a person hold (raw SQL: the application never reads them).</summary>
+    private async Task<(string Email, string DisplayName)> PlainColumnsAsync(Guid tenantId, Guid userId)
     {
-        // Hand-built on purpose: the plain-only row is what this helper exists to make.
-        var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
-        await using var db = TenantScope.Create(Sql, tenantId);
-        db.Add(user);
-        await db.SaveChangesAsync();
-        return user.Id;
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var row = (await Db.QueryAsync(conn, "SELECT Email, DisplayName FROM platform.[User] WHERE Id = @id", ("@id", userId))).Single();
+        return ((string)row[0]!, (string)row[1]!);
     }
 
     /// <summary>Runs <paramref name="sql"/> as the admin login with the dealership pinned (row-level security applies to it too).</summary>
@@ -170,7 +169,7 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         return await Db.ExecAsync(conn, sql, args);
     }
 
-    private static void AssertStoredBothWays(User user)
+    private static void AssertStoredEncrypted(User user)
     {
         Assert.NotNull(user.EmailEncrypted);
         Assert.NotNull(user.DisplayNameEncrypted);
@@ -189,10 +188,10 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         Assert.DoesNotContain(_api.Logs.Entries, e => e.Level >= LogLevel.Error && e.Category.Contains("ExceptionHandler", StringComparison.Ordinal)
             && !e.Category.Contains(nameof(KeyUnavailableExceptionHandler), StringComparison.Ordinal));
 
-    // ---------------------------------------------------------------- stored both ways
+    // ---------------------------------------------------------------- stored encrypted only
 
     [Fact]
-    public async Task An_invited_person_is_stored_both_ways_and_decrypts_to_what_was_typed()
+    public async Task An_invited_person_is_stored_encrypted_only_and_decrypts_to_what_was_typed()
     {
         var d = await DealershipAsync();
         var address = "Ivy.\u00d6lund." + Guid.NewGuid().ToString("N")[..8] + "@example.com";
@@ -202,8 +201,8 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
             .Body.GetProperty("person").GetProperty("id").GetGuid();
 
         var user = (await UserAsync(d.TenantId, id))!;
-        Assert.Equal((address, name), (user.Email, user.DisplayName));
-        AssertStoredBothWays(user);
+        Assert.Equal(("", ""), await PlainColumnsAsync(d.TenantId, id));
+        AssertStoredEncrypted(user);
         var person = await DecryptedAsync(d.TenantId, id);
         Assert.Equal((address, name, true), (person.Email, person.DisplayName, person.Readable));
         var fingerprint = await TestPeople.Fingerprints(Sql).OfAsync(d.TenantId, address, default);
@@ -215,14 +214,15 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_staff_invited_administrator_is_stored_both_ways()
+    public async Task A_staff_invited_administrator_is_stored_encrypted_only()
     {
         var d = await DealershipAsync();
         var address = NewAddress("sid");
         var id = (await ExpectAsync(HttpStatusCode.Created, StaffInviteAsync(d.TenantId, address))).Body.GetProperty("userId").GetGuid();
 
         var user = (await UserAsync(d.TenantId, id))!;
-        AssertStoredBothWays(user);
+        AssertStoredEncrypted(user);
+        Assert.Equal(("", ""), await PlainColumnsAsync(d.TenantId, id));
         var person = await DecryptedAsync(d.TenantId, id);
         Assert.Equal((address, "Sid Staffpick"), (person.Email, person.DisplayName));
         Assert.Equal(user.EmailFingerprint, await InviteFingerprintAsync(id));
@@ -239,35 +239,23 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         await ExpectAsync(HttpStatusCode.OK, UpdateAsync(d, id, "Ren After"));
 
         var after = (await UserAsync(d.TenantId, id))!;
-        Assert.Equal(("Ren After", address), (after.DisplayName, after.Email));
-        AssertStoredBothWays(after);
+        Assert.Equal(("", ""), await PlainColumnsAsync(d.TenantId, id));
+        AssertStoredEncrypted(after);
         Assert.NotEqual(before.DisplayNameEncrypted, after.DisplayNameEncrypted);
         Assert.Equal(before.EmailFingerprint, after.EmailFingerprint);
         var person = await DecryptedAsync(d.TenantId, id);
         Assert.Equal((address, "Ren After"), (person.Email, person.DisplayName));
-
-        // A person not converted yet gets the plain name only (the backfill converts the row; a rename never computes a fingerprint).
-        var plain = await AddPlainAsync(d.TenantId, NewAddress("old"), "Old Name");
-        await ExpectAsync(HttpStatusCode.OK, UpdateAsync(d, plain, "New Name"));
-        var renamed = (await UserAsync(d.TenantId, plain))!;
-        Assert.Equal("New Name", renamed.DisplayName);
-        Assert.Null(renamed.EmailEncrypted);
-        Assert.Null(renamed.EmailFingerprint);
     }
 
     // ---------------------------------------------------------------- one address, one person
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task An_address_already_used_is_refused_whatever_its_case_spaces_or_composition(bool converted)
+    [Fact]
+    public async Task An_address_already_used_is_refused_whatever_its_case_spaces_or_composition()
     {
         var d = await DealershipAsync();
         var local = "zo\u00eb." + Guid.NewGuid().ToString("N")[..8]; // composed e with diaeresis
         var address = local + "@example.com";
-        var taken = converted
-            ? (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, address, "Zoe First")))).Body.GetProperty("person").GetProperty("id").GetGuid()
-            : await AddPlainAsync(d.TenantId, address, "Zoe First");
+        var taken = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, address, "Zoe First")))).Body.GetProperty("person").GetProperty("id").GetGuid();
         var decomposed = address.Normalize(NormalizationForm.FormD);
         Assert.NotEqual(address, decomposed);
         var people = await UserCountAsync(d.TenantId);
@@ -291,13 +279,18 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         AssertNoServerError();
     }
 
+    /// <summary>
+    /// People data encryption Task 7 (ruling Q13, a behaviour change accepted by the owner): the fingerprint calls these two addresses different,
+    /// the plain unique index (dropped by Task 7) called them the same. With the index and the plain fallback gone, the second spelling is a new
+    /// person on both paths. Its acceptance is recorded too: the account store keeps its address unique on a protected (encrypted) form of
+    /// the upper-cased address, which calls the two different as well, so both people get an account of their own, and each address signs
+    /// in to its own account (recorded 17 Dec 2026: not "address in use").
+    /// </summary>
     [Theory]
     [InlineData("sharp s")]
     [InlineData("full-width")]
-    public async Task An_address_the_plain_index_calls_the_same_is_refused_on_both_paths_although_its_fingerprint_differs(string pair)
+    public async Task An_address_only_the_dropped_plain_index_called_the_same_is_now_a_new_person(string pair)
     {
-        // The accepted differences: the fingerprint calls these two addresses different, today's unique index on the plain address calls
-        // them the same. While that index exists, the refusal stays (person-address-in-use), never a 500.
         var d = await DealershipAsync();
         var tag = Guid.NewGuid().ToString("N")[..8];
         var (stored, typed) = pair == "sharp s"
@@ -306,41 +299,41 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         var taken = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, stored, "Ana First")))).Body.GetProperty("person").GetProperty("id").GetGuid();
         Assert.NotEqual(await TestPeople.Fingerprints(Sql).OfAsync(d.TenantId, stored, default),
             await TestPeople.Fingerprints(Sql).OfAsync(d.TenantId, typed, default));
-        var people = await UserCountAsync(d.TenantId);
 
-        var dealer = await ExpectAsync(HttpStatusCode.Conflict, InviteAsync(d, InviteBody(d, typed, "Ana Second")), "person-address-in-use");
-        Assert.Equal(taken, dealer.Body.GetProperty("personId").GetGuid());
+        var second = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, typed, "Ana Second")))).Body.GetProperty("person").GetProperty("id").GetGuid();
+        Assert.NotEqual(taken, second);
+        // The staff path finds the person the typed spelling now belongs to.
         await ExpectAsync(HttpStatusCode.Conflict, StaffInviteAsync(d.TenantId, typed), "person-address-in-use");
-        Assert.Equal(people, await UserCountAsync(d.TenantId));
+
+        // Acceptance: both people get an account of their own, and each address finds its own account (what sign-in uses).
+        await ExpectAsync(HttpStatusCode.NoContent, AcceptAsync(TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, stored))));
+        await ExpectAsync(HttpStatusCode.NoContent, AcceptAsync(TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, typed))));
+        await using (var scope = _api.Services.CreateAsyncScope())
+        {
+            var accounts = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<IdentityAccount>>();
+            var first = await accounts.FindByEmailAsync(stored);
+            var other = await accounts.FindByEmailAsync(typed);
+            Assert.NotNull(first);
+            Assert.NotNull(other);
+            Assert.NotEqual(first.Id, other.Id);
+            Assert.Equal((first.Id.ToString("D"), other.Id.ToString("D")),
+                ((await UserAsync(d.TenantId, taken))!.IdentityProviderSubject, (await UserAsync(d.TenantId, second))!.IdentityProviderSubject));
+        }
         AssertNoServerError();
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task What_the_address_lookup_now_answers_for_a_dotless_i(bool converted)
+    [Fact]
+    public async Task What_the_address_lookup_now_answers_for_a_dotless_i()
     {
         // Task 2 review I1: before Task 3 the lookup (ToUpperInvariant against SQL's UPPER) called "k\u0131m" and "kim" the same, while the
-        // unique index and the fingerprint call them different. Now a converted person is found by fingerprint (different), then by the
-        // index's own comparison (different): the second address is a new person. A person not converted yet is still compared as before
-        // (the same): refused.
+        // unique index and the fingerprint call them different. The fingerprint alone decides (Task 7): the second address is a new person.
         var d = await DealershipAsync();
         var tag = Guid.NewGuid().ToString("N")[..8];
         var (stored, typed) = ($"k\u0131m.{tag}@example.com", $"kim.{tag}@example.com");
-        var taken = converted
-            ? (await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, stored, "Kim Dotless")))).Body.GetProperty("person").GetProperty("id").GetGuid()
-            : await AddPlainAsync(d.TenantId, stored, "Kim Dotless");
+        await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, stored, "Kim Dotless")));
 
-        var answer = await InviteAsync(d, InviteBody(d, typed, "Kim Dotted"));
-        if (converted)
-        {
-            await ExpectAsync(HttpStatusCode.Created, Task.FromResult(answer));
-            Assert.Equal(2, (await DealershipPeopleWithAsync(d.TenantId, stored)).Count + (await DealershipPeopleWithAsync(d.TenantId, typed)).Count);
-        }
-        else
-        {
-            Assert.Equal(taken, (await ExpectAsync(HttpStatusCode.Conflict, Task.FromResult(answer), "person-address-in-use")).Body.GetProperty("personId").GetGuid());
-        }
+        await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, typed, "Kim Dotted")));
+        Assert.Equal(2, (await DealershipPeopleWithAsync(d.TenantId, stored)).Count + (await DealershipPeopleWithAsync(d.TenantId, typed)).Count);
         AssertNoServerError();
     }
 
@@ -361,19 +354,6 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         var answer = await ExpectAsync(HttpStatusCode.Conflict, InviteAsync(d, InviteBody(d, typed, "Sam Typed")), "person-address-in-use");
         Assert.Equal(taken, answer.Body.GetProperty("personId").GetGuid());
         await ExpectAsync(HttpStatusCode.Conflict, StaffInviteAsync(d.TenantId, typed), "person-address-in-use");
-        AssertNoServerError();
-    }
-
-    [Fact]
-    public async Task Against_a_plain_only_person_stored_with_a_long_s_the_ordinary_spelling_is_still_a_new_person()
-    {
-        // A person not converted yet is compared as before Task 3 (the plain address under the column's collation): different, allowed.
-        var d = await DealershipAsync();
-        var tag = Guid.NewGuid().ToString("N")[..8];
-        var stored = await AddPlainAsync(d.TenantId, $"\u017Fam.{tag}@example.com", "Sam Stored");
-
-        var answer = await ExpectAsync(HttpStatusCode.Created, InviteAsync(d, InviteBody(d, $"sam.{tag}@example.com", "Sam Typed")));
-        Assert.NotEqual(stored, answer.Body.GetProperty("person").GetProperty("id").GetGuid());
         AssertNoServerError();
     }
 
@@ -432,7 +412,7 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         Assert.Equal(2, _deadlock.Inserts.Count);
         Assert.All(_deadlock.Inserts, ids => Assert.Contains(id, ids));
         Assert.Single(await DealershipPeopleWithAsync(d.TenantId, address));
-        AssertStoredBothWays((await UserAsync(d.TenantId, id))!);
+        AssertStoredEncrypted((await UserAsync(d.TenantId, id))!);
         Assert.Equal(1, Convert.ToInt32(await Db.ScalarAsync(Sql.AdminConnectionString,
             "SELECT COUNT(*) FROM [identity].Invite WHERE UserId = @u", ("@u", id))));
         // The retried row decrypts to what was typed (the ciphertext is bound to the id it was inserted with).
@@ -445,10 +425,11 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         await ExpectAsync(HttpStatusCode.TooManyRequests, InviteAsync(d, InviteBody(d, NewAddress("over"), "Over Limit")));
     }
 
+    /// <summary>The people of the dealership whose address is <paramref name="address"/> exactly (as the directory reads it).</summary>
     private async Task<List<Guid>> DealershipPeopleWithAsync(Guid tenantId, string address)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
-        return await db.Set<User>().Where(u => u.Email == address).Select(u => u.Id).ToListAsync();
+        return [.. (await TestPeople.Directory(Sql).AllAsync(db, default)).Where(p => p.Email == address).Select(p => p.Id)];
     }
 
     /// <summary>A real SqlException 1205 (they cannot be constructed): two sessions deadlocking on two people of the dealership.</summary>
@@ -571,44 +552,15 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
             WHERE Id = @u
             """, ("@u", id)));
 
+        var storedName = (await UserAsync(d.TenantId, id))!.DisplayNameEncrypted;
         await ExpectAsync(HttpStatusCode.ServiceUnavailable, UpdateAsync(d, id, "Bro Renamed"), "service-unavailable");
-        Assert.Equal("Bro Ken", (await UserAsync(d.TenantId, id))!.DisplayName);
+        Assert.Equal(storedName, (await UserAsync(d.TenantId, id))!.DisplayNameEncrypted);
         // A roles-only change: the edit form posts back the name the page shows (Task 4: the directory's, here the placeholder), so the
         // name is not changed and the stored values are not needed: the change goes through.
         var answer = await ExpectAsync(HttpStatusCode.OK, UpdateAsync(d, id, PeopleDirectory.UnavailableName));
         Assert.Equal(PeopleDirectory.UnavailableName, answer.Body.GetProperty("displayName").GetString());
-        Assert.Equal("Bro Ken", (await UserAsync(d.TenantId, id))!.DisplayName);
+        Assert.Equal(storedName, (await UserAsync(d.TenantId, id))!.DisplayNameEncrypted);
         AssertNoServerError();
-    }
-
-    // ---------------------------------------------------------------- invitations across the change
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task An_invitation_created_by_the_old_procedure_is_accepted_after_this_change(bool converted)
-    {
-        var d = await DealershipAsync();
-        var address = NewAddress("olda");
-        var id = converted ? await TestPeople.AddAsync(Sql, d.TenantId, address, "Old Invite") : await AddPlainAsync(d.TenantId, address, "Old Invite");
-        byte[] raw;
-        await using (var conn = await Db.OpenAsync(Sql.AppConnectionString, d.TenantId))
-        await using (var command = new SqlCommand("[identity].usp_CreateInvite", conn) { CommandType = CommandType.StoredProcedure })
-        {
-            command.Parameters.AddWithValue("@UserId", id);
-            var token = command.Parameters.Add(new SqlParameter("@RawToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
-            await command.ExecuteNonQueryAsync();
-            raw = (byte[])token.Value;
-        }
-        Assert.Null(await InviteFingerprintAsync(id));
-
-        await ExpectAsync(HttpStatusCode.NoContent, AcceptAsync(Base64Url.EncodeToString(raw)));
-
-        var user = (await UserAsync(d.TenantId, id))!;
-        Assert.Equal(UserStatus.Active, user.Status);
-        await using var scope = _api.Services.CreateAsyncScope();
-        var account = await scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<IdentityAccount>>().FindByEmailAsync(address);
-        Assert.Equal(account!.Id.ToString("D"), user.IdentityProviderSubject);
     }
 
     // ---------------------------------------------------------------- creating a dealership
@@ -627,8 +579,9 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
     private async Task<int> TenantsNamedAsync(string name) =>
         Convert.ToInt32(await Db.ScalarAsync(Sql.PlatformConnectionString, "SELECT COUNT(*) FROM platform.Tenant WHERE Name = @n", ("@n", name)));
 
-    private async Task<int> InvitesToAsync(string address) =>
-        Convert.ToInt32(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT COUNT(*) FROM [identity].Invite WHERE Email = @e", ("@e", address)));
+    /// <summary>Every invitation of every dealership (they no longer hold an address to search by).</summary>
+    private async Task<int> InvitationsAsync() =>
+        Convert.ToInt32(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT COUNT(*) FROM [identity].Invite"));
 
     [Fact]
     public async Task A_new_dealerships_first_administrator_is_encrypted_at_birth_and_its_keys_exist_before_the_dealership_row()
@@ -636,6 +589,7 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         var op = await OperatorAsync();
         var address = NewAddress("pat");
         var name = "Born Encrypted " + Guid.NewGuid().ToString("N")[..8];
+        var invitations = await InvitationsAsync();
 
         // The key-encryption key unreachable: 503, and nothing exists afterwards: the keys come first, before any dealership row.
         _kek.Unavailable = true;
@@ -648,15 +602,16 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
             _kek.Unavailable = false;
         }
         Assert.Equal(0, await TenantsNamedAsync(name));
-        Assert.Equal(0, await InvitesToAsync(address));
+        Assert.Equal(invitations, await InvitationsAsync());
 
         var created = await ExpectAsync(HttpStatusCode.Created, SendAsync(op.Client, HttpMethod.Post, "/ops/tenants", NewTenantBody(name, " " + address + " ")));
         var tenantId = created.Body.GetProperty("tenantId").GetGuid();
         var adminId = created.Body.GetProperty("adminUserId").GetGuid();
 
         var user = (await UserAsync(tenantId, adminId))!;
-        Assert.Equal((address, "Pat \u00d6mer", UserStatus.Invited), (user.Email, user.DisplayName, user.Status));
-        AssertStoredBothWays(user);
+        Assert.Equal(UserStatus.Invited, user.Status);
+        Assert.Equal(("", ""), await PlainColumnsAsync(tenantId, adminId)); // usp_CreateTenantV2 is no longer given the plain values
+        AssertStoredEncrypted(user);
         var person = await DecryptedAsync(tenantId, adminId);
         Assert.Equal((address, "Pat \u00d6mer"), (person.Email, person.DisplayName));
         Assert.Equal(await TestPeople.Fingerprints(Sql).OfAsync(tenantId, address, default), user.EmailFingerprint);
@@ -680,12 +635,13 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         var op = await OperatorAsync();
         var address = NewAddress("nob");
         var name = "Never Born " + Guid.NewGuid().ToString("N")[..8];
+        var invitations = await InvitationsAsync();
 
         // usp_CreateTenantV2 refuses the unknown time zone (50062) after the keys were made: 400, one transaction rolled back.
         await ExpectAsync(HttpStatusCode.BadRequest, SendAsync(op.Client, HttpMethod.Post, "/ops/tenants", NewTenantBody(name, address, "Not A Zone")), "validation-failed");
 
         Assert.Equal(0, await TenantsNamedAsync(name));
-        Assert.Equal(0, await InvitesToAsync(address));
+        Assert.Equal(invitations, await InvitationsAsync());
     }
 
     // ---------------------------------------------------------------- validation

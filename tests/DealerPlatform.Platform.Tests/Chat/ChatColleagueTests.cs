@@ -228,7 +228,7 @@ public sealed class ChatColleagueTests : IAsyncLifetime
 
     /// <summary>
     /// Active people of the dealership whose names sort differently under different comparers (hyphen, apostrophe, case, accents); every other
-    /// one converted with its plain name drifted to a value that sorts elsewhere, the rest plain only (not converted yet).
+    /// one with its plain name column holding a value that sorts elsewhere (never read: Task 7), the rest with the empty default.
     /// </summary>
     private async Task<Dictionary<Guid, string>> ColleagueNamesAsync(Guid tenantId, int count)
     {
@@ -237,16 +237,10 @@ public sealed class ChatColleagueTests : IAsyncLifetime
         for (var i = 0; i < count; i++)
         {
             var name = $"{stems[i % stems.Length]} {i / stems.Length}";
+            var id = await TestPeople.AddAsync(Sql, tenantId, NewAddress("conv"), name, UserStatus.Active);
             if (i % 2 == 0)
-            {
-                var id = await TestPeople.AddAsync(Sql, tenantId, NewAddress("conv"), name, UserStatus.Active);
                 await TestPeople.DriftPlainNameAsync(Sql, tenantId, id, $"Drifted {count - i:D4}");
-                names[id] = name;
-            }
-            else
-            {
-                names[await TestPeople.AddPlainAsync(Sql, tenantId, NewAddress("plain"), name, UserStatus.Active)] = name;
-            }
+            names[id] = name;
         }
         return names;
     }
@@ -261,7 +255,7 @@ public sealed class ChatColleagueTests : IAsyncLifetime
         })).Select(p => (p.Key, p.Value))];
 
     [Fact]
-    public async Task Colleagues_are_in_name_order_for_converted_and_plain_people_alike()
+    public async Task Colleagues_are_in_name_order_whatever_the_plain_name_column_holds()
     {
         var d = await DealershipAsync(1);
         var names = await ColleagueNamesAsync(d.TenantId, 12);

@@ -157,8 +157,11 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         var user = Assert.Single(users);
         var userId = (Guid)user[0]!;
         Assert.Equal(userId, adminUserId); // the response names the invited administrator
-        Assert.Equal(adminEmail, user[1]);
-        Assert.Equal("Pat Admin", user[2]);
+        // People data encryption Task 7: stored encrypted only (the plain columns keep their empty defaults); read through the directory.
+        Assert.Equal(("", ""), ((string)user[1]!, (string)user[2]!));
+        await using (var tenantDb = TenantScope.Create(Sql, t))
+            Assert.Equal(new DealerPlatform.Security.People.Person(userId, "Pat Admin", adminEmail, true),
+                await TestPeople.Directory(Sql).PersonOfAsync(tenantDb, userId, default));
         Assert.Equal("Invited", user[3]);
         Assert.Null(user[4]);
 
@@ -682,16 +685,20 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
 
     private static async Task CreateTenantProcAsync(SqlConnection connection)
     {
-        // Hand-built on purpose: the superseded procedure itself (still callable until Task 7), not the endpoint.
-        await using var cmd = new SqlCommand("platform.usp_CreateTenant", connection) { CommandType = CommandType.StoredProcedure };
+        // Hand-built on purpose: the procedure itself, not the endpoint (people data encryption Task 7: the successor; its predecessor
+        // usp_CreateTenant refuses every call). Made-up ciphertext: these checks never get as far as storing it.
+        await using var cmd = new SqlCommand("platform.usp_CreateTenantV2", connection) { CommandType = CommandType.StoredProcedure };
+        cmd.Parameters.AddWithValue("@TenantId", Guid.NewGuid());
+        cmd.Parameters.AddWithValue("@AdminUserId", Guid.NewGuid());
         cmd.Parameters.AddWithValue("@Name", "Proc " + Guid.NewGuid().ToString("N")[..8]);
         cmd.Parameters.AddWithValue("@PlanCode", "crm");
         cmd.Parameters.AddWithValue("@RooftopName", "Main");
         cmd.Parameters.AddWithValue("@DealerCode", "P1");
         cmd.Parameters.AddWithValue("@TimeZone", "UTC");
-        cmd.Parameters.AddWithValue("@AdminEmail", TestSignIn.NewEmail());
-        cmd.Parameters.AddWithValue("@AdminDisplayName", "Proc Admin");
-        cmd.Parameters.Add(new SqlParameter("@TenantId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
+        cmd.Parameters.Add(new SqlParameter("@AdminEmailEncrypted", SqlDbType.VarBinary, -1) { Value = new byte[40] });
+        cmd.Parameters.Add(new SqlParameter("@AdminDisplayNameEncrypted", SqlDbType.VarBinary, -1) { Value = new byte[30] });
+        cmd.Parameters.AddWithValue("@AdminEncryptionKeyId", "dek-test");
+        cmd.Parameters.Add(new SqlParameter("@AdminEmailFingerprint", SqlDbType.Binary, 32) { Value = new byte[32] });
         cmd.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
         await cmd.ExecuteNonQueryAsync();
     }

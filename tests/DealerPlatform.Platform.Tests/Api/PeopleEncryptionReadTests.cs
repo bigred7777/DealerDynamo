@@ -21,8 +21,8 @@ using Microsoft.Extensions.Logging;
 namespace DealerPlatform.Platform.Tests.Api;
 
 /// <summary>
-/// People data encryption, Task 4: the readers of part one read names and addresses through the people directory (decrypted when a person
-/// is converted, the plain columns otherwise) and order lists in the application (<see cref="PeopleDirectory.NameOrder"/>): the dealer's
+/// People data encryption, Task 4: the readers of part one read names and addresses through the people directory (decrypted; since Task 7
+/// the plain columns are never read) and order lists in the application (<see cref="PeopleDirectory.NameOrder"/>): the dealer's
 /// People list and the person in every People answer, <c>/api/me</c>, the staff console's people list and pending administrators, and the
 /// invitation and security-notice emails. A person whose values do not decrypt is "Name unavailable" and nothing is sent to them; the rest
 /// are intact; the number of statements does not grow with the number of people. Names and addresses are made up (example.com).
@@ -97,16 +97,15 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         return id;
     }
 
-    /// <summary>A person written only in the plain columns (not converted yet), Invited, a pending administrator.</summary>
-    private async Task<Guid> PlainAsync(Dealership d, string name, string? email = null)
+    /// <summary>
+    /// A person with the given address, Invited, a pending administrator, whose plain columns keep their empty defaults (until Task 7 this
+    /// helper made a person not converted yet; since Task 7 every person is converted).
+    /// </summary>
+    private async Task<Guid> WithAddressAsync(Dealership d, string name, string email)
     {
-        await using var db = TenantScope.Create(Sql, d.TenantId);
-        // Hand-built on purpose: a plain-only row is what this helper makes.
-        var user = new User { Id = PeopleWriter.NewId(), TenantId = d.TenantId, Email = email ?? NewAddress("plain"), DisplayName = name, Status = UserStatus.Invited };
-        db.Add(user);
-        db.Add(new UserRooftopRole { TenantId = d.TenantId, UserId = user.Id, RooftopId = d.Main, RoleId = d.GroupAdmin });
-        await db.SaveChangesAsync();
-        return user.Id;
+        var id = await TestPeople.AddAsync(Sql, d.TenantId, email, name);
+        await AssignAsync(d.TenantId, id, d.GroupAdmin, d.Main);
+        return id;
     }
 
     private async Task ExecAsync(Guid tenantId, string sql, params (string, object)[] args)
@@ -124,9 +123,8 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         ExecAsync(tenantId, "UPDATE platform.[User] SET DisplayName = @n WHERE Id = @id", ("@n", plain), ("@id", userId));
 
     /// <summary>
-    /// A mix of names whose order differs between comparers: letter case, a hyphen, an apostrophe, accents, numbers. Half converted, half
-    /// plain-only; every converted one's plain name drifted to a value that sorts elsewhere, so only a read of the encrypted name gives the
-    /// expected order.
+    /// A mix of names whose order differs between comparers: letter case, a hyphen, an apostrophe, accents, numbers. Every other person's plain
+    /// name column holds a value that sorts elsewhere, the rest the empty default, so only a read of the encrypted name gives the expected order.
     /// </summary>
     private async Task<Dictionary<Guid, string>> SeedNamesAsync(Dealership d, int count)
     {
@@ -135,16 +133,10 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         for (var i = 0; i < count; i++)
         {
             var name = $"{stems[i % stems.Length]} {i % 7}";
+            var id = await ConvertedAsync(d, name);
             if (i % 2 == 0)
-            {
-                var id = await ConvertedAsync(d, name);
                 await DriftPlainNameAsync(d.TenantId, id, $"Drifted {count - i:D4}");
-                names[id] = name;
-            }
-            else
-            {
-                names[await PlainAsync(d, name)] = name;
-            }
+            names[id] = name;
         }
         return names;
     }
@@ -208,10 +200,10 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
             ("@t", tenantId), ("@u", userId))).Select(r => (string)r[0]!)];
     }
 
-    // ---------------------------------------------------------------- name order, converted and plain alike
+    // ---------------------------------------------------------------- name order, whatever the plain name column holds
 
     [Fact]
-    public async Task Names_come_back_in_name_order_for_converted_and_plain_people_alike_on_the_People_list()
+    public async Task Names_come_back_in_name_order_whatever_the_plain_name_column_holds_on_the_People_list()
     {
         var d = await DealershipAsync();
         var names = await SeedNamesAsync(d, 200);
@@ -224,7 +216,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Names_come_back_in_name_order_for_converted_and_plain_people_alike_on_the_staff_list()
+    public async Task Names_come_back_in_name_order_whatever_the_plain_name_column_holds_on_the_staff_list()
     {
         var d = await DealershipAsync();
         var names = await SeedNamesAsync(d, 200);
@@ -236,7 +228,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Names_come_back_in_name_order_for_converted_and_plain_people_alike_among_pending_administrators()
+    public async Task Names_come_back_in_name_order_whatever_the_plain_name_column_holds_among_pending_administrators()
     {
         var d = await DealershipAsync();
         var names = await SeedNamesAsync(d, 200);
@@ -321,7 +313,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var broken = await ConvertedAsync(d, "Bri Broken");
         var fine = await ConvertedAsync(d, "Fay Fine");
         var plainAddress = NewAddress("pat");
-        var plain = await PlainAsync(d, "Pat Plain", plainAddress);
+        var plain = await WithAddressAsync(d, "Pat Plain", plainAddress);
         await BreakAsync(d.TenantId, broken);
 
         var list = (await GetAsync(d.Admin.Client, "/api/admin/people")).EnumerateArray().ToDictionary(p => p.GetProperty("id").GetGuid());
@@ -356,7 +348,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var convertedAddress = NewAddress("cora");
         await AssignAsync(d.TenantId, await TestPeople.AddAsync(Sql, d.TenantId, convertedAddress, "Cora Converted"), d.Salesperson, d.Main);
         var plainAddress = NewAddress("pia");
-        await PlainAsync(d, "Pia Plain", plainAddress);
+        await WithAddressAsync(d, "Pia Plain", plainAddress);
 
         var list = await StaffGetAsync($"/ops/tenants/{d.TenantId}/people");
         Assert.All(list.EnumerateArray(), p => Assert.Equal(["displayName", "isAdministrator", "joined", "state", "userId"],
@@ -379,18 +371,6 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         Assert.Equal(("Name unavailable", ""), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
         Assert.Equal(d.Admin.UserId, me.GetProperty("userId").GetGuid());
         Assert.True(me.GetProperty("isTenantAdmin").GetBoolean());
-    }
-
-    [Fact]
-    public async Task Me_of_a_plain_only_person_reads_the_plain_columns()
-    {
-        var d = await DealershipAsync();
-        await ExecAsync(d.TenantId, """
-            UPDATE platform.[User] SET EmailEncrypted = NULL, DisplayNameEncrypted = NULL, EncryptionKeyId = NULL, EmailFingerprint = NULL,
-                DisplayName = N'Ada Plainly' WHERE Id = @id
-            """, ("@id", d.Admin.UserId));
-        var me = await GetAsync(d.Admin.Client, "/api/me");
-        Assert.Equal(("Ada Plainly", d.Admin.Email), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
     }
 
     // ---------------------------------------------------------------- the key-encryption key cannot be reached
@@ -429,21 +409,6 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         _api.Time.Advance(DataKeyStore.UnavailableWindow);
         me = await GetAsync(d.Admin.Client, "/api/me");
         Assert.Equal(("Ada Admin", d.Admin.Email), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
-    }
-
-    [Fact]
-    public async Task Me_of_a_plain_only_person_is_unchanged_when_the_key_encryption_key_cannot_be_reached()
-    {
-        var d = await DealershipAsync();
-        await ExecAsync(d.TenantId, """
-            UPDATE platform.[User] SET EmailEncrypted = NULL, DisplayNameEncrypted = NULL, EncryptionKeyId = NULL, EmailFingerprint = NULL
-            WHERE Id = @id
-            """, ("@id", d.Admin.UserId));
-        _kek.Unavailable = true;
-
-        var me = await GetAsync(d.Admin.Client, "/api/me");
-        Assert.Equal(("Ada Admin", d.Admin.Email), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
-        Assert.DoesNotContain(_api.Logs.Entries, e => e.Category == typeof(MeEndpoints).FullName && e.Level == LogLevel.Warning);
     }
 
     /// <summary>
@@ -605,14 +570,20 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var id = await TestPeople.AddAsync(Sql, d.TenantId, NewAddress("uri"), "Uri Unread");
         await AssignAsync(d.TenantId, id, d.Salesperson, d.Main);
         await BreakAsync(d.TenantId, id);
+        var storedName = await StoredNameAsync(d.TenantId, id);
 
         // The edit form posts back the name it shows.
         var body = await ExpectAsync(HttpStatusCode.OK, SendAsync(d.Admin.Client, HttpMethod.Put, $"/api/admin/people/{id}",
             new { displayName = "Name unavailable", administrator = true, assignments = Array.Empty<object>() }));
         Assert.Equal(("Name unavailable", true), (body.GetProperty("displayName").GetString(), body.GetProperty("isAdministrator").GetBoolean()));
         Assert.Equal(["People:MadeAdministrator", "People:RolesChanged"], (await PeopleActionsAsync(d.TenantId, id)).Order(StringComparer.Ordinal));
-        await using var db = TenantScope.Create(Sql, d.TenantId);
-        Assert.Equal("Uri Unread", await db.Set<User>().Where(u => u.Id == id).Select(u => u.DisplayName).SingleAsync());
+        Assert.Equal(storedName, await StoredNameAsync(d.TenantId, id)); // the encrypted name was not written again
+    }
+
+    private async Task<byte[]> StoredNameAsync(Guid tenantId, Guid id)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await db.Set<User>().Where(u => u.Id == id).Select(u => u.DisplayNameEncrypted).SingleAsync();
     }
 
     // ---------------------------------------------------------------- interceptors

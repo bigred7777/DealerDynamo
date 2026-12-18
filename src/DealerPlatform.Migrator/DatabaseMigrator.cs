@@ -32,22 +32,33 @@ public static class DatabaseMigrator
     /// (<see cref="PeopleBackfill.IsNeededAsync"/>) and, when key settings are given, whether Unicode normalisation composes, the key-encryption
     /// key is usable and existing dealership keys unwrap; (2) the platform migrations up to and including <c>PeopleEncryptedColumns</c>, only
     /// when it is pending (a target behind the database would migrate down); (3) the backfill, whenever the key can be used (it also repairs
-    /// converted rows that drifted, see <see cref="PeopleBackfill.PlainValuesAreTheTruthAsync"/>); (4) the remaining platform migrations, the
-    /// account migrations, repeatables, policies and grants. The backfill's result is returned (null when it did not run); an incomplete
-    /// backfill does not stop step (4). The key is needed only when someone needs converting: with nobody to convert and no key settings
-    /// (<paramref name="getEnvironmentVariable"/> null), nothing about people is done; with settings that cannot be used, one line says the drift
-    /// check was skipped.
+    /// converted rows that drifted from the plain values); (4) the remaining platform migrations, the account migrations, repeatables,
+    /// policies and grants. The backfill's result is returned (null when it did not run). The key is needed only when someone needs
+    /// converting: with nobody to convert and no key settings (<paramref name="getEnvironmentVariable"/> null), nothing about people is done;
+    /// with settings that cannot be used, one line says the drift check was skipped.
+    /// </para>
+    /// <para>
+    /// People data encryption Task 7 (rollout step (c), ruling of 17 Dec 2026): when the backfill leaves anyone unconverted while
+    /// <c>PeopleEncryptedRequired</c> is pending, the run stops right after the backfill with <see cref="PeopleBackfill.StepCRefusedException"/>:
+    /// nothing of step (c) and nothing after it (no account migrations, no repeatables, no policies, no grants) is applied, so the build still
+    /// running against this database keeps its procedures. The migration's own guard (error 50160) stays as the backstop. Once step (c) is
+    /// applied (<see cref="PeopleBackfill.StepCAppliedAsync"/>) no people work is done at all and no key is needed.
     /// </para>
     /// </summary>
     /// <exception cref="InvalidOperationException">People need converting and <paramref name="getEnvironmentVariable"/> is null.</exception>
     /// <exception cref="PeopleBackfill.KeyUnusableException">People need converting and the key-encryption key, the existing keys or Unicode
     /// normalisation cannot be used. Nothing was changed.</exception>
+    /// <exception cref="PeopleBackfill.StepCRefusedException">The backfill left people unconverted and step (c) is pending: the run stopped
+    /// after the backfill.</exception>
     public static Task<PeopleBackfill.Result?> MigrateAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable = null,
         TextWriter? output = null, CancellationToken ct = default) =>
         MigrateAsync(adminConnectionString, getEnvironmentVariable, output, ct, compose: null, wrapKek: null);
 
     /// <summary>The migration that adds the encrypted people columns: the backfill runs right after it.</summary>
     public const string PeopleEncryptedColumnsMigration = "20261214152801_PeopleEncryptedColumns";
+
+    /// <summary>Rollout step (c): the people columns become required (guarded). Not applied while the backfill leaves anyone unconverted.</summary>
+    public const string PeopleEncryptedRequiredMigration = "20261217232834_PeopleEncryptedRequired";
 
     /// <inheritdoc cref="MigrateAsync(string, Func{string, string?}?, TextWriter?, CancellationToken)"/>
     /// <param name="compose">Test seam: Unicode normalisation as this runtime does it (see <see cref="PeopleSetup.UnicodeNormalizationProblem"/>).</param>
@@ -57,10 +68,21 @@ public static class DatabaseMigrator
     {
         output ??= TextWriter.Null;
         var needed = await PeopleBackfill.IsNeededAsync(adminConnectionString, ct);
+        bool stepC;
+        await using (var conn = new SqlConnection(adminConnectionString))
+        {
+            await conn.OpenAsync(ct);
+            stepC = await PeopleBackfill.StepCAppliedAsync(conn, ct);
+        }
+
         MigratorPeople? people = null;
         try
         {
-            if (getEnvironmentVariable is null)
+            if (stepC)
+            {
+                // Rollout step (c) is applied: nobody can be unconverted and nothing is compared with the plain columns. No people work, no key.
+            }
+            else if (getEnvironmentVariable is null)
             {
                 if (needed)
                     throw new InvalidOperationException(
@@ -96,15 +118,20 @@ public static class DatabaseMigrator
             var options = new DbContextOptionsBuilder<PlatformDbContext>()
                 .UseSqlServer(adminConnectionString)
                 .Options;
+            bool stepCPending;
             await using (var db = new PlatformDbContext(options, new NullTenantContext()))
             {
-                if ((await db.Database.GetPendingMigrationsAsync(ct)).Contains(PeopleEncryptedColumnsMigration))
+                var pending = (await db.Database.GetPendingMigrationsAsync(ct)).ToList();
+                if (pending.Contains(PeopleEncryptedColumnsMigration))
                     await db.GetService<IMigrator>().MigrateAsync(PeopleEncryptedColumnsMigration, ct);
+                stepCPending = pending.Contains(PeopleEncryptedRequiredMigration);
             }
 
             PeopleBackfill.Result? result = null;
             if (people is not null)
                 result = await PeopleBackfill.RunAsync(adminConnectionString, people, output, ct);
+            if (stepCPending && result is { Complete: false })
+                throw new PeopleBackfill.StepCRefusedException(result);
 
             await using (var db = new PlatformDbContext(options, new NullTenantContext()))
                 await db.Database.MigrateAsync(ct);

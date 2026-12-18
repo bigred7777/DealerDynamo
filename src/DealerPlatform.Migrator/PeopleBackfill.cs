@@ -31,10 +31,16 @@ namespace DealerPlatform.Migrator;
 /// </para>
 /// <para>
 /// What a row gets: one not converted, or half converted (some but not all of the four encrypted columns: unreadable to the application),
-/// is written from the plain values: both fields encrypted under the active data key, and the fingerprint. While the plain values are the
-/// truth (<see cref="PlainValuesAreTheTruthAsync"/>), a converted row whose decrypted name or address differs from the plain one, which does
-/// not decrypt, or whose fingerprint does not match, is written again from the plain values the same way (an older build renamed the person
-/// in the plain column only). Afterwards such rows are only reported.
+/// is written from the plain values: both fields encrypted under the active data key, and the fingerprint. A converted row whose decrypted
+/// name or address differs from the plain one, which does not decrypt, or whose fingerprint does not match, is written again from the plain
+/// values the same way (an older build renamed the person in the plain column only): before step (c) the plain values are the truth.
+/// </para>
+/// <para>
+/// People data encryption Task 7: once rollout step (c) is applied (<see cref="StepCAppliedAsync"/>: the fingerprint is NOT NULL), nobody can
+/// be unconverted and the application no longer writes the plain columns (a person created afterwards has empty ones, a person renamed
+/// afterwards keeps a stale plain name). From then on the migrator does no people work at all (<see cref="IsNeededAsync"/> is false and the
+/// run is not started), and <c>--verify-people</c> checks decryption, fingerprints and collisions without comparing anything with the plain
+/// columns.
 /// </para>
 /// <para>
 /// Keys: a dealership without a data key or a fingerprint key gets them on first use (outside the lock). A dealership whose existing keys do
@@ -55,9 +61,6 @@ public static class PeopleBackfill
 
     /// <summary>The collation the recorded address rules hold under (<c>AddressIndexVectors</c>); <c>--verify-people</c> reports any other.</summary>
     public const string ExpectedCollation = "SQL_Latin1_General_CP1_CI_AS";
-
-    /// <summary>The plain unique index on (TenantId, Email): see <see cref="PlainValuesAreTheTruthAsync"/>.</summary>
-    public const string PlainAddressIndex = "IX_User_TenantId_Email";
 
     /// <summary>A person of a dealership the backfill reports (ids only).</summary>
     public sealed record Collision(Guid TenantId, Guid UserId);
@@ -84,9 +87,6 @@ public static class PeopleBackfill
 
         public IReadOnlyList<Skipped> SkippedDealerships { get; init; } = [];
 
-        /// <summary>Converted people whose values differ from the plain ones once the plain values are no longer the truth: reported only.</summary>
-        public IReadOnlyList<Collision> DriftReported { get; init; } = [];
-
         /// <summary>The key-encryption key became unreachable: the run stopped at once.</summary>
         public bool Stopped { get; init; }
 
@@ -100,6 +100,9 @@ public static class PeopleBackfill
         public required string DatabaseCollation { get; init; }
         public required string EmailCollation { get; init; }
         public bool ColumnsMissing { get; init; }
+
+        /// <summary>Rollout step (c) is applied: nothing is compared with the plain columns, and their collation does not matter.</summary>
+        public bool StepCApplied { get; init; }
         public int Dealerships { get; init; }
         public int People { get; init; }
         public int Converted { get; init; }
@@ -120,7 +123,7 @@ public static class PeopleBackfill
 
         public bool Clean =>
             !ColumnsMissing
-            && DatabaseCollation == ExpectedCollation && EmailCollation == ExpectedCollation
+            && DatabaseCollation == ExpectedCollation && (StepCApplied || EmailCollation == ExpectedCollation)
             && Unconverted.Count == 0 && HalfConverted.Count == 0 && NameDrift.Count == 0 && AddressDrift.Count == 0
             && Unreadable.Count == 0 && FingerprintMismatch.Count == 0 && Collisions.Count == 0 && Unconvertible.Count == 0
             && KeysDoNotUnwrap.Count == 0;
@@ -129,21 +132,33 @@ public static class PeopleBackfill
     /// <summary>The key-encryption key (or Unicode normalisation) cannot be used and people need converting: nothing was changed (exit code 4).</summary>
     public sealed class KeyUnusableException(string message) : InvalidOperationException(message);
 
+    /// <summary>
+    /// People data encryption Task 7: the backfill left people unconverted while rollout step (c) (<c>PeopleEncryptedRequired</c>) is still to
+    /// be applied, so the migrator stopped right after the backfill: nothing of step (c) and nothing after it was applied (exit code 5).
+    /// </summary>
+    public sealed class StepCRefusedException(Result result) : InvalidOperationException(
+        $"Rollout step (c) of people data encryption was not applied: the people backfill is incomplete ({result.NotConverted} person(s) still not "
+        + "converted, see above). Nothing after the backfill was migrated. Resolve the problems listed above and run the migrator again.")
+    {
+        public Result Result { get; } = result;
+    }
+
     /// <summary>The application's People lock of a dealership (<c>AdminEndpoints.PeopleLockResource</c>, restated: the migrator does not reference the API).</summary>
     public static string PeopleLockResource(Guid tenantId) => $"platform.People:{tenantId:N}";
 
     // ---------------------------------------------------------------- is it needed
 
     /// <summary>
-    /// True when <c>platform.User</c> still has its plain <c>Email</c> column and some dealership has a person who is not converted or is half
-    /// converted. On a database from before step (a) (no encrypted columns yet) every person counts. Changes nothing.
+    /// True when <c>platform.User</c> still has its plain <c>Email</c> column, rollout step (c) is not applied, and some dealership has a person
+    /// who is not converted or is half converted. On a database from before step (a) (no encrypted columns yet) every person counts. Changes
+    /// nothing.
     /// </summary>
     public static async Task<bool> IsNeededAsync(string adminConnectionString, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(adminConnectionString);
         await using var conn = new SqlConnection(adminConnectionString);
         await conn.OpenAsync(ct);
-        if (await ScalarAsync(conn, null, "SELECT COL_LENGTH(N'platform.User', N'Email')", ct) is null)
+        if (await ScalarAsync(conn, null, "SELECT COL_LENGTH(N'platform.User', N'Email')", ct) is null || await StepCAppliedAsync(conn, ct))
             return false;
         var converting = await HasEncryptedColumnsAsync(conn, ct);
         var sql = converting
@@ -249,7 +264,8 @@ public static class PeopleBackfill
         var run = new Run(people, output);
         await using var conn = new SqlConnection(adminConnectionString);
         await conn.OpenAsync(ct);
-        run.PlainIsTruth = await PlainValuesAreTheTruthAsync(conn, ct);
+        if (await StepCAppliedAsync(conn, ct))
+            throw new InvalidOperationException("Rollout step (c) is applied: there is nobody to convert, and the plain columns are no longer the truth.");
         run.FingerprintTable = true;
         var tenants = await TenantsAsync(adminConnectionString, ct);
         try
@@ -282,7 +298,6 @@ public static class PeopleBackfill
             NotConverted = notConverted,
             Unconvertible = run.Unconvertible,
             SkippedDealerships = run.SkippedDealerships,
-            DriftReported = run.DriftReported,
             Stopped = run.Stopped,
         };
         await WriteSummaryAsync(output, result, tenants.Count, clock.Elapsed);
@@ -303,10 +318,6 @@ public static class PeopleBackfill
         if (result.Unconvertible.Count > 0)
             await output.WriteLineAsync(
                 $"People backfill: {result.Unconvertible.Count} person(s) have an address that has no fingerprint (empty or ill-formed Unicode) and were left as they were (see the dealership lines above).");
-        if (result.DriftReported.Count > 0)
-            await output.WriteLineAsync(
-                $"People backfill: {result.DriftReported.Count} converted person(s) differ from the plain columns; the plain columns are no longer the truth, so nothing was changed: "
-                + string.Join(", ", result.DriftReported.Select(c => $"{c.TenantId}/{c.UserId}")) + ".");
         await output.WriteLineAsync(
             $"People backfill: {result.Dealerships} of {dealerships} dealerships visited, {result.Converted} converted, {result.Repaired} repaired, "
             + $"{result.Collisions.Count} collisions, {result.Unconvertible.Count} without a fingerprint, {result.SkippedDealerships.Count} dealerships skipped, "
@@ -338,7 +349,6 @@ public static class PeopleBackfill
     /// <summary>The state of one run.</summary>
     private sealed class Run(MigratorPeople people, TextWriter output)
     {
-        public bool PlainIsTruth;
         public bool FingerprintTable;
         public bool Stopped;
         public int Dealerships;
@@ -348,7 +358,6 @@ public static class PeopleBackfill
         public readonly List<Collision> Collisions = [];
         public readonly List<Collision> Unconvertible = [];
         public readonly List<Skipped> SkippedDealerships = [];
-        public readonly List<Collision> DriftReported = [];
 
         public async Task DealershipAsync(SqlConnection conn, Guid tenantId, CancellationToken ct)
         {
@@ -526,17 +535,6 @@ public static class PeopleBackfill
                 }
                 else if (await NeedsRewriteAsync(dealership, row, ct))
                 {
-                    if (!PlainIsTruth)
-                    {
-                        if (!dealership.Reported.Contains(row.Id))
-                        {
-                            dealership.Reported.Add(row.Id);
-                            DriftReported.Add(new Collision(tenantId, row.Id));
-                        }
-
-                        continue;
-                    }
-
                     repair = true;
                 }
                 else
@@ -701,9 +699,10 @@ public static class PeopleBackfill
 
     /// <summary>
     /// Read only (<c>--verify-people</c>): for every person of every dealership, whether it is converted, whether the decrypted values equal the
-    /// plain ones (while the plain values are the truth) and the stored fingerprint the recomputed one; addresses the fingerprint treats as
-    /// one; dealerships whose keys do not unwrap; key rows whose dealership does not exist (counted: row-level security hides their ids);
-    /// the database and address collation. Never creates a key. Prints ids and counts only.
+    /// plain ones (only before rollout step (c): afterwards the plain columns are not read) and the stored fingerprint the recomputed one;
+    /// addresses the fingerprint treats as one; dealerships whose keys do not unwrap; key rows whose dealership does not exist (counted:
+    /// row-level security hides their ids); the database collation, and before step (c) the address column's. Never creates a key. Prints
+    /// ids and counts only.
     /// </summary>
     public static async Task<Verification> VerifyAsync(string adminConnectionString, MigratorPeople people, TextWriter output, CancellationToken ct)
     {
@@ -713,9 +712,14 @@ public static class PeopleBackfill
         await using var conn = new SqlConnection(adminConnectionString);
         await conn.OpenAsync(ct);
         var databaseCollation = (string?)await ScalarAsync(conn, null, "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))", ct) ?? "";
-        var emailCollation = (string?)await ScalarAsync(conn, null,
-            "SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'Email'", ct) ?? "";
-        await output.WriteLineAsync($"Collation: database {databaseCollation}, addresses {emailCollation} (expected {ExpectedCollation}).");
+        var stepC = await StepCAppliedAsync(conn, ct);
+        var emailCollation = stepC
+            ? "(not compared)"
+            : (string?)await ScalarAsync(conn, null,
+                "SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'Email'", ct) ?? "";
+        await output.WriteLineAsync(stepC
+            ? $"Collation: database {databaseCollation} (expected {ExpectedCollation})."
+            : $"Collation: database {databaseCollation}, addresses {emailCollation} (expected {ExpectedCollation}).");
 
         var tenants = await TenantsAsync(adminConnectionString, ct);
         if (!await HasEncryptedColumnsAsync(conn, ct))
@@ -732,7 +736,9 @@ public static class PeopleBackfill
             return new Verification { DatabaseCollation = databaseCollation, EmailCollation = emailCollation, ColumnsMissing = true, Dealerships = tenants.Count, People = count };
         }
 
-        var plainIsTruth = await PlainValuesAreTheTruthAsync(conn, ct);
+        // Before step (c) the plain values are the truth and are compared; afterwards they are not even read (the application no longer writes
+        // them: a person created afterwards has empty ones, a person renamed afterwards a stale name).
+        var plainIsTruth = !stepC;
         var dataKeysBefore = await TotalRowsAsync(conn, "platform.TenantDataKey", ct);
         var fingerprintKeysBefore = await TotalRowsAsync(conn, "platform.TenantFingerprintKey", ct);
         int visibleDataKeys = 0, visibleFingerprintKeys = 0, total = 0, converted = 0;
@@ -750,8 +756,8 @@ public static class PeopleBackfill
                     keysDoNotUnwrap.Add(tenantId);
 
                 var rows = await QueryAsync(conn, null,
-                    """
-                    SELECT Id, Email, DisplayName, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, RowVersion
+                    (plainIsTruth ? "SELECT Id, Email, DisplayName," : "SELECT Id, N'' AS Email, N'' AS DisplayName,") + """
+                     EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, RowVersion
                     FROM platform.[User] WHERE TenantId = @t ORDER BY Id
                     """, ct,
                     r => new Row(r.GetGuid(0), r.GetString(1), r.GetString(2), Bytes(r, 3), Bytes(r, 4), r.IsDBNull(5) ? null : r.GetString(5),
@@ -763,7 +769,9 @@ public static class PeopleBackfill
                 foreach (var row in rows)
                 {
                     var state = StateOf(row);
-                    string address = row.Email;
+                    // The address the collision check groups by: the plain one before step (c), the decrypted one afterwards (none for a row
+                    // that does not decrypt: it is listed as such).
+                    string? address = plainIsTruth ? row.Email : null;
                     if (state == RowState.Unconverted)
                         unconverted.Add(new Collision(tenantId, row.Id));
                     else if (state == RowState.Half)
@@ -816,6 +824,8 @@ public static class PeopleBackfill
                         }
                     }
 
+                    if (address is null)
+                        continue;
                     try
                     {
                         var normalized = PeopleFingerprints.Normalize(address);
@@ -843,6 +853,7 @@ public static class PeopleBackfill
         {
             DatabaseCollation = databaseCollation,
             EmailCollation = emailCollation,
+            StepCApplied = stepC,
             Dealerships = tenants.Count,
             People = total,
             Converted = converted,
@@ -867,7 +878,7 @@ public static class PeopleBackfill
         await output.WriteLineAsync(
             $"People: {v.People} in {v.Dealerships} dealerships; {v.Converted} converted, {v.Unconverted.Count} not converted, {v.HalfConverted.Count} half converted.");
         if (!plainIsTruth)
-            await output.WriteLineAsync($"The plain index {PlainAddressIndex} is gone: decrypted values are not compared with the plain columns.");
+            await output.WriteLineAsync("Rollout step (c) is applied: decrypted values are not compared with the plain columns.");
         await ListAsync(output, "Not converted", v.Unconverted);
         await ListAsync(output, "Half converted (unreadable to the application)", v.HalfConverted);
         await ListAsync(output, "Name differs from the plain name", v.NameDrift);
@@ -896,16 +907,15 @@ public static class PeopleBackfill
     // ---------------------------------------------------------------- shared
 
     /// <summary>
-    /// THE signal (people data encryption Task 6 ruling): whether the plain columns still hold the truth about a person, so that a converted
-    /// row which disagrees with them is written again from them. True while the plain unique index <see cref="PlainAddressIndex"/> exists: until
-    /// Task 7, the only build that writes one side and not the other is the one before Task 3 (G0), which renames in the plain column only, so
-    /// in a disagreement the plain value is the newer one. Task 7 drops that index; from then on the G2 build no longer writes the plain
-    /// columns, they may be stale, and a disagreement is only reported, never repaired. TASK 7 MUST KEEP THIS SIGNAL TRUE TO THAT MEANING OR
-    /// REPLACE IT.
+    /// THE signal (people data encryption Task 7, replacing Task 6's "the plain index exists"): whether rollout step (c) is applied, that is
+    /// whether <c>platform.User.EmailFingerprint</c> is NOT NULL (migration <c>PeopleEncryptedRequired</c>). Before it the plain columns hold the
+    /// truth about a person (the only build that writes one side and not the other renames in the plain column only), so the backfill converts
+    /// from them and repairs converted rows that disagree. From it on nobody can be unconverted and the application no longer writes the plain
+    /// columns, so the migrator does no people work and nothing is compared with them.
     /// </summary>
-    public static async Task<bool> PlainValuesAreTheTruthAsync(SqlConnection conn, CancellationToken ct) =>
-        (int)(await ScalarAsync(conn, null,
-            "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = @name", ct, ("@name", PlainAddressIndex)))! > 0;
+    public static async Task<bool> StepCAppliedAsync(SqlConnection conn, CancellationToken ct) =>
+        await ScalarAsync(conn, null, "SELECT COLUMNPROPERTY(OBJECT_ID(N'platform.[User]'), N'EmailFingerprint', 'AllowsNull')", ct) is int allowsNull
+        && allowsNull == 0;
 
     private static async Task<bool> HasEncryptedColumnsAsync(SqlConnection conn, CancellationToken ct) =>
         await ScalarAsync(conn, null, "SELECT COL_LENGTH(N'platform.User', N'EmailEncrypted')", ct) is not null;

@@ -89,17 +89,6 @@ public class PeopleDirectoryTests(PlatformFixture platform)
     private PlatformDbContext Counted(Guid tenantId, QueryCounter counter) =>
         new(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString).AddInterceptors(counter).Options, new Who(tenantId, null));
 
-    /// <summary>A person written only in the plain columns, as every person is before this plan.</summary>
-    private async Task<Guid> AddPlainAsync(Guid tenantId, string email, string name)
-    {
-        await using var db = As(tenantId);
-        // Hand-built on purpose: the plain-only row (not converted) is what this helper exists to make.
-        var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
-        db.Add(user);
-        await db.SaveChangesAsync();
-        return user.Id;
-    }
-
     private async Task<Guid> AddConvertedAsync(PeopleCore core, Guid tenantId, string email, string name)
     {
         var user = await core.Writer.NewAsync(tenantId, email, name, UserStatus.Invited, default);
@@ -143,18 +132,7 @@ public class PeopleDirectoryTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task A_plain_only_row_reads_from_the_plain_columns()
-    {
-        using var core = new PeopleCore(Sql);
-        var t = await TenantAsync();
-        var email = Unique("kit");
-        var id = await AddPlainAsync(t, email, "Kit Sample");
-        await using var db = As(t);
-        Assert.Equal(new Person(id, "Kit Sample", email, true), await core.Directory.PersonOfAsync(db, id, default));
-    }
-
-    [Fact]
-    public async Task A_row_with_both_reads_the_encrypted_values()
+    public async Task The_plain_columns_are_never_read()
     {
         using var core = new PeopleCore(Sql);
         var t = await TenantAsync();
@@ -168,12 +146,12 @@ public class PeopleDirectoryTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task A_half_converted_row_is_unreadable_not_read_from_the_plain_columns()
+    public async Task A_row_with_an_empty_ciphertext_or_key_id_is_unreadable_not_read_from_the_plain_columns()
     {
         using var core = new PeopleCore(Sql);
         var t = await TenantAsync();
         var id = await AddConvertedAsync(core, t, Unique("mo"), "Mo Sample");
-        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET DisplayNameEncrypted = NULL WHERE Id = @id", ("@id", id));
+        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET DisplayNameEncrypted = 0x, DisplayName = N'Mo Plain' WHERE Id = @id", ("@id", id));
         await using var db = As(t);
         Assert.Equal(new Person(id, PeopleDirectory.UnavailableName, "", false), await core.Directory.PersonOfAsync(db, id, default));
     }
@@ -186,18 +164,19 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         var ids = new Dictionary<string, Guid>
         {
             ["bob"] = await AddConvertedAsync(core, t, Unique("b1"), "bob"),
-            ["Zoë"] = await AddPlainAsync(t, Unique("z"), "Zoë"),
-            ["alice"] = await AddPlainAsync(t, Unique("a"), "alice"),
+            ["Zoë"] = await AddConvertedAsync(core, t, Unique("z"), "Zoë"),
+            ["alice"] = await AddConvertedAsync(core, t, Unique("a"), "alice"),
             ["Álvaro"] = await AddConvertedAsync(core, t, Unique("al"), "Álvaro"),
-            ["Bob"] = await AddPlainAsync(t, Unique("b2"), "Bob"),
+            ["Bob"] = await AddConvertedAsync(core, t, Unique("b2"), "Bob"),
             ["émile"] = await AddConvertedAsync(core, t, Unique("e"), "émile"),
         };
         var sam1 = await AddConvertedAsync(core, t, Unique("s1"), "Sam");
-        var sam2 = await AddPlainAsync(t, Unique("s2"), "Sam");
+        var sam2 = await AddConvertedAsync(core, t, Unique("s2"), "Sam");
         var sam3 = await AddConvertedAsync(core, t, Unique("s3"), "Sam");
         // Ties by id as SQL Server orders a uniqueidentifier (the order the lists had when the database sorted them).
         await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, t);
-        var sams = (await Db.QueryAsync(admin, "SELECT Id FROM platform.[User] WHERE TenantId = @t AND DisplayName = N'Sam' ORDER BY Id", ("@t", t)))
+        var sams = (await Db.QueryAsync(admin, "SELECT Id FROM platform.[User] WHERE TenantId = @t AND Id IN (@a, @b, @c) ORDER BY Id",
+                ("@t", t), ("@a", sam1), ("@b", sam2), ("@c", sam3)))
             .Select(r => (Guid)r[0]!).ToList();
         Assert.Equal(new[] { sam1, sam2, sam3 }.Order(), sams.Order());
 
@@ -215,7 +194,7 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         using var core = new PeopleCore(Sql);
         var t = await TenantAsync();
         var a = await AddConvertedAsync(core, t, Unique("na"), "Nat Sample");
-        var b = await AddPlainAsync(t, Unique("nb"), "Ned Sample");
+        var b = await AddConvertedAsync(core, t, Unique("nb"), "Ned Sample");
         var counter = new QueryCounter();
         await using var db = Counted(t, counter);
         var first = await core.Directory.AllAsync(db, default);
@@ -233,12 +212,15 @@ public class PeopleDirectoryTests(PlatformFixture platform)
     {
         using var core = new PeopleCore(Sql);
         var t = await TenantAsync();
-        var a = await AddConvertedAsync(core, t, Unique("oa"), "Oli Sample");
+        var email = Unique("oa");
+        var a = await AddConvertedAsync(core, t, email, "Oli Sample");
         var counter = new QueryCounter();
         await using (var db = Counted(t, counter))
             Assert.Equal("Oli Sample", await core.Directory.NameOfAsync(db, a, default));
         var queries = counter.Count;
-        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET EmailEncrypted = NULL, DisplayNameEncrypted = NULL, EncryptionKeyId = NULL, DisplayName = N'Oli Renamed' WHERE Id = @id", ("@id", a));
+        var renamed = await core.Writer.EncryptAsync(t, a, email, "Oli Renamed", default);
+        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET EmailEncrypted = @e, DisplayNameEncrypted = @n, EncryptionKeyId = @k WHERE Id = @id",
+            ("@e", renamed.EmailEncrypted), ("@n", renamed.DisplayNameEncrypted), ("@k", renamed.EncryptionKeyId), ("@id", a));
         await using (var db = Counted(t, counter))
             Assert.Equal("Oli Renamed", await core.Directory.NameOfAsync(db, a, default));
         Assert.True(counter.Count > queries);
@@ -265,44 +247,67 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         using var core = new PeopleCore(Sql);
         var (a, b) = (await TenantAsync(), await TenantAsync());
         var tag = Guid.NewGuid().ToString("N")[..8];
-        var converted = $"rené.{tag}@example.com";
-        var plain = $"quinn.{tag}@example.com";
+        var converted = $"rené.{tag}@example.com";
         var convertedA = await AddConvertedAsync(core, a, converted, "René Sample");
-        var plainA = await AddPlainAsync(a, plain, "Quinn Sample");
         var convertedB = await AddConvertedAsync(core, b, converted, "René Other");
-        var plainB = await AddPlainAsync(b, plain, "Quinn Other");
 
         await using (var db = As(a))
         {
-            foreach (var variant in new[] { converted, $"  RENÉ.{tag.ToUpperInvariant()}@EXAMPLE.COM ", $"René.{tag}@Example.com" })
+            foreach (var variant in new[] { converted, $"  RENÉ.{tag.ToUpperInvariant()}@EXAMPLE.COM ", $"René.{tag}@Example.com", "  rene\u0301." + tag + "@example.com" })
                 Assert.Equal(convertedA, await core.Directory.FindByAddressAsync(db, a, variant, default));
-            foreach (var variant in new[] { plain, $" QUINN.{tag.ToUpperInvariant()}@EXAMPLE.COM ", $"Quinn.{tag}@example.COM" })
-                Assert.Equal(plainA, await core.Directory.FindByAddressAsync(db, a, variant, default));
             Assert.Null(await core.Directory.FindByAddressAsync(db, a, $"nobody.{tag}@example.com", default));
-            await Assert.ThrowsAsync<ArgumentException>(() => core.Directory.FindByAddressAsync(db, b, plain, default));
+            await Assert.ThrowsAsync<ArgumentException>(() => core.Directory.FindByAddressAsync(db, b, converted, default));
         }
 
         await using (var db = As(b))
-        {
             Assert.Equal(convertedB, await core.Directory.FindByAddressAsync(db, b, converted.ToUpperInvariant(), default));
-            Assert.Equal(plainB, await core.Directory.FindByAddressAsync(db, b, plain.ToUpperInvariant(), default));
-        }
     }
 
+    /// <summary>Task 7: the fingerprint alone decides; a person whose plain address column holds the typed address is not found by it.</summary>
     [Fact]
-    public async Task A_lookup_in_a_dealership_without_a_fingerprint_key_matches_plain_and_writes_nothing()
+    public async Task Find_by_address_is_the_fingerprint_match_only()
     {
         using var core = new PeopleCore(Sql);
         var t = await TenantAsync();
-        var email = Unique("rae");
-        var id = await AddPlainAsync(t, email, "Rae Sample");
-        await using (var db = As(t))
-        {
-            Assert.Equal(id, await core.Directory.FindByAddressAsync(db, t, "  " + email.ToUpperInvariant(), default));
-            Assert.Null(await core.Directory.FindByAddressAsync(db, t, Unique("nobody"), default));
-        }
+        var typed = Unique("quinn");
+        var other = await AddConvertedAsync(core, t, Unique("other"), "Other Sample");
+        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET Email = @e WHERE Id = @id", ("@e", typed), ("@id", other));
+        await using var db = As(t);
+        Assert.Null(await core.Directory.FindByAddressAsync(db, t, typed, default));
+        Assert.Null(await core.Directory.FindByAddressAsync(db, t, typed.ToUpperInvariant(), default));
+    }
 
+    [Fact]
+    public async Task A_lookup_in_a_dealership_without_people_finds_nobody_and_writes_nothing()
+    {
+        using var core = new PeopleCore(Sql);
+        var t = await TenantAsync();
+        await using (var db = As(t))
+            Assert.Null(await core.Directory.FindByAddressAsync(db, t, Unique("rae"), default));
         Assert.Equal(0, await FingerprintKeyCountAsync(t));
+    }
+
+    /// <summary>
+    /// Ruling Q9 (Task 7): a dealership with people but no fingerprint key row (lost) refuses the lookup, so no write can make a new key under
+    /// which every existing address looks free. One error line, ids only.
+    /// </summary>
+    [Fact]
+    public async Task A_dealership_with_people_and_no_fingerprint_key_refuses_the_lookup()
+    {
+        var t = await TenantAsync();
+        var email = Unique("sid");
+        using (var core = new PeopleCore(Sql))
+            await AddConvertedAsync(core, t, email, "Sid Sample");
+        await ExecAsTenantAsync(t, "DELETE platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", t));
+
+        using var cold = new PeopleCore(Sql);
+        await using (var db = As(t))
+            await Assert.ThrowsAnyAsync<System.Security.Cryptography.CryptographicException>(() =>
+                cold.Directory.FindByAddressAsync(db, t, email, default));
+        Assert.Equal(0, await FingerprintKeyCountAsync(t));
+        var line = Assert.Single(cold.Log.Lines, l => l.Level == LogLevel.Error);
+        Assert.Contains(t.ToString(), line.Text, StringComparison.Ordinal);
+        AssertNoValueLogged(cold, email, "Sid Sample");
     }
 
     [Fact]
@@ -312,14 +317,10 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         var t = await TenantAsync();
         await AddConvertedAsync(core, t, Unique("sky"), "Sky Sample"); // the dealership has a fingerprint key
         var converted = Unique("tam");
-        var plain = Unique("uma");
         await using var db = As(t);
         Assert.Null(await core.Directory.FindByAddressAsync(db, t, converted, default));
-        Assert.Null(await core.Directory.FindByAddressAsync(db, t, plain, default));
         var convertedId = await AddConvertedAsync(core, t, converted, "Tam Sample");
-        var plainId = await AddPlainAsync(t, plain, "Uma Sample");
         Assert.Equal(convertedId, await core.Directory.FindByAddressAsync(db, t, converted, default));
-        Assert.Equal(plainId, await core.Directory.FindByAddressAsync(db, t, plain, default));
     }
 
     public static TheoryData<string> Tamperings => ["key id changed", "one byte flipped", "copied to another dealership", "swapped between two people"];

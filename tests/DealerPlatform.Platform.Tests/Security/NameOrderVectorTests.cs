@@ -18,7 +18,7 @@ public sealed record NameOrderVector(string Name, string First, string Second, b
 /// People data encryption, Task 4: the people lists are ordered in the application (<see cref="PeopleDirectory.NameOrder"/>: invariant
 /// culture ignoring case, then ordinal, then the id) instead of by SQL Server under the column's collation (SQL_Latin1_General_CP1_CI_AS,
 /// recorded in <see cref="AddressIndexVectors.EmailColumnCollation"/> for the address; the name column has the same collation). Recorded on
-/// 14 Dec 2026 against the pinned test container; every verdict is re-checked on each run (the SQL side while the plain column exists), so
+/// 14 Dec 2026 against the pinned test container; every verdict is re-checked on each run (the SQL side on a temporary table under the recorded collation since Task 7), so
 /// a change of either order is noticed. The pairs where the two disagree were accepted by the owner. Non-ASCII letters are written as
 /// escapes so the source is unambiguous.
 /// </summary>
@@ -79,34 +79,31 @@ public sealed class NameOrderVectorTests(PlatformFixture platform)
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
+    /// <summary>
+    /// The SQL half, under the collation the name column had (recorded in <see cref="AddressIndexVectors.EmailColumnCollation"/>; the database's
+    /// default). Since people data encryption Task 7 the name column is no longer written, so the order is checked on a temporary table of the
+    /// same type and collation (it outlives the column, which Task 8 drops).
+    /// </summary>
     [Fact]
     public async Task Sql_verdicts_are_as_recorded_under_the_name_columns_collation()
     {
-        var (tenantId, _) = await TestData.SeedTenantAsync(Sql, "Name order " + Guid.NewGuid().ToString("N")[..10]);
+        Assert.Equal(AddressIndexVectors.EmailColumnCollation, await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))"));
         // Ids in insert order (as SQL Server orders a uniqueidentifier): each pair's First gets the lower id.
         var rows = new List<(int Vector, bool IsFirst, Guid Id)>();
-        await using (var db = TenantScope.Create(Sql, tenantId))
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString);
+        await Db.ExecAsync(conn, $"CREATE TABLE #Names (Id uniqueidentifier NOT NULL, DisplayName nvarchar(100) COLLATE {AddressIndexVectors.EmailColumnCollation} NOT NULL);");
+        for (var i = 0; i < All.Count; i++)
         {
-            for (var i = 0; i < All.Count; i++)
+            foreach (var (name, isFirst) in new[] { (All[i].First, true), (All[i].Second, false) })
             {
-                foreach (var (name, isFirst) in new[] { (All[i].First, true), (All[i].Second, false) })
-                {
-                    var id = PeopleWriter.NewId();
-                    // Plain-only rows: only the plain column's order is examined here.
-                    db.Add(new User { Id = id, TenantId = tenantId, Email = $"order.{Guid.NewGuid():N}@example.com", DisplayName = name, Status = UserStatus.Invited });
-                    rows.Add((i, isFirst, id));
-                }
+                var id = PeopleWriter.NewId();
+                await Db.ExecAsync(conn, "INSERT #Names (Id, DisplayName) VALUES (@id, @n);", ("@id", id), ("@n", name));
+                rows.Add((i, isFirst, id));
             }
-            await db.SaveChangesAsync();
         }
 
-        var collation = (string)(await Db.ScalarAsync(Sql.AdminConnectionString,
-            "SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'DisplayName'"))!;
-        Assert.Equal(AddressIndexVectors.EmailColumnCollation, collation);
-
-        await using var read = TenantScope.Create(Sql, tenantId);
-        var ordered = await read.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId)
-            .OrderBy(u => u.DisplayName).ThenBy(u => u.Id).Select(u => u.Id).ToListAsync();
+        var ordered = (await Db.QueryAsync(conn, "SELECT Id FROM #Names ORDER BY DisplayName, Id")).Select(r => (Guid)r[0]!).ToList();
         var position = ordered.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
 
         var wrong = new List<string>();

@@ -102,6 +102,8 @@ public static class WorkersHost
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
         services.AddPeopleDirectory();
+        // People data encryption Task 7: refuse to start on a database before rollout step (c).
+        services.AddHostedService<PeopleSchemaStartupCheck>();
 
         // The settings catalog, entitlements and effective values (Plan 4 Task 6: the sending gate reads EffectiveSettings). Needs the
         // ITenantSettingsCache and the Func<Guid, PlatformDbContext> registered above.

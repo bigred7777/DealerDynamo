@@ -165,9 +165,12 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         var map = new Dictionary<string, object?>();
         foreach (var p in properties)
         {
-            if (AuditSettings.IsExcluded(p.Metadata.Name, p.Metadata.ClrType))
+            // A property audited under another name (a person's address fingerprint and encrypted name) is a marker under that name, even
+            // though its own type would exclude it (people data encryption Task 7, spec E7).
+            var name = AuditSettings.AuditName(entityType, p.Metadata.Name);
+            if (name == p.Metadata.Name && AuditSettings.IsExcluded(p.Metadata.Name, p.Metadata.ClrType))
                 continue;
-            map[p.Metadata.Name] = AuditSettings.IsRedacted(entityType, p.Metadata.Name) ? redacted(p) : value(p);
+            map[name] = AuditSettings.IsRedacted(entityType, name) ? redacted(p) : value(p);
         }
 
         return JsonSerializer.Serialize(map, AuditSettings.Json);

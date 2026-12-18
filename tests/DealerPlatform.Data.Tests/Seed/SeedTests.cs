@@ -50,26 +50,27 @@ public class SeedTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task Seeded_people_are_stored_both_ways()
+    public async Task Seeded_people_are_stored_encrypted_only()
     {
         await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
-        var seeded = await db.Set<User>().AsNoTracking().Where(u => u.Email.EndsWith("@demo.example.test")).ToListAsync();
-        Assert.Equal(TemplateCodes.Length, seeded.Count);
         var directory = TestPeople.Directory(sql);
-        foreach (var user in seeded)
+        var seeded = (await directory.AllAsync(db, default)).Where(p => p.Email.EndsWith("@demo.example.test", StringComparison.Ordinal)).ToList();
+        Assert.Equal(TemplateCodes.Length, seeded.Count);
+        foreach (var person in seeded)
         {
-            Assert.NotNull(user.EmailEncrypted);
-            Assert.NotNull(user.DisplayNameEncrypted);
-            Assert.False(string.IsNullOrEmpty(user.EncryptionKeyId));
-            Assert.NotNull(user.EmailFingerprint);
-            // Readable by a host on the same key (the API's), and what it reads is what the plain columns hold.
-            var person = await directory.PersonOfAsync(db, user.Id, default);
-            Assert.True(person is { Readable: true }, user.Id.ToString());
-            Assert.Equal(user.Email, person.Email);
-            Assert.Equal(user.DisplayName, person.DisplayName);
-            Assert.Equal(user.EmailFingerprint, await TestPeople.Fingerprints(sql).OfAsync(DevSeed.DemoTenantId, user.Email, default));
+            // Readable by a host on the same key (the API's), with the fingerprint of its address.
+            Assert.True(person.Readable, person.Id.ToString());
+            Assert.StartsWith("Demo ", person.DisplayName, StringComparison.Ordinal);
+            var user = await db.Set<User>().AsNoTracking().SingleAsync(u => u.Id == person.Id);
+            Assert.Equal(user.EmailFingerprint, await TestPeople.Fingerprints(sql).OfAsync(DevSeed.DemoTenantId, person.Email, default));
         }
+
+        // People data encryption Task 7: nothing in the plain columns (their defaults).
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString, DevSeed.DemoTenantId);
+        foreach (var person in seeded)
+            Assert.Equal(1, (int)(await Db.ScalarAsync(conn,
+                "SELECT COUNT(*) FROM platform.[User] WHERE Id = @id AND Email = N'' AND DisplayName = N''", ("@id", person.Id)))!);
     }
 
     [Fact]

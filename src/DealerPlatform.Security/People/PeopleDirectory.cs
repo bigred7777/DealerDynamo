@@ -13,9 +13,9 @@ namespace DealerPlatform.Security.People;
 /// The one reader that decrypts a dealership person's name and address (people data encryption, spec E3). Every method works on the
 /// <see cref="PlatformDbContext"/> it is given, and the dealership is that context's <c>Tenant.TenantId</c> (required). Register as a singleton.
 /// <para>
-/// Reading rule while both generations of columns exist (G1): a row with <c>EmailEncrypted</c> is decrypted (both values, under its
-/// <c>EncryptionKeyId</c>, bound to the dealership, the column and the person's id); a row without uses the plain <c>Email</c> and
-/// <c>DisplayName</c>. A row with <c>EmailEncrypted</c> but no <c>DisplayNameEncrypted</c> or key id is unreadable, never read from the plain columns.
+/// Reading rule (rollout step (c), Task 7): both values are decrypted under the row's <c>EncryptionKeyId</c>, bound to the dealership, the
+/// column and the person's id. The plain <c>Email</c> and <c>DisplayName</c> columns are never read. A row with an empty key id or an empty
+/// ciphertext is unreadable.
 /// </para>
 /// <para>
 /// Degradation: a value that does not decrypt (<see cref="CryptographicException"/>: unknown key id, altered bytes, another dealership's or
@@ -107,26 +107,33 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
     }
 
     /// <summary>
-    /// The person of the dealership with <paramref name="address"/>, or null. A person with a fingerprint matches by fingerprint
-    /// (<see cref="PeopleFingerprints.Normalize"/>: case, surrounding spaces and composition do not matter); a person without one yet matches
-    /// on the plain address compared as the database does today (upper case, under the column's collation). When the dealership has no
-    /// fingerprint key, no person has a fingerprint and only the plain address is compared; the lookup never creates a key (it writes
-    /// nothing). Never cached.
+    /// The person of the dealership with <paramref name="address"/>, or null: the person whose fingerprint is the address's
+    /// (<see cref="PeopleFingerprints.Normalize"/>: case, surrounding spaces and composition do not matter). The lookup never creates a key (it
+    /// writes nothing): when the dealership has no fingerprint key it has no person, and the answer is null. Never cached.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="tenantId"/> is not the context's dealership, or the address has no fingerprint
     /// (see <see cref="PeopleFingerprints.Normalize"/>).</exception>
+    /// <exception cref="CryptographicException">The dealership's fingerprint key does not unwrap, or the dealership has people but no
+    /// fingerprint key (the key row was lost: a new key would make every existing address look free, so the lookup refuses).</exception>
     public async Task<Guid?> FindByAddressAsync(PlatformDbContext db, Guid tenantId, string address, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(address);
         if (TenantOf(db) != tenantId)
             throw new ArgumentException("The dealership is not the context's dealership.", nameof(tenantId));
-        var upper = address.Trim().ToUpperInvariant();
         var fingerprint = await fingerprints.TryOfAsync(tenantId, address, ct);
         var people = db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId);
-        people = fingerprint is null
-            ? people.Where(u => u.Email.ToUpper() == upper)
-            : people.Where(u => u.EmailFingerprint == fingerprint || (u.EmailFingerprint == null && u.Email.ToUpper() == upper));
-        return await people.Select(u => (Guid?)u.Id).FirstOrDefaultAsync(ct);
+        if (fingerprint is null)
+        {
+            if (await people.AnyAsync(ct))
+            {
+                LogFingerprintKeyMissing(log, tenantId);
+                throw new CryptographicException("The dealership's fingerprint key is missing.");
+            }
+
+            return null;
+        }
+
+        return await people.Where(u => u.EmailFingerprint == fingerprint).Select(u => (Guid?)u.Id).FirstOrDefaultAsync(ct);
     }
 
     /// <summary>
@@ -168,7 +175,7 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
 
     private static IQueryable<Row> Rows(IQueryable<User> people) =>
         people.AsNoTracking()
-            .Select(u => new Row(u.Id, u.Email, u.DisplayName, u.EmailEncrypted, u.DisplayNameEncrypted, u.EncryptionKeyId));
+            .Select(u => new Row(u.Id, u.EmailEncrypted, u.DisplayNameEncrypted, u.EncryptionKeyId));
 
     /// <summary>Decodes every row; nothing is cached by the caller unless this returns (a <see cref="KeyEncryptionUnavailableException"/> propagates).</summary>
     private async Task<List<Person>> DecodeAsync(Guid tenantId, List<Row> rows, CancellationToken ct)
@@ -193,9 +200,8 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
 
     private async Task<Person> DecodeAsync(Guid tenantId, Row row, HashSet<string> unusableKeys, CancellationToken ct)
     {
-        if (row.EmailEncrypted is null)
-            return new Person(row.Id, row.DisplayName, row.Email, true);
-        if (row.DisplayNameEncrypted is null || string.IsNullOrEmpty(row.EncryptionKeyId) || unusableKeys.Contains(row.EncryptionKeyId))
+        if (row.EmailEncrypted.Length == 0 || row.DisplayNameEncrypted.Length == 0 || string.IsNullOrEmpty(row.EncryptionKeyId)
+            || unusableKeys.Contains(row.EncryptionKeyId))
             return Unreadable(row.Id);
         try
         {
@@ -217,10 +223,14 @@ public sealed partial class PeopleDirectory(IFieldEncryptor encryptor, PeopleFin
 
     private static Person Unreadable(Guid id) => new(id, UnavailableName, "", false);
 
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "People of tenant {TenantId}: the dealership has people but no fingerprint key; address lookups are refused until the key row is restored.")]
+    private static partial void LogFingerprintKeyMissing(ILogger logger, Guid tenantId);
+
     [LoggerMessage(Level = LogLevel.Error, Message = "People of tenant {TenantId}: {Count} person(s) could not be decrypted and are shown as unavailable ({PersonIds}).")]
     private static partial void LogUnreadable(ILogger logger, Guid tenantId, int count, string personIds);
 
-    private sealed record Row(Guid Id, string Email, string DisplayName, byte[]? EmailEncrypted, byte[]? DisplayNameEncrypted, string? EncryptionKeyId);
+    private sealed record Row(Guid Id, byte[] EmailEncrypted, byte[] DisplayNameEncrypted, string EncryptionKeyId);
 
     private sealed class Cache
     {

@@ -27,18 +27,12 @@ public class IdentityTests(PlatformFixture platform)
 
     private async Task<Guid> TenantAsync() => (await TestData.SeedTenantAsync(Sql, "Id " + Guid.NewGuid().ToString("N")[..10])).TenantId;
 
-    /// <summary>
-    /// A platform.User awaiting an invite, inserted as dp_app in its tenant: stored both ways (<see cref="TestPeople"/>), or with
-    /// <paramref name="plainOnly"/> as a person written before people data encryption (not converted yet).
-    /// </summary>
-    private async Task<(Guid TenantId, Guid UserId, string Email)> InvitedUserAsync(Guid? tenantId = null, string? email = null, bool plainOnly = false)
+    /// <summary>A platform.User awaiting an invite, inserted as dp_app in its tenant, stored encrypted (<see cref="TestPeople"/>).</summary>
+    private async Task<(Guid TenantId, Guid UserId, string Email)> InvitedUserAsync(Guid? tenantId = null, string? email = null)
     {
         var t = tenantId ?? await TenantAsync();
         email ??= NewEmail();
-        var user = plainOnly
-            // Hand-built on purpose: a person from before the conversion (plain columns only).
-            ? new User { TenantId = t, Email = email, DisplayName = "Invitee", Status = UserStatus.Invited }
-            : await TestPeople.NewAsync(Sql, t, email, "Invitee", UserStatus.Invited);
+        var user = await TestPeople.NewAsync(Sql, t, email, "Invitee", UserStatus.Invited);
         await using var db = TenantScope.Create(Sql, t);
         db.Add(user);
         await db.SaveChangesAsync();
@@ -52,6 +46,14 @@ public class IdentityTests(PlatformFixture platform)
     }
 
     private static byte[] Hash(string token) => SHA256.HashData(Base64Url.DecodeFromChars(token));
+
+    /// <summary>
+    /// <c>platform.usp_AcceptInviteLinkV2</c> given the invitation's own fingerprint (the address matches), so a refusal is for another reason.
+    /// Its predecessor refuses every call since people data encryption Task 7.
+    /// </summary>
+    private const string AcceptLinkWithTheInvitationsFingerprint =
+        "DECLARE @f binary(32) = (SELECT EmailFingerprint FROM [identity].Invite WHERE Id = @i); "
+        + "EXEC platform.usp_AcceptInviteLinkV2 @InviteId = @i, @AccountId = @a, @EmailFingerprint = @f;";
 
     private async Task<Guid> InviteIdAsync(string token) =>
         (Guid)(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT Id FROM [identity].Invite WHERE TokenHash = @h", ("@h", Hash(token))))!;
@@ -188,7 +190,7 @@ public class IdentityTests(PlatformFixture platform)
         var e = await SqlErrorAsync(async () =>
         {
             await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
-            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", other.Id));
+            await Db.ExecAsync(conn, AcceptLinkWithTheInvitationsFingerprint, ("@i", await InviteIdAsync(token)), ("@a", other.Id));
         });
         Assert.Equal(50046, e.Number);
         Assert.Equal("Active", (await UserStateAsync(t, u)).Status);
@@ -233,7 +235,7 @@ public class IdentityTests(PlatformFixture platform)
         var e = await SqlErrorAsync(async () =>
         {
             await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
-            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", other.Id));
+            await Db.ExecAsync(conn, AcceptLinkWithTheInvitationsFingerprint, ("@i", await InviteIdAsync(token)), ("@a", other.Id));
         });
         Assert.Equal(50046, e.Number);
         Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
@@ -273,7 +275,7 @@ public class IdentityTests(PlatformFixture platform)
         var e = await SqlErrorAsync(async () =>
         {
             await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString, t);
-            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", account.Id));
+            await Db.ExecAsync(conn, AcceptLinkWithTheInvitationsFingerprint, ("@i", await InviteIdAsync(token)), ("@a", account.Id));
         });
         Assert.Equal(50047, e.Number);
         Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
@@ -532,10 +534,11 @@ public class IdentityTests(PlatformFixture platform)
         var token = await InviteAsync(t, u);
         var raw = Base64Url.DecodeFromChars(token);
         var row = (await Db.QueryAsync(Sql.AdminConnectionString,
-            "SELECT TenantId, UserId, Email, TokenHash, UsedAt FROM [identity].Invite WHERE TokenHash = @h", ("@h", SHA256.HashData(raw)))).Single();
+            "SELECT TenantId, UserId, Email, TokenHash, UsedAt, EmailFingerprint FROM [identity].Invite WHERE TokenHash = @h", ("@h", SHA256.HashData(raw)))).Single();
         Assert.Equal(t, (Guid)row[0]!);
         Assert.Equal(u, (Guid)row[1]!);
-        Assert.Equal(email, (string)row[2]!);
+        Assert.Equal("", (string)row[2]!); // people data encryption Task 7: no address in an invitation, its person's fingerprint instead
+        Assert.Equal(await TestPeople.Fingerprints(Sql).OfAsync(t, email, default), (byte[])row[5]!);
         Assert.Null(row[4]);
 
         // The raw token is in no column of the table.
@@ -634,7 +637,7 @@ public class IdentityTests(PlatformFixture platform)
         var e = await SqlErrorAsync(async () =>
         {
             await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
-            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", account.Id));
+            await Db.ExecAsync(conn, AcceptLinkWithTheInvitationsFingerprint, ("@i", await InviteIdAsync(token)), ("@a", account.Id));
         });
         Assert.Equal(50046, e.Number);
     }
@@ -943,19 +946,20 @@ public class IdentityTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task Acceptance_of_a_person_not_converted_yet_never_creates_a_fingerprint_key()
+    public async Task Acceptance_never_creates_a_fingerprint_key()
     {
-        var (t, u, email) = await InvitedUserAsync(plainOnly: true);
+        var (t, u, email) = await InvitedUserAsync();
         var token = await InviteAsync(t, u);
-        Assert.Null(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT EmailFingerprint FROM [identity].Invite WHERE UserId = @u", ("@u", u)) as byte[]);
         await using var services = IdentityTestHost.Build(Sql);
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, t);
+        const string keys = "SELECT COUNT(*) FROM platform.TenantFingerprintKey WHERE TenantId = @t";
+        Assert.Equal(1, (int)(await Db.ScalarAsync(conn, keys, ("@t", t)))!);
 
         var result = await AcceptAsync(services, token);
 
         Assert.Equal(InviteAcceptanceStatus.Accepted, result.Status);
         Assert.Equal(result.AccountId, (await FindByEmailAsync(services, email))!.Id);
-        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, t);
-        Assert.Equal(0, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", t)))!);
+        Assert.Equal(1, (int)(await Db.ScalarAsync(conn, keys, ("@t", t)))!);
     }
 
     [Fact]

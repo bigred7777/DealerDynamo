@@ -278,15 +278,17 @@ public class RoutingClaimTests(SqlServerFixture sql)
         await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
         var id = Guid.NewGuid();
         // Hand-built on purpose: the test is the app login's own column grants on a raw INSERT and UPDATE of platform.User.
+        // Made-up ciphertext and fingerprint (never decrypted here); the plain columns keep their defaults, as the application leaves them.
         await Db.ExecAsync(conn, """
-            INSERT platform.[User] (Id, TenantId, Email, DisplayName, Status, CreatedAt, UpdatedAt)
-            VALUES (@id, @t, @e, N'U', N'Active', SYSUTCDATETIME(), SYSUTCDATETIME());
-            """, ("@id", id), ("@t", t), ("@e", Unique() + "@x.test"));
+            INSERT platform.[User] (Id, TenantId, Status, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, CreatedAt, UpdatedAt)
+            VALUES (@id, @t, N'Active', @e, @n, N'dek-test', @f, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """, ("@id", id), ("@t", t), ("@e", System.Security.Cryptography.RandomNumberGenerator.GetBytes(40)),
+            ("@n", System.Security.Cryptography.RandomNumberGenerator.GetBytes(30)), ("@f", System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
         var subject = "sub-" + Unique();
         AssertDenied(await Assert.ThrowsAsync<SqlException>(() =>
             Db.ExecAsync(conn, "UPDATE platform.[User] SET IdentityProviderSubject = @s WHERE Id = @id", ("@s", subject), ("@id", id))));
         Assert.Null(await IdentityRouteTenantAsync(subject));
-        Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE platform.[User] SET DisplayName = N'Renamed' WHERE Id = @id", ("@id", id)));
+        Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE platform.[User] SET Status = N'Disabled' WHERE Id = @id", ("@id", id)));
     }
 
     [Fact]

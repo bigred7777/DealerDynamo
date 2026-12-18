@@ -9,8 +9,9 @@ using Microsoft.Data.SqlClient;
 namespace DealerPlatform.Data.Tests.Platform;
 
 /// <summary>
-/// People data encryption, Task 1 (rollout step (a)): the new nullable columns of <c>platform.User</c>, the filtered unique fingerprint index,
-/// the per-dealership fingerprint key table, <c>identity.Invite.EmailFingerprint</c> and the three successor procedures, which nothing calls yet.
+/// People data encryption, Task 1 (rollout step (a)) as Task 7 (step (c)) left it: the people columns of <c>platform.User</c>, the unique
+/// fingerprint index, the per-dealership fingerprint key table, <c>identity.Invite.EmailFingerprint</c> and the three successor procedures,
+/// which match and write fingerprints only.
 /// </summary>
 [Collection("sql")]
 public class PeopleColumnsTests(SqlServerFixture sql)
@@ -23,16 +24,20 @@ public class PeopleColumnsTests(SqlServerFixture sql)
 
     private static bool IsDuplicateKey(SqlException e) => e.Number is 2601 or 2627;
 
-    /// <summary>Inserts a person as the admin login with the tenant pinned (RLS still applies), with the given fingerprint.</summary>
-    private async Task<Guid> PersonAsync(Guid tenantId, string email, byte[]? fingerprint, string status = "Invited")
+    /// <summary>
+    /// Inserts a person as the admin login with the tenant pinned (RLS still applies), with the given fingerprint and made-up ciphertext (these
+    /// tests never decrypt). Nothing in the plain columns: their defaults, as the application leaves them since Task 7.
+    /// </summary>
+    private async Task<Guid> PersonAsync(Guid tenantId, byte[] fingerprint, string status = "Invited")
     {
         var id = Guid.NewGuid();
         await using var conn = await Db.OpenAsync(sql.AdminConnectionString, tenantId);
-        // Hand-built on purpose: these schema tests choose the fingerprint (or none) to exercise the columns and indexes themselves.
+        // Hand-built on purpose: these schema tests choose the fingerprint to exercise the columns and indexes themselves.
         await Db.ExecAsync(conn, """
-            INSERT platform.[User] (Id, TenantId, Email, DisplayName, Status, EmailFingerprint, CreatedAt, UpdatedAt)
-            VALUES (@id, @t, @e, N'Pat Example', @s, @f, SYSUTCDATETIME(), SYSUTCDATETIME());
-            """, ("@id", id), ("@t", tenantId), ("@e", email), ("@s", status), ("@f", (object?)fingerprint ?? SqlBinary.Null));
+            INSERT platform.[User] (Id, TenantId, Status, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, CreatedAt, UpdatedAt)
+            VALUES (@id, @t, @s, @e, @n, N'dek-test', @f, SYSUTCDATETIME(), SYSUTCDATETIME());
+            """, ("@id", id), ("@t", tenantId), ("@s", status), ("@e", RandomNumberGenerator.GetBytes(40)), ("@n", RandomNumberGenerator.GetBytes(30)),
+            ("@f", fingerprint));
         return id;
     }
 
@@ -53,19 +58,12 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         return (byte[])raw.Value;
     }
 
-    /// <summary>An invitation made by today's procedure, which knows nothing of fingerprints.</summary>
-    private async Task CreateInviteV1Async(Guid tenantId, Guid userId)
-    {
-        await using var app = await Db.OpenAsync(sql.AppConnectionString, tenantId);
-        await Db.ExecAsync(app, "DECLARE @raw VARBINARY(32); EXEC [identity].usp_CreateInvite @UserId = @u, @RawToken = @raw OUTPUT;", ("@u", userId));
-    }
-
-    private async Task<(Guid Id, string Email, byte[]? Fingerprint, byte[] TokenHash, DateTime? UsedAt)> InviteOfAsync(Guid tenantId, Guid userId)
+    private async Task<(Guid Id, string Email, byte[] Fingerprint, byte[] TokenHash, DateTime? UsedAt)> InviteOfAsync(Guid tenantId, Guid userId)
     {
         var row = (await Db.QueryAsync(sql.AdminConnectionString,
             "SELECT Id, Email, EmailFingerprint, TokenHash, UsedAt FROM [identity].Invite WHERE TenantId = @t AND UserId = @u AND UsedAt IS NULL",
             ("@t", tenantId), ("@u", userId))).Single();
-        return ((Guid)row[0]!, (string)row[1]!, (byte[]?)row[2], (byte[])row[3]!, (DateTime?)row[4]);
+        return ((Guid)row[0]!, (string)row[1]!, (byte[])row[2]!, (byte[])row[3]!, (DateTime?)row[4]);
     }
 
     private async Task<Guid> AccountAsync()
@@ -97,7 +95,7 @@ public class PeopleColumnsTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task New_people_columns_are_nullable_and_the_fingerprint_index_is_unique_and_filtered()
+    public async Task People_columns_are_required_and_the_fingerprint_index_is_unique_without_a_filter()
     {
         var columns = (await Db.QueryAsync(sql.AdminConnectionString, """
                 SELECT c.name, TYPE_NAME(c.user_type_id), c.max_length, c.is_nullable
@@ -108,90 +106,34 @@ public class PeopleColumnsTests(SqlServerFixture sql)
             .Select(r => $"{r[0]} {r[1]} {r[2]} {r[3]}").ToArray();
         Assert.Equal(new[]
         {
-            "DisplayNameEncrypted varbinary -1 True", "EmailEncrypted varbinary -1 True", "EmailFingerprint binary 32 True",
-            "EncryptionKeyId nvarchar 200 True",
+            "DisplayNameEncrypted varbinary -1 False", "EmailEncrypted varbinary -1 False", "EmailFingerprint binary 32 False",
+            "EncryptionKeyId nvarchar 200 False",
         }, columns);
 
         var index = (await Db.QueryAsync(sql.AdminConnectionString, """
-                SELECT i.is_unique, i.has_filter, i.filter_definition,
+                SELECT i.is_unique, i.has_filter,
                        (SELECT STRING_AGG(COL_NAME(ic.object_id, ic.column_id), N',') WITHIN GROUP (ORDER BY ic.key_ordinal)
                         FROM sys.index_columns ic WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id)
                 FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'platform.[User]') AND i.name = N'UX_User_Tenant_EmailFingerprint';
                 """)).Single();
         Assert.Equal(true, index[0]);
-        Assert.Equal(true, index[1]);
-        Assert.Equal("([EmailFingerprint] IS NOT NULL)", index[2]);
-        Assert.Equal("TenantId,EmailFingerprint", index[3]);
-        // The plain index stays until Task 7.
-        Assert.Equal(1, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
-            "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'IX_User_TenantId_Email' AND is_unique = 1"))!);
+        Assert.Equal(false, index[1]);
+        Assert.Equal("TenantId,EmailFingerprint", index[2]);
+        // The plain index is gone (Task 7).
+        Assert.Equal(0, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'IX_User_TenantId_Email'"))!);
 
         var (a, _) = await TestData.SeedTenantAsync(sql, "Fp A " + Unique());
         var (b, _) = await TestData.SeedTenantAsync(sql, "Fp B " + Unique());
 
-        // Two people without a fingerprint coexist (every person until the backfill).
-        await PersonAsync(a, $"n1{Unique()}@example.com", null);
-        await PersonAsync(a, $"n2{Unique()}@example.com", null);
-
-        // One fingerprint twice in one dealership is refused, whatever the plain addresses say.
+        // One fingerprint twice in one dealership is refused.
         var fingerprint = Fingerprint();
-        await PersonAsync(a, $"f1{Unique()}@example.com", fingerprint);
-        var e = await Assert.ThrowsAsync<SqlException>(() => PersonAsync(a, $"f2{Unique()}@example.com", fingerprint));
+        await PersonAsync(a, fingerprint);
+        var e = await Assert.ThrowsAsync<SqlException>(() => PersonAsync(a, fingerprint));
         Assert.True(IsDuplicateKey(e), $"expected a duplicate key, got {e.Number}: {e.Message}");
 
         // The same fingerprint in another dealership is accepted.
-        await PersonAsync(b, $"f3{Unique()}@example.com", fingerprint);
-    }
-
-    /// <summary>
-    /// Today's rule for one address, recorded in <see cref="AddressIndexVectors"/> on 14 Dec 2026, re-checked against the plain index while it
-    /// exists. Task 7 drops <c>IX_User_TenantId_Email</c> and removes this test with it.
-    /// </summary>
-    [Fact]
-    public async Task Recorded_address_vectors_match_the_plain_index()
-    {
-        Assert.Equal(AddressIndexVectors.DatabaseCollation,
-            await Db.ScalarAsync(sql.AdminConnectionString, "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))"));
-        Assert.Equal(AddressIndexVectors.EmailColumnCollation, await Db.ScalarAsync(sql.AdminConnectionString,
-            "SELECT collation_name FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name = N'Email'"));
-
-        // Every pair is two different strings (ordinal): an editor that normalised the file to form C would silently make the composed and
-        // decomposed pair identical, and this test and the fingerprint's vector test would then pass on nothing. The file writes every
-        // non-ASCII character as an escape for that reason.
-        Assert.All(AddressIndexVectors.All, v => Assert.False(string.Equals(v.First, v.Second, StringComparison.Ordinal), v.Name));
-
-        var problems = new List<string>();
-        foreach (var vector in AddressIndexVectors.All)
-        {
-            var (tenant, _) = await TestData.SeedTenantAsync(sql, "Vec " + Unique());
-            await PersonAsync(tenant, vector.First, null);
-            bool refused;
-            try
-            {
-                await PersonAsync(tenant, vector.Second, null);
-                refused = false;
-            }
-            catch (SqlException e) when (IsDuplicateKey(e))
-            {
-                refused = true;
-            }
-
-            if (refused != vector.IndexRefuses)
-                problems.Add($"{vector.Name}: index refuses = {refused}, recorded {vector.IndexRefuses}");
-
-            // The application's lookup before Task 3 (AdminEndpoints.PersonWithAddressAsync at 6ab4a1d), with the first stored alone.
-            var (alone, _) = await TestData.SeedTenantAsync(sql, "Vec " + Unique());
-            await PersonAsync(alone, vector.First, null);
-            await using var conn = await Db.OpenAsync(sql.AdminConnectionString, alone);
-            await using var lookup = new SqlCommand("SELECT COUNT(*) FROM platform.[User] WHERE TenantId = @t AND UPPER(Email) = @upper", conn);
-            lookup.Parameters.AddWithValue("@t", alone);
-            lookup.Parameters.Add(new SqlParameter("@upper", System.Data.SqlDbType.NVarChar, 320) { Value = vector.Second.Trim().ToUpperInvariant() });
-            var same = (int)(await lookup.ExecuteScalarAsync())! > 0;
-            if (same != vector.LookupSameBeforeTask3)
-                problems.Add($"{vector.Name}: lookup before Task 3 says same = {same}, recorded {vector.LookupSameBeforeTask3}");
-        }
-
-        Assert.True(problems.Count == 0, string.Join("\n", problems));
+        await PersonAsync(b, fingerprint);
     }
 
     [Fact]
@@ -252,16 +194,15 @@ public class PeopleColumnsTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task Create_invite_v2_copies_the_address_and_the_fingerprint()
+    public async Task Create_invite_v2_copies_the_fingerprint_only()
     {
         var (a, _) = await TestData.SeedTenantAsync(sql, "Inv " + Unique());
-        var email = $"inv{Unique()}@example.com";
         var fingerprint = Fingerprint();
-        var person = await PersonAsync(a, email, fingerprint);
+        var person = await PersonAsync(a, fingerprint);
 
         var raw = await CreateInviteV2Async(a, person);
         var invite = await InviteOfAsync(a, person);
-        Assert.Equal(email, invite.Email);
+        Assert.Equal("", invite.Email); // the plain column's default: no address in an invitation (Task 7)
         Assert.Equal(fingerprint, invite.Fingerprint);
         Assert.Equal(SHA256.HashData(raw), invite.TokenHash);
 
@@ -269,11 +210,6 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         await CreateInviteV2Async(a, person);
         Assert.Equal(1, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
             "SELECT COUNT(*) FROM [identity].Invite WHERE TenantId = @t AND UserId = @u", ("@t", a), ("@u", person)))!);
-
-        // A person not converted yet: the invitation has no fingerprint.
-        var plain = await PersonAsync(a, $"plain{Unique()}@example.com", null);
-        await CreateInviteV2Async(a, plain);
-        Assert.Null((await InviteOfAsync(a, plain)).Fingerprint);
 
         // The errors of usp_CreateInvite.
         await using (var noTenant = await Db.OpenAsync(sql.AppConnectionString))
@@ -285,35 +221,20 @@ public class PeopleColumnsTests(SqlServerFixture sql)
 
         var unknown = await Assert.ThrowsAsync<SqlException>(() => CreateInviteV2Async(a, Guid.NewGuid()));
         Assert.Equal(50041, unknown.Number);
-        var active = await PersonAsync(a, $"act{Unique()}@example.com", Fingerprint(), status: "Active");
+        var active = await PersonAsync(a, Fingerprint(), status: "Active");
         var notAwaiting = await Assert.ThrowsAsync<SqlException>(() => CreateInviteV2Async(a, active));
         Assert.Equal(50045, notAwaiting.Number);
     }
 
-    /// <summary>The combinations of which side holds a fingerprint (rulings of 14 Dec 2026).</summary>
-    public enum Sides
-    {
-        Both,
-        InviteOnly,
-        PersonOnly,
-        Neither,
-    }
-
-    /// <summary>A person, an invitation whose sides hold fingerprints as <paramref name="sides"/> says, and an account.</summary>
-    private async Task<(Guid Tenant, Guid Person, Guid Invite, Guid Account, byte[] Fingerprint)> InvitedAsync(Sides sides)
+    /// <summary>A person, an invitation (by <c>usp_CreateInviteV2</c>: the person's fingerprint) and an account.</summary>
+    private async Task<(Guid Tenant, Guid Person, Guid Invite, Guid Account, byte[] Fingerprint)> InvitedAsync()
     {
         var (tenant, _) = await TestData.SeedTenantAsync(sql, "Acc " + Unique());
         var fingerprint = Fingerprint();
-        var personHasOne = sides is Sides.Both or Sides.PersonOnly;
-        var inviteHasOne = sides is Sides.Both or Sides.InviteOnly;
-        var person = await PersonAsync(tenant, $"acc{Unique()}@example.com", inviteHasOne ? fingerprint : null);
-        if (inviteHasOne)
-            await CreateInviteV2Async(tenant, person);
-        else
-            await CreateInviteV1Async(tenant, person);
-        await SetPersonAsync(tenant, person, "EmailFingerprint", personHasOne ? fingerprint : null);
+        var person = await PersonAsync(tenant, fingerprint);
+        await CreateInviteV2Async(tenant, person);
         var invite = await InviteOfAsync(tenant, person);
-        Assert.Equal(inviteHasOne, invite.Fingerprint is not null);
+        Assert.Equal(fingerprint, invite.Fingerprint);
         return (tenant, person, invite.Id, await AccountAsync(), fingerprint);
     }
 
@@ -335,57 +256,49 @@ public class PeopleColumnsTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task Accept_invite_v2_matches_on_fingerprint_and_falls_back_to_the_plain_address_only_where_a_fingerprint_is_missing()
+    public async Task Accept_invite_v2_matches_on_fingerprint_only()
     {
-        // Every side that holds a fingerprint must equal the parameter; a NULL parameter fails every such check.
-        foreach (var sides in new[] { Sides.Both, Sides.InviteOnly, Sides.PersonOnly })
-        {
-            foreach (var (label, wrong) in new[] { ("wrong", (byte[]?)Fingerprint()), ("null", null) })
-            {
-                var r = await InvitedAsync(sides);
-                await AssertRefusedAsync(() => AcceptV2Async(r.Invite, r.Account, wrong), r.Tenant, r.Person, r.Invite, $"{sides} {label} fingerprint");
-            }
+        var ok = await InvitedAsync();
+        await AcceptV2Async(ok.Invite, ok.Account, ok.Fingerprint);
+        await AssertAcceptedAsync(ok.Tenant, ok.Person, ok.Invite, ok.Account, "matching fingerprint");
 
-            var ok = await InvitedAsync(sides);
-            await AcceptV2Async(ok.Invite, ok.Account, ok.Fingerprint);
-            await AssertAcceptedAsync(ok.Tenant, ok.Person, ok.Invite, ok.Account, $"{sides} matching fingerprint");
+        // Another fingerprint, or none, never matches.
+        foreach (var (label, wrong) in new[] { ("wrong", (byte[]?)Fingerprint()), ("null", null) })
+        {
+            var r = await InvitedAsync();
+            await AssertRefusedAsync(() => AcceptV2Async(r.Invite, r.Account, wrong), r.Tenant, r.Person, r.Invite, $"{label} fingerprint");
         }
 
-        // Both sides hold a fingerprint: the plain addresses are not compared.
-        var both = await InvitedAsync(Sides.Both);
-        await SetPersonAsync(both.Tenant, both.Person, "Email", $"moved{Unique()}@example.com");
-        await AcceptV2Async(both.Invite, both.Account, both.Fingerprint);
-        await AssertAcceptedAsync(both.Tenant, both.Person, both.Invite, both.Account, "Both, plain addresses differ");
+        // The person's address changed after the invitation (their fingerprint did): void, whichever fingerprint is presented.
+        var moved = await InvitedAsync();
+        var now = Fingerprint();
+        await SetPersonAsync(moved.Tenant, moved.Person, "EmailFingerprint", now);
+        await AssertRefusedAsync(() => AcceptV2Async(moved.Invite, moved.Account, moved.Fingerprint), moved.Tenant, moved.Person, moved.Invite,
+            "the invitation's fingerprint, the person's has changed");
+        await AssertRefusedAsync(() => AcceptV2Async(moved.Invite, moved.Account, now), moved.Tenant, moved.Person, moved.Invite,
+            "the person's new fingerprint, not the invitation's");
 
-        // Where a side has none, the plain addresses must also match, as today.
-        foreach (var sides in new[] { Sides.InviteOnly, Sides.PersonOnly, Sides.Neither })
-        {
-            var moved = await InvitedAsync(sides);
-            await SetPersonAsync(moved.Tenant, moved.Person, "Email", $"moved{Unique()}@example.com");
-            await AssertRefusedAsync(() => AcceptV2Async(moved.Invite, moved.Account, moved.Fingerprint), moved.Tenant, moved.Person, moved.Invite,
-                $"{sides} plain addresses differ");
-        }
-
-        // Neither side holds one: the plain addresses decide, whatever the parameter (no fingerprint check applies).
-        foreach (var (label, parameter) in new[] { ("any", (byte[]?)Fingerprint()), ("null", null) })
-        {
-            var neither = await InvitedAsync(Sides.Neither);
-            await AcceptV2Async(neither.Invite, neither.Account, parameter);
-            await AssertAcceptedAsync(neither.Tenant, neither.Person, neither.Invite, neither.Account, $"Neither, {label} fingerprint");
-        }
+        // Equal plain addresses decide nothing any more (Task 7): a person and an invitation whose plain columns hold the same text, with a
+        // fingerprint that is not the account's, are refused.
+        var plain = await InvitedAsync();
+        var text = $"same{Unique()}@example.com";
+        await SetPersonAsync(plain.Tenant, plain.Person, "Email", text);
+        await Db.ExecAsync(sql.AdminConnectionString, "UPDATE [identity].Invite SET Email = @e WHERE Id = @i", ("@e", text), ("@i", plain.Invite));
+        await AssertRefusedAsync(() => AcceptV2Async(plain.Invite, plain.Account, Fingerprint()), plain.Tenant, plain.Person, plain.Invite,
+            "equal plain addresses, another fingerprint");
 
         // The other errors of usp_AcceptInviteLink: a used invitation, an operator account, a tenant already in SESSION_CONTEXT.
-        var used = await InvitedAsync(Sides.Both);
+        var used = await InvitedAsync();
         await AcceptV2Async(used.Invite, used.Account, used.Fingerprint);
         var second = await AccountAsync();
         var again = await Assert.ThrowsAsync<SqlException>(() => AcceptV2Async(used.Invite, second, used.Fingerprint));
         Assert.Equal(InvalidInvite, again.Number);
 
-        var op = await InvitedAsync(Sides.Both);
+        var op = await InvitedAsync();
         await Db.ExecAsync(sql.AdminConnectionString, "UPDATE [identity].Account SET IsPlatformOperator = 1 WHERE Id = @a", ("@a", op.Account));
         await AssertRefusedAsync(() => AcceptV2Async(op.Invite, op.Account, op.Fingerprint), op.Tenant, op.Person, op.Invite, "operator account");
 
-        var pinned = await InvitedAsync(Sides.Both);
+        var pinned = await InvitedAsync();
         await using (var conn = await Db.OpenAsync(sql.IdentityConnectionString, pinned.Tenant))
         {
             var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn,
@@ -416,15 +329,20 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         cmd.Parameters.Add(new SqlParameter("@AdminEncryptionKeyId", SqlDbType.NVarChar, 100) { Value = (object?)v.KeyId ?? DBNull.Value });
         cmd.Parameters.Add(new SqlParameter("@AdminEmailFingerprint", SqlDbType.Binary, 32) { Value = (object?)v.Fingerprint ?? DBNull.Value });
         token = cmd.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
-        cmd.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = (object?)v.AdminEmail ?? DBNull.Value });
-        cmd.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = (object?)v.AdminDisplayName ?? DBNull.Value });
+        // The build before Task 7 still passes the plain values (ignored since Task 7); this build does not pass them at all.
+        if (v.AdminEmail is not null)
+            cmd.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = v.AdminEmail });
+        if (v.AdminDisplayName is not null)
+            cmd.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = v.AdminDisplayName });
         return cmd;
     }
 
-    [Fact]
-    public async Task Create_tenant_v2_writes_plain_and_encrypted_values_under_the_supplied_ids()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Create_tenant_v2_writes_encrypted_values_only_under_the_supplied_ids(bool plainPassed)
     {
-        var v = NewTenantV2();
+        var v = plainPassed ? NewTenantV2() : NewTenantV2() with { AdminEmail = null, AdminDisplayName = null };
         byte[] raw;
         await using (var conn = await Db.OpenAsync(sql.PlatformConnectionString))
         {
@@ -441,8 +359,8 @@ public class PeopleColumnsTests(SqlServerFixture sql)
             SELECT Email, DisplayName, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, Status, IdentityProviderSubject
             FROM platform.[User] WHERE TenantId = @t
             """, ("@t", v.TenantId))).Single();
-        Assert.Equal(v.AdminEmail!.Trim(), person[0]);
-        Assert.Equal(v.AdminDisplayName!.Trim(), person[1]);
+        Assert.Equal("", person[0]); // the plain parameters are ignored (Task 7): the columns keep their defaults
+        Assert.Equal("", person[1]);
         Assert.Equal(v.EmailEncrypted, person[2]);
         Assert.Equal(v.DisplayNameEncrypted, person[3]);
         Assert.Equal(v.KeyId, person[4]);
@@ -456,9 +374,9 @@ public class PeopleColumnsTests(SqlServerFixture sql)
             WHERE urr.TenantId = @t AND urr.UserId = @u AND r.TemplateCode = N'GroupAdmin'
             """, ("@t", v.TenantId), ("@u", v.AdminUserId)))!);
 
-        // The invitation came from usp_CreateInviteV2: plain address and fingerprint.
+        // The invitation came from usp_CreateInviteV2: the fingerprint only.
         var invite = await InviteOfAsync(v.TenantId, v.AdminUserId);
-        Assert.Equal(v.AdminEmail.Trim(), invite.Email);
+        Assert.Equal("", invite.Email);
         Assert.Equal(v.Fingerprint, invite.Fingerprint);
         Assert.Equal(SHA256.HashData(raw), invite.TokenHash);
 
@@ -484,10 +402,6 @@ public class PeopleColumnsTests(SqlServerFixture sql)
             ("key id", v => v with { KeyId = null! }),
             ("blank key id", v => v with { KeyId = "  " }),
             ("fingerprint", v => v with { Fingerprint = null! }),
-            ("plain email", v => v with { AdminEmail = null }),
-            ("blank plain email", v => v with { AdminEmail = "  " }),
-            ("plain display name", v => v with { AdminDisplayName = null }),
-            ("blank plain display name", v => v with { AdminDisplayName = " " }),
         };
         foreach (var (label, change) in cases)
         {
