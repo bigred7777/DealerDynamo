@@ -36,7 +36,8 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// reports as unavailable) never makes the dealerships whose keys another version wrapped fail. Within that window every later call that
 /// would need that KEK id fails fast with a new <see cref="KeyEncryptionUnavailableException"/> instead of asking it again. After the window
 /// (final review A I2) exactly one caller asks the KEK again while the failure is remembered; every other caller needing that KEK id fails
-/// fast until that probe returns, so a long outage costs one blocked thread per KEK id, not one per dealership with a cold key. A success
+/// fast until that probe returns, so a long outage costs one blocked thread per KEK id, not one per dealership with a cold key (the probe is
+/// bounded only by the provider's network timeout and retries: one that never returned would keep that KEK id failing fast until restart). A success
 /// forgets the failure. Cached keys keep working meanwhile. A data key that does not work (<see cref="DataKeyUnusableException"/>: a key id
 /// the tenant does not own, a wrapped key the KEK refuses) is remembered per (tenant, key id) for the same window (final review A m4), so a
 /// page of a dealership with a broken key costs one key-store round trip per window, not one per request. A key id this

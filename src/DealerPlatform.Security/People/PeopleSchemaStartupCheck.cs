@@ -18,7 +18,9 @@ namespace DealerPlatform.Security.People;
 /// Task 8 (ruling Q4): a database at rollout step (d), where the plain columns are gone, is accepted too. Final review (ruling of 18 Dec 2026,
 /// Task 9 review I1): the probe proves only that one repeatable ran, so the check also requires the completion marker
 /// (<see cref="CompletedRunMarker"/> in <c>platform.MigratorMarker</c>), which the migrator writes as the very last action of a run that
-/// exits 0 with step (c) applied in full: a run that died in its later repeatables, its policy rebuild or its grants leaves none.
+/// exits 0 with step (c) applied in full: a run that died in its later repeatables, its policy rebuild or its grants records none. The marker is
+/// never removed: once one run has completed, a later run that dies leaves that earlier marker in place, and this check passes on what it left
+/// (final re-review N2).
 /// </para>
 /// </summary>
 public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContext> contexts, IHostEnvironment environment,

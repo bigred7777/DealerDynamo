@@ -66,7 +66,8 @@ differ from an upgraded one. The rule below makes that impossible.
   applies everything up to step (c) and **holds step (d) and every later migration of both chains back**, prints one line naming the
   switch, and exits 0. A later migration's author must know this: on a database with people where the switch has not been used yet, a new
   migration (of either chain) whose id sorts after `PeoplePlaintextRemoved` or `IdentityInvitePlaintextRemoved` is not applied, and the
-  build that needs it starts without it. Without any person (a fresh database) everything is applied in one run, no switch needed. The
+  build that needs it starts without it. Without any person (a fresh database: no row at all in `platform.User`, people of a dealership
+  missing from `platform.Tenant` included) everything is applied in one run, no switch needed. The
   run that applies step (c) must have run the drift pass, so with people and step (c) to come an unusable key refuses the run (exit 4).
   The migrator never migrates to a target below an applied migration (exit 6, nothing changed), so no `Down` ever runs from it. The API
   and the Workers start only with the marker recorded (dp_app reads `platform.MigratorMarker`, manifest `ReadOnly`; it writes nothing

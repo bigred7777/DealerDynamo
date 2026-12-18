@@ -30,8 +30,9 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
     /// <summary>
     /// The rooftop's queue in order, with each member's display name through the people directory (one read for the queue;
     /// <see cref="PeopleDirectory.UnavailableName"/> for a name that does not decrypt). While the key-encryption key cannot be reached (past
-    /// the key cache) this answers 503 through the global handler. A change reads its members' names before it commits (final review C M4), so
-    /// the answer after a change comes from the context's cache and a key outage refuses the change instead of answering 503 after it.
+    /// the key cache) this answers 503 through the global handler. A change reads its members' names before it opens its transaction (final re-review
+    /// N4: no key-vault round trip under the queue lock) and checks them again, from the cache, before it commits (final review C M4), so the
+    /// answer after a change comes from the context's cache and a key outage refuses the change instead of answering 503 after it.
     /// </summary>
     public async Task<IReadOnlyList<UpQueueEntry>> ListAsync(Guid rooftopId, CancellationToken ct)
     {
@@ -48,7 +49,7 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
     /// Adds <paramref name="userId"/> at the bottom: <c>WithCustomer</c> while they have an open visit at the rooftop, else <c>Available</c>.
     /// </summary>
     public Task<ShowroomResult> JoinAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
-        ChangeAsync(rooftopId, async queue =>
+        ChangeAsync(rooftopId, userId, async queue =>
         {
             if (queue.Any(q => q.UserId == userId))
                 throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.AlreadyInQueue));
@@ -157,8 +158,22 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
         queue.FirstOrDefault(q => q.UserId == userId) ?? throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.NotInQueue));
 
     /// <summary>Locks the queue, applies <paramref name="change"/>, enqueues <c>crm.upqueue.changed</c> when anything changed, commits.</summary>
-    private async Task<ShowroomResult> ChangeAsync(Guid rooftopId, Func<List<UpQueue>, Task> change, CancellationToken ct)
+    private Task<ShowroomResult> ChangeAsync(Guid rooftopId, Func<List<UpQueue>, Task> change, CancellationToken ct) =>
+        ChangeAsync(rooftopId, null, change, ct);
+
+    /// <summary>
+    /// Locks the queue, applies <paramref name="change"/>, enqueues <c>crm.upqueue.changed</c> when anything changed, commits.
+    /// <paramref name="joining"/>: the person a join adds (their name is read before the transaction too).
+    /// </summary>
+    private async Task<ShowroomResult> ChangeAsync(Guid rooftopId, Guid? joining, Func<List<UpQueue>, Task> change, CancellationToken ct)
     {
+        // Final re-review N4: the names the answer shows are read BEFORE the transaction, without a lock (names only, cached in this context), so
+        // a key-vault round trip (a data key not cached) never happens while the queue's UPDLOCK, HOLDLOCK is held. A key-encryption key that
+        // cannot be reached fails the change here, before anything is written.
+        var current = await db.Set<UpQueue>().AsNoTracking().Where(q => q.RooftopId == rooftopId).Select(q => q.UserId).ToListAsync(ct);
+        var named = current.Concat(joining is { } j ? [j] : []).Distinct().ToList();
+        if (named.Count > 0)
+            await people.NamesOfAsync(db, named, ct);
         try
         {
             return await LeadTransaction.RunAsync(db, async token =>
@@ -167,8 +182,9 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
                 await change(queue);
                 if (db.ChangeTracker.Entries<UpQueue>().Any(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
                     EnqueueChanged(db, rooftopId);
-                // Final review C M4: the names the answer shows, read before the commit (names only; cached in this context). A key-encryption
-                // key that cannot be reached fails the change here, rolled back, instead of answering 503 after it committed.
+                // Final review C M4: the names the answer shows, read before the commit (names only; cached in this context, read above before
+                // the transaction, so this is a cache hit unless the queue changed in between: then one read). A key-encryption key that cannot
+                // be reached fails the change here, rolled back, instead of answering 503 after it committed.
                 var members = queue.Select(q => q.UserId)
                     .Concat(db.ChangeTracker.Entries<UpQueue>().Where(e => e.State == EntityState.Added).Select(e => e.Entity.UserId))
                     .Distinct().ToList();
