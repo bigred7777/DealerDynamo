@@ -96,8 +96,9 @@ who can sign in: the reason you give and the dealer's History are the control. I
   two-factor"** for anyone who has joined (Active or Deactivated).
 
 You see names only: never an email address or a person's roles. Names are stored encrypted under the dealer's own key: a name that
-cannot be decrypted shows as "Name unavailable", and while the key-encryption key cannot be reached the section may answer "The service
-is temporarily unavailable." (try again in a moment). The table is in the application's name order, so names with a hyphen or an
+cannot be decrypted shows as "Name unavailable", and while the key-encryption key cannot be reached the people table may answer "The
+service is temporarily unavailable." (try again in a moment); the dealer's page itself still opens, with "Name unavailable" for the
+administrators waiting to join. The table is in the application's name order, so names with a hyphen or an
 apostrophe can sit differently from a dictionary's ([people-data-encryption.md](people-data-encryption.md)).
 
 **Before you act.** Checking who is asking is up to you and happens outside the console: the console cannot tell you who is asking.

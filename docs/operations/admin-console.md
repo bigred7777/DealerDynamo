@@ -324,7 +324,7 @@ that cannot be read at all (a missing or malformed JSON body, or a value of the 
 is not the dealer's (another dealer's person looks exactly like one that does not exist). 409 `person-address-in-use` (with `personId`),
 `cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending an invitation to someone who has joined),
 `person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send again: the new invitation stands, its email
-failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People lock was not granted within 10 seconds, after
+failed; when the person's address cannot be decrypted it was not sent and is not counted). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People lock was not granted within 10 seconds, after
 three deadlocks in a row, or when the key-encryption key cannot be reached (or, for an invitation, the dealership's address fingerprint
 key cannot be used). A reset: 409 `person-not-joined` or `cannot-change-yourself`, 429 over the reset limit. Staff writes also: 409
 `tenant-closed` (the dealer is Closed), `person-not-active` (making an Invited or Deactivated person, or a withdrawn invitation, an
@@ -387,8 +387,10 @@ the ids and the error type only.
 keyed fingerprint of the address for uniqueness ([people-data-encryption.md](people-data-encryption.md)). Staff see what they saw before
 (names, never an address). A person whose name cannot be decrypted (a damaged or lost key row) shows as "Name unavailable" in every list,
 History included; an email to them is reported as not sent. While the key-encryption key cannot be reached, a request that needs a key
-not already cached answers 503 `service-unavailable`; the page header (`/api/me`) shows "Name unavailable" instead of failing. The staff
-console's lists are in the application's name order (names with a hyphen or an apostrophe can move); the dealer's People page sorts in
+not already cached answers 503 `service-unavailable`; the page header (`/api/me`) shows "Name unavailable" instead of failing, and so does
+the staff console's dealer page for the administrators waiting to join. A list that shows names only decrypts the name only, so a person
+whose stored address alone is damaged keeps their name there. A "Send again" to a person whose address cannot be decrypted is reported as
+not sent and does not count toward the hourly limit. The staff console's lists are in the application's name order (names with a hyphen or an apostrophe can move); the dealer's People page sorts in
 the browser.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When

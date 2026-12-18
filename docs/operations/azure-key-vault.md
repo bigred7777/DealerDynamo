@@ -84,9 +84,10 @@ missing role assignment or a missing key exits with code 3, and nothing is chang
 
 People data encryption ([people-data-encryption.md](people-data-encryption.md)) makes the key a go-live requirement of the migrator
 itself, with the same settings and the same live check. It needs them while any dealership person is not converted yet, for the run that
-removes the plain name and address columns (rollout step (d), which verifies every person first), for `--verify-people` and for
-`--seed-dev`. Without a usable key it exits with code 4 (2 for `--seed-dev`) and changes nothing. Once every person is converted and step
-(d) is applied, an ordinary migrator run needs no key.
+applies rollout step (c) on a database with people (it checks every converted person against the plain columns first), for the run that
+removes the plain name and address columns (rollout step (d), given `--remove-plain-people`, which verifies every person first), for
+`--verify-people` and for `--seed-dev`. Without a usable key it exits with code 4 (2 for `--seed-dev`) and changes nothing. After step
+(c), a run without `--remove-plain-people` needs no key; once step (d) is applied, no ordinary migrator run does.
 
 ## Vault setup (required)
 

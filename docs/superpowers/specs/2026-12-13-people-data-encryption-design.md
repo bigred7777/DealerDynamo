@@ -107,20 +107,30 @@ runbook is `docs/operations/people-data-encryption.md`. Where the build differs 
 - **E7.** After step (c) the audit interceptor maps `EmailFingerprint` to `Email` and `DisplayNameEncrypted` to `DisplayName`, as markers.
   The rewrite of old rows (step (d)) cannot see rows of a dealership missing from `platform.Tenant` (row-level security); it prints their
   number.
-- **E9.** Step (d) is applied only by a migrator run that starts with step (c) applied in full (the platform migration, the account
-  migration, and the superseded `usp_CreateInvite` refusing); a run that applies or completes step (c) holds step (d) back and says so, and
-  verifies every person with the key before step (d). A database without people goes through in one run. D12: three tables are rebuilt
+- **E9.** On a database with people, step (d) is applied only when, at the start of a migrator run, the operator passed
+  `--remove-plain-people`, a completion marker is recorded (`platform.MigratorMarker`, written as the very last action of an earlier run
+  that exited 0 with step (c) applied in full), step (c) is applied in full (the platform migration, the account migration, and the
+  superseded `usp_CreateInvite` refusing), and the read-only verification of every person with the key is clean (final review, 18 Dec 2026,
+  replacing "the next run applies step (d)"). Otherwise the run holds step (d) and every later migration of both chains back, names the
+  switch and succeeds; `--create-operator` and `--seed-dev` migrate under the same rule. A database without people goes through in one run.
+  The run that applies step (c) on a database with people needs a usable key (its drift check is the last comparison with the plain
+  columns). The migrator never migrates to a target below an applied migration, so it never runs a `Down`. D12: three tables are rebuilt
   (`platform.User`, `platform.AuditLog`, `identity.Invite`), online where the engine allows it, each by its own command. The plain columns
   are dropped with a 3 s lock timeout per attempt, five attempts.
-- **E10.** The migrator also needs the key-encryption key for `--verify-people` and for the run that applies step (d). Exit codes: 4 (key
-  unusable, nothing changed), 5 (incomplete or not clean; where it stops is safe), 6 (any other failure, printed without its message). SQL
+- **E10.** The migrator also needs the key-encryption key for `--verify-people`, for the run that applies step (c) on a database with people,
+  and for the run that applies step (d). Exit codes: 4 (key unusable, nothing changed), 5 (incomplete or not clean; where it stops is safe;
+  the verification also counts people of a dealership missing from `platform.Tenant`), 6 (any other failure, printed without its message).
+  A collation other than `SQL_Latin1_General_CP1_CI_AS` is a warning only. The migrations' statement timeout is a setting
+  (`DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS`, default 7200 s). SQL
   errors 50160 (not converted), 50161 (Down refused), 50162 (superseded procedures), 50163 and 50164 (step (d) out of order).
 - **Start-up check (not in the design).** From step (c) on, the API and the Workers refuse to start on a database where step (c) is not
-  applied in full.
+  applied in full or no migrator run has completed since (the completion marker; `dp_app` may read it, never write it).
 - **Decrypt failures (D10).** A row that does not decrypt shows "Name unavailable"; an email to that person is reported as not sent; a
   customer message using that salesperson's fields is refused. An unreachable key-encryption key answers 503, except `/api/me`, which shows
-  "Name unavailable" instead (so a vault outage does not lock every dealer out); after one such failure a process answers at once for 10
-  seconds for data keys (not for fingerprint keys).
+  "Name unavailable" instead (so a vault outage does not lock every dealer out), and so does the staff console's dealer page for the
+  administrators waiting to join. After one such failure a process answers at once for 10 seconds for data keys under that key-encryption
+  key version (not for fingerprint keys), then lets one request at a time ask again. A data key that does not work is remembered for 10
+  seconds too. Screens that show names decrypt the name only.
 - **E4, D13.** Names are ordered by invariant culture ignoring case, then ordinal, then id: names with a hyphen or an apostrophe, and names
   differing only in case, sort differently from the old SQL order (recorded in `NameOrderVectorTests`); the dealer's People page sorts in the
   browser.
