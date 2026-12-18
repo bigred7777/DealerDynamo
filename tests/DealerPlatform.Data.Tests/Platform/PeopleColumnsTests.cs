@@ -58,12 +58,12 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         return (byte[])raw.Value;
     }
 
-    private async Task<(Guid Id, string Email, byte[] Fingerprint, byte[] TokenHash, DateTime? UsedAt)> InviteOfAsync(Guid tenantId, Guid userId)
+    private async Task<(Guid Id, byte[] Fingerprint, byte[] TokenHash, DateTime? UsedAt)> InviteOfAsync(Guid tenantId, Guid userId)
     {
         var row = (await Db.QueryAsync(sql.AdminConnectionString,
-            "SELECT Id, Email, EmailFingerprint, TokenHash, UsedAt FROM [identity].Invite WHERE TenantId = @t AND UserId = @u AND UsedAt IS NULL",
+            "SELECT Id, EmailFingerprint, TokenHash, UsedAt FROM [identity].Invite WHERE TenantId = @t AND UserId = @u AND UsedAt IS NULL",
             ("@t", tenantId), ("@u", userId))).Single();
-        return ((Guid)row[0]!, (string)row[1]!, (byte[])row[2]!, (byte[])row[3]!, (DateTime?)row[4]);
+        return ((Guid)row[0]!, (byte[])row[1]!, (byte[])row[2]!, (DateTime?)row[3]);
     }
 
     private async Task<Guid> AccountAsync()
@@ -202,7 +202,6 @@ public class PeopleColumnsTests(SqlServerFixture sql)
 
         var raw = await CreateInviteV2Async(a, person);
         var invite = await InviteOfAsync(a, person);
-        Assert.Equal("", invite.Email); // the plain column's default: no address in an invitation (Task 7)
         Assert.Equal(fingerprint, invite.Fingerprint);
         Assert.Equal(SHA256.HashData(raw), invite.TokenHash);
 
@@ -278,15 +277,6 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         await AssertRefusedAsync(() => AcceptV2Async(moved.Invite, moved.Account, now), moved.Tenant, moved.Person, moved.Invite,
             "the person's new fingerprint, not the invitation's");
 
-        // Equal plain addresses decide nothing any more (Task 7): a person and an invitation whose plain columns hold the same text, with a
-        // fingerprint that is not the account's, are refused.
-        var plain = await InvitedAsync();
-        var text = $"same{Unique()}@example.com";
-        await SetPersonAsync(plain.Tenant, plain.Person, "Email", text);
-        await Db.ExecAsync(sql.AdminConnectionString, "UPDATE [identity].Invite SET Email = @e WHERE Id = @i", ("@e", text), ("@i", plain.Invite));
-        await AssertRefusedAsync(() => AcceptV2Async(plain.Invite, plain.Account, Fingerprint()), plain.Tenant, plain.Person, plain.Invite,
-            "equal plain addresses, another fingerprint");
-
         // The other errors of usp_AcceptInviteLink: a used invitation, an operator account, a tenant already in SESSION_CONTEXT.
         var used = await InvitedAsync();
         await AcceptV2Async(used.Invite, used.Account, used.Fingerprint);
@@ -309,10 +299,10 @@ public class PeopleColumnsTests(SqlServerFixture sql)
     }
 
     private sealed record TenantV2(Guid TenantId, Guid AdminUserId, string Name, byte[] EmailEncrypted, byte[] DisplayNameEncrypted, string KeyId,
-        byte[] Fingerprint, string? AdminEmail, string? AdminDisplayName);
+        byte[] Fingerprint);
 
     private static TenantV2 NewTenantV2() => new(Guid.NewGuid(), Guid.NewGuid(), "V2 " + Unique(), RandomNumberGenerator.GetBytes(60),
-        RandomNumberGenerator.GetBytes(50), "dek-test-" + Unique(), Fingerprint(), $"  admin{Unique()}@example.com ", " Robin Example ");
+        RandomNumberGenerator.GetBytes(50), "dek-test-" + Unique(), Fingerprint());
 
     private static SqlCommand CreateTenantV2Command(SqlConnection conn, TenantV2 v, out SqlParameter token)
     {
@@ -329,20 +319,14 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         cmd.Parameters.Add(new SqlParameter("@AdminEncryptionKeyId", SqlDbType.NVarChar, 100) { Value = (object?)v.KeyId ?? DBNull.Value });
         cmd.Parameters.Add(new SqlParameter("@AdminEmailFingerprint", SqlDbType.Binary, 32) { Value = (object?)v.Fingerprint ?? DBNull.Value });
         token = cmd.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
-        // The build before Task 7 still passes the plain values (ignored since Task 7); this build does not pass them at all.
-        if (v.AdminEmail is not null)
-            cmd.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = v.AdminEmail });
-        if (v.AdminDisplayName is not null)
-            cmd.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = v.AdminDisplayName });
+        // No plain address or name: Task 8 removed the two parameters Task 7 had left accepted and ignored.
         return cmd;
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Create_tenant_v2_writes_encrypted_values_only_under_the_supplied_ids(bool plainPassed)
+    [Fact]
+    public async Task Create_tenant_v2_writes_encrypted_values_only_under_the_supplied_ids()
     {
-        var v = plainPassed ? NewTenantV2() : NewTenantV2() with { AdminEmail = null, AdminDisplayName = null };
+        var v = NewTenantV2();
         byte[] raw;
         await using (var conn = await Db.OpenAsync(sql.PlatformConnectionString))
         {
@@ -356,17 +340,15 @@ public class PeopleColumnsTests(SqlServerFixture sql)
         await using var admin = await Db.OpenAsync(sql.AdminConnectionString, v.TenantId);
         Assert.Equal("Trial", await Db.ScalarAsync(admin, "SELECT Status FROM platform.Tenant WHERE Id = @t", ("@t", v.TenantId)));
         var person = (await Db.QueryAsync(admin, """
-            SELECT Email, DisplayName, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, Status, IdentityProviderSubject
+            SELECT EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, Status, IdentityProviderSubject
             FROM platform.[User] WHERE TenantId = @t
             """, ("@t", v.TenantId))).Single();
-        Assert.Equal("", person[0]); // the plain parameters are ignored (Task 7): the columns keep their defaults
-        Assert.Equal("", person[1]);
-        Assert.Equal(v.EmailEncrypted, person[2]);
-        Assert.Equal(v.DisplayNameEncrypted, person[3]);
-        Assert.Equal(v.KeyId, person[4]);
-        Assert.Equal(v.Fingerprint, person[5]);
-        Assert.Equal("Invited", person[6]);
-        Assert.Null(person[7]);
+        Assert.Equal(v.EmailEncrypted, person[0]);
+        Assert.Equal(v.DisplayNameEncrypted, person[1]);
+        Assert.Equal(v.KeyId, person[2]);
+        Assert.Equal(v.Fingerprint, person[3]);
+        Assert.Equal("Invited", person[4]);
+        Assert.Null(person[5]);
         Assert.Equal(1, (int)(await Db.ScalarAsync(admin,
             "SELECT COUNT(*) FROM platform.[User] WHERE TenantId = @t AND Id = @u", ("@t", v.TenantId), ("@u", v.AdminUserId)))!);
         Assert.Equal(1, (int)(await Db.ScalarAsync(admin, """
@@ -376,7 +358,6 @@ public class PeopleColumnsTests(SqlServerFixture sql)
 
         // The invitation came from usp_CreateInviteV2: the fingerprint only.
         var invite = await InviteOfAsync(v.TenantId, v.AdminUserId);
-        Assert.Equal("", invite.Email);
         Assert.Equal(v.Fingerprint, invite.Fingerprint);
         Assert.Equal(SHA256.HashData(raw), invite.TokenHash);
 
@@ -385,7 +366,6 @@ public class PeopleColumnsTests(SqlServerFixture sql)
             "SELECT AfterJson FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:CreateTenant'", ("@t", v.TenantId)))!;
         Assert.Contains(v.AdminUserId.ToString(), audit, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("example.com", audit, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Robin", audit, StringComparison.Ordinal);
     }
 
     [Fact]

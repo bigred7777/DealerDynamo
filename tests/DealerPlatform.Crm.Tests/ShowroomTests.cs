@@ -781,8 +781,8 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     // ---------------------------------------------------------------- people data encryption, Task 5
 
     /// <summary>
-    /// Three salespeople: one converted whose plain name drifted (the encrypted name must show), one whose values do not decrypt ("Name
-    /// unavailable"), one whose plain columns keep their empty defaults (since people data encryption Task 7 nobody is unconverted). The up
+    /// Three salespeople: two named by their encrypted names, one whose values do not decrypt ("Name
+    /// unavailable"). The up
     /// queue and the board name them through the people directory.
     /// </summary>
     [Fact]
@@ -791,7 +791,6 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         var (user, tenantId, a, _) = await SetupAsync();
         var converted = await RepAsync(tenantId, Sales, a);
         await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, tenantId, converted, $"rita.{Guid.NewGuid():N}@example.test", "Rita Converted");
-        await TestPeople.DriftPlainNameAsync(Sql, tenantId, converted, "Drifted Rita");
         var broken = await RepAsync(tenantId, Sales, a);
         await TestPeople.BreakAsync(Sql, tenantId, broken);
         var plain = await TestPeople.AddAsync(Sql, tenantId, $"pia.{Guid.NewGuid():N}@example.test", "Pia Plain", UserStatus.Active);

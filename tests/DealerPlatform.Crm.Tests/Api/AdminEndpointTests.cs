@@ -321,10 +321,6 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
     private Task BreakPersonAsync(Guid tenantId, Guid userId) =>
         ExecAsTenantAsync(tenantId, "UPDATE platform.[User] SET EncryptionKeyId = N'dek-20261214000000-00000000' WHERE Id = @id", ("@id", userId));
 
-    /// <summary>The plain name drifts from the encrypted one (as a write by an older build would leave it): only the encrypted one is shown.</summary>
-    private Task DriftPlainNameAsync(Guid tenantId, Guid userId) =>
-        ExecAsTenantAsync(tenantId, "UPDATE platform.[User] SET DisplayName = N'Plain Drifted' WHERE Id = @id", ("@id", userId));
-
     [Fact]
     public async Task A_person_whose_name_does_not_decrypt_is_listed_as_Name_unavailable_and_the_rest_are_intact_in_History()
     {
@@ -337,7 +333,6 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         await ExpectAsync(admin.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
             new { rooftopId = b, value = "Admin Typed Name" });
         await BreakPersonAsync(tenantId, colleague.UserId);
-        await DriftPlainNameAsync(tenantId, admin.UserId);
 
         var settings = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray()
             .Where(r => r.GetProperty("entityType").GetString() == nameof(TenantSetting)).Select(r => r.GetProperty("actor").GetString()!).ToArray();
@@ -354,7 +349,6 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         var (dealer, _) = await ConnectionsAsync(h, tenantId);
         var admin = await UserAsync(h, tenantId, "GroupAdmin", "Cora Admin", a, b);
         var colleague = await UserAsync(h, tenantId, "GroupAdmin", "Bo Broken", a, b);
-        await DriftPlainNameAsync(tenantId, admin.UserId);
 
         async Task<string?> SetByAsync(Guid setter)
         {

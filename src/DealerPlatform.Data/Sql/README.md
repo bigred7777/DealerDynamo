@@ -43,6 +43,16 @@ differ from an upgraded one. The rule below makes that impossible.
   `PRINT` (only those messages, matched exactly; EF Core itself discards them). The API and the Workers refuse to start until the superseded
   `usp_CreateInvite` answers 50162, that is until the run finished with its repeatables. `PeopleEncryptedRequired`'s Down refuses (50161,
   counts only) when people share a plain address (everyone created after the switch has N''): the unique plain index could not be rebuilt.
+* **Rollout step (d) removes the plain people columns (people data encryption Task 8).** The migrator takes both chains to step (c) first
+  (platform to `PeopleEncryptedRequired`, then accounts to `IdentityInviteFingerprintRequired`, whose `012` still compares the plain
+  addresses), then to their heads. `PeoplePlaintextRemoved` refuses (50163) unless that account migration has run, runs `011` again, then,
+  outside its transaction, the frozen `013_people_audit_rewrite.sql` (old change-log rows of a person get markers; per dealership, batches
+  of 1000, a re-run changes nothing), drops the two defaults and columns (each only if still there, 30 s lock timeout) and rebuilds
+  `platform.User` and `platform.AuditLog` (online on Azure SQL Database and on Enterprise/Developer, offline elsewhere);
+  `IdentityInvitePlaintextRemoved` does the same for `identity.Invite.Email`. Every step can run again, so an interrupted run is finished by
+  the next. The migrator applies step (d) only in a run that starts at step (c) and only after verifying every person with the key (exit 4
+  without a usable key, exit 5 when the verification is not clean, nothing changed either way); a run that applies step (c) holds step (d)
+  back and says so. Without any person (a fresh database) everything is applied in one run. The Downs restore empty columns only.
 * Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
   `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
   only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged

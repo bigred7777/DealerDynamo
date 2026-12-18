@@ -11,7 +11,7 @@ namespace DealerPlatform.Security.People;
 /// dealership's active data key in one <see cref="IFieldEncryptor.EncryptManyAsync"/> call (so the row keeps one key id), bound to the
 /// dealership, the column (<see cref="Purposes.PersonEmail"/>, <see cref="Purposes.PersonDisplayName"/>) and the person's <c>User.Id</c>,
 /// plus the address's fingerprint (<see cref="PeopleFingerprints"/>). The plain <c>Email</c> and <c>DisplayName</c> columns are never written
-/// (rollout step (c), Task 7: they keep their database defaults until Task 8 drops them). Register as a singleton.
+/// (rollout step (c), Task 7) and were dropped at rollout step (d) (Task 8). Register as a singleton.
 /// </summary>
 public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints fingerprints, PeopleDirectory directory)
 {

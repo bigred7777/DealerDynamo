@@ -61,13 +61,6 @@ public static class TestPeople
     /// <summary>A key id no dealership has: a person whose <c>EncryptionKeyId</c> is set to it does not decrypt.</summary>
     public const string UnknownKeyId = "dek-20261214000000-00000000";
 
-    /// <summary>
-    /// The plain name column of a person holds <paramref name="plain"/> (as a write by an older build, or a rename after rollout step (c), would
-    /// leave it): proves a reader never shows the plain column. People data encryption Task 8 drops the column and this helper.
-    /// </summary>
-    public static Task DriftPlainNameAsync(SqlServerFixture sql, Guid tenantId, Guid userId, string plain) =>
-        ExecAsync(sql, tenantId, "UPDATE platform.[User] SET DisplayName = @n WHERE Id = @id", ("@n", plain), ("@id", userId));
-
     /// <summary>Makes a converted person unreadable: their key id becomes one the dealership does not have.</summary>
     public static Task BreakAsync(SqlServerFixture sql, Guid tenantId, Guid userId) =>
         ExecAsync(sql, tenantId, "UPDATE platform.[User] SET EncryptionKeyId = @k WHERE Id = @id", ("@k", UnknownKeyId), ("@id", userId));

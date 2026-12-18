@@ -785,7 +785,7 @@ public sealed class ChatEndpointTests : IAsyncLifetime
 
     /// <summary>
     /// A page reads its senders' names in one statement for the distinct senders (never one per message), through the people directory: the
-    /// encrypted name of a converted sender, even when the plain column says otherwise.
+    /// encrypted name of each sender.
     /// </summary>
     [Fact]
     public async Task A_page_of_fifty_messages_from_three_senders_reads_names_once()
@@ -799,7 +799,6 @@ public sealed class ChatEndpointTests : IAsyncLifetime
             await using var db = TenantScope.Create(Sql, d.TenantId, sender);
             await chat.PostAsync(db, support, ChatSender.User(sender), Guid.NewGuid(), $"Message {i + 1}", default);
         }
-        await TestPeople.DriftPlainNameAsync(Sql, d.TenantId, d[1].UserId, "Drifted Plain");
 
         var recorder = new CommandRecorder();
         await using (var db = recorder.Context(Sql, d.TenantId))

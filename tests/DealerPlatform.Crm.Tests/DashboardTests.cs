@@ -709,16 +709,14 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
     // ---------------------------------------------------------------- people data encryption, Task 5
 
     /// <summary>
-    /// The dashboard names salespeople through the people directory: a converted one by the encrypted name (its plain name drifted), one
-    /// whose values do not decrypt as "Name unavailable", one whose plain columns keep their empty defaults (since people data encryption
-    /// Task 7 nobody is unconverted). The order is the dashboard's own, unchanged.
+    /// The dashboard names salespeople through the people directory: two by their encrypted names, one whose values
+    /// do not decrypt as "Name unavailable". The order is the dashboard's own, unchanged.
     /// </summary>
     [Fact]
     public async Task The_dashboard_names_people_through_the_directory()
     {
         var c = await SetupAsync();
         var converted = await UserAsync(c.TenantId, "Rita Converted");
-        await TestPeople.DriftPlainNameAsync(Sql, c.TenantId, converted, "Drifted Rita");
         var broken = await UserAsync(c.TenantId, "Bea Broken");
         await TestPeople.BreakAsync(Sql, c.TenantId, broken);
         var plain = await TestPeople.AddAsync(Sql, c.TenantId, $"pia.{Guid.NewGuid():N}@example.test", "Pia Plain", UserStatus.Active);

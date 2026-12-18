@@ -613,7 +613,7 @@ public sealed class OpsChatTests : IAsyncLifetime
 
     /// <summary>
     /// E12: staff still see the dealership users' names on the support conversation, read through the people directory (the encrypted name of
-    /// a converted user, even when the plain column says otherwise); a user whose name does not decrypt is "Name unavailable".
+    /// each user); a user whose name does not decrypt is "Name unavailable".
     /// </summary>
     [Fact]
     public async Task The_staff_chat_views_still_name_colleagues()
@@ -622,7 +622,6 @@ public sealed class OpsChatTests : IAsyncLifetime
         var support = await OpenSupportAsync(d[0]);
         await DealerSentAsync(d[0], support, "First question");
         await DealerSentAsync(d[1], support, "Second question");
-        await TestPeople.DriftPlainNameAsync(Sql, d.TenantId, d[0].UserId, "Drifted Plain");
         await TestPeople.BreakAsync(Sql, d.TenantId, d[1].UserId);
 
         var items = (await OpsPageAsync(await OperatorAsync(), d.TenantId)).GetProperty("items");

@@ -50,16 +50,27 @@ public static class DatabaseMigrator
     /// must not commit when the account half is bound to fail. The migrations run on a connection that shows our scripts' counts
     /// (<see cref="MigrationConnection"/>).
     /// </para>
+    /// <para>
+    /// People data encryption Task 8 (rulings Q1 to Q3 of 17 Dec 2026): both chains go to step (c) first (platform to
+    /// <c>PeopleEncryptedRequired</c>, then accounts to <c>IdentityInviteFingerprintRequired</c>, whose 012 still compares the plain addresses),
+    /// and only then to their heads, where rollout step (d) (<c>PeoplePlaintextRemoved</c>, <c>IdentityInvitePlaintextRemoved</c>) drops the
+    /// plain columns. Step (d) is applied only by a run that starts with step (c) already applied, after a read-only verification of every
+    /// person with the key (<see cref="PeopleBackfill.StepDKeyUnusableException"/>, exit code 4;
+    /// <see cref="PeopleBackfill.StepDRefusedException"/>, exit code 5; nothing changed in either case). A run that applies step (c) holds
+    /// step (d) back and says so. Without any person (a fresh database) everything is applied in one run.
+    /// </para>
     /// </summary>
     /// <exception cref="InvalidOperationException">People need converting and <paramref name="getEnvironmentVariable"/> is null.</exception>
     /// <exception cref="PeopleBackfill.KeyUnusableException">People need converting and the key-encryption key, the existing keys or Unicode
     /// normalisation cannot be used. Nothing was changed.</exception>
+    /// <exception cref="PeopleBackfill.StepDKeyUnusableException">Step (d) is due and its verification cannot use the key: nothing changed.</exception>
+    /// <exception cref="PeopleBackfill.StepDRefusedException">Step (d) is due and the verification is not clean: nothing changed.</exception>
     /// <exception cref="PeopleBackfill.InvitationsUnresolvableException">Invitations step (c) could never resolve: nothing was changed.</exception>
     /// <exception cref="PeopleBackfill.StepCRefusedException">The backfill left people unconverted and step (c) is pending: the run stopped
     /// after the backfill.</exception>
     public static Task<PeopleBackfill.Result?> MigrateAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable = null,
         TextWriter? output = null, CancellationToken ct = default) =>
-        MigrateAsync(adminConnectionString, getEnvironmentVariable, output, ct, compose: null, wrapKek: null);
+        MigrateAsync(adminConnectionString, getEnvironmentVariable, output, ct, compose: null, wrapKek: null, holdStepD: false);
 
     /// <summary>The migration that adds the encrypted people columns: the backfill runs right after it.</summary>
     public const string PeopleEncryptedColumnsMigration = "20261214152801_PeopleEncryptedColumns";
@@ -70,8 +81,11 @@ public static class DatabaseMigrator
     /// <inheritdoc cref="MigrateAsync(string, Func{string, string?}?, TextWriter?, CancellationToken)"/>
     /// <param name="compose">Test seam: Unicode normalisation as this runtime does it (see <see cref="PeopleSetup.UnicodeNormalizationProblem"/>).</param>
     /// <param name="wrapKek">Test seam: wraps the key-encryption key provider (a key vault that goes away mid-run).</param>
+    /// <param name="holdStepD">Test seam (Task 8 ruling Q5): hold rollout step (d) back whatever the database, so the tests of steps (b) and (c)
+    /// can run the migrator again on a database that keeps its plain columns. Internal only: no setting, variable or switch reaches it.</param>
     internal static async Task<PeopleBackfill.Result?> MigrateAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable,
-        TextWriter? output, CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek)
+        TextWriter? output, CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek,
+        bool holdStepD)
     {
         output ??= TextWriter.Null;
         // Task 7 review I1: before anything changes, while the invitation half of step (c) is to come, the invitations it could neither fill nor
@@ -87,6 +101,19 @@ public static class DatabaseMigrator
             await conn.OpenAsync(ct);
             stepC = await PeopleBackfill.StepCAppliedAsync(conn, ct);
         }
+
+        // People data encryption Task 8 (rulings Q2, Q3): rollout step (d) removes the plain columns for good. It is applied only by a run that
+        // starts at step (c), after a read-only verification of every person with the key (exit 4 without a usable key, exit 5 when not clean,
+        // nothing changed either way); a run that applies step (c) holds it back. With no person at all (a fresh database) nothing is at stake.
+        List<string> platformPending;
+        await using (var db = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(adminConnectionString).Options,
+                         new NullTenantContext()))
+            platformPending = (await db.Database.GetPendingMigrationsAsync(ct)).ToList();
+        var stepDPending = platformPending.Contains(PeoplePlaintextRemovedMigration);
+        var stepDAtStake = stepDPending && await PeopleBackfill.AnyPersonAsync(adminConnectionString, ct);
+        var holdD = stepDAtStake && (holdStepD || !stepC);
+        if (stepDAtStake && !holdD)
+            await VerifyBeforeStepDAsync(adminConnectionString, getEnvironmentVariable, output, compose, wrapKek, ct);
 
         MigratorPeople? people = null;
         try
@@ -130,7 +157,7 @@ public static class DatabaseMigrator
 
             await using var migrationConnection = MigrationConnection(adminConnectionString, output);
             var options = new DbContextOptionsBuilder<PlatformDbContext>()
-                .UseSqlServer(migrationConnection)
+                .UseSqlServer(migrationConnection, o => o.CommandTimeout(MigrationCommandTimeoutSeconds))
                 .Options;
             bool stepCPending;
             await using (var db = new PlatformDbContext(options, new NullTenantContext()))
@@ -147,16 +174,31 @@ public static class DatabaseMigrator
             if (stepCPending && result is { Complete: false })
                 throw new PeopleBackfill.StepCRefusedException(result);
 
-            await using (var db = new PlatformDbContext(options, new NullTenantContext()))
-                await db.Database.MigrateAsync(ct);
-
+            // Task 8 (ruling Q1): the account chain's step (c) runs 012, which still compares the plain addresses, so both chains go to step (c)
+            // before either goes further: platform, then accounts, each only when pending (a target behind the database would migrate down).
             var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>()
-                .UseSqlServer(migrationConnection)
+                .UseSqlServer(migrationConnection, o => o.CommandTimeout(MigrationCommandTimeoutSeconds))
                 .Options;
+            if (stepCPending)
+                await using (var db = new PlatformDbContext(options, new NullTenantContext()))
+                    await db.GetService<IMigrator>().MigrateAsync(PeopleEncryptedRequiredMigration, ct);
             await using (var accounts = new AccountsDbContext(accountsOptions))
-                await accounts.Database.MigrateAsync(ct);
+                if ((await accounts.Database.GetPendingMigrationsAsync(ct)).Contains(IdentityInviteFingerprintRequiredMigration))
+                    await accounts.GetService<IMigrator>().MigrateAsync(IdentityInviteFingerprintRequiredMigration, ct);
+
+            if (!holdD)
+            {
+                await using (var db = new PlatformDbContext(options, new NullTenantContext()))
+                    await db.Database.MigrateAsync(ct);
+                await using (var accounts = new AccountsDbContext(accountsOptions))
+                    await accounts.Database.MigrateAsync(ct);
+            }
 
             await ConvergeAsync(adminConnectionString, ct);
+            if (holdD && !holdStepD)
+                await output.WriteLineAsync(
+                    "People data encryption step (d) (the plain name and address columns removed) was not applied: this run applied step (c). "
+                    + "Check every person with --verify-people, then run the migrator again with the key settings.");
             return result;
         }
         finally
@@ -164,6 +206,41 @@ public static class DatabaseMigrator
             if (people is not null)
                 await people.DisposeAsync();
         }
+    }
+
+    /// <summary>Rollout step (d): the plain people columns dropped, old audit rows rewritten, tables rebuilt (people data encryption Task 8).</summary>
+    public const string PeoplePlaintextRemovedMigration = "20261218033215_PeoplePlaintextRemoved";
+
+    /// <summary>How long one migration statement may run: the audit rewrite and the rebuilds of step (d) can take minutes.</summary>
+    public const int MigrationCommandTimeoutSeconds = 7200;
+
+    /// <summary>
+    /// Task 8 (rulings Q2, Q3): before rollout step (d), read only, every person is verified with the key (the <c>--verify-people</c> report is
+    /// printed). Throws <see cref="PeopleBackfill.StepDKeyUnusableException"/> when the key settings are missing or unusable and
+    /// <see cref="PeopleBackfill.StepDRefusedException"/> when a person is not ready; a database collation other than the expected one is
+    /// printed but does not block.
+    /// </summary>
+    private static async Task VerifyBeforeStepDAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable, TextWriter output,
+        Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek, CancellationToken ct)
+    {
+        var problem = getEnvironmentVariable is null
+            ? "no key settings were given (Security__Kek__Provider and its settings)."
+            : PeopleSetup.UnicodeNormalizationProblem(compose) ?? OperatorAccounts.KeyProblem(getEnvironmentVariable);
+        if (problem is not null)
+            throw new PeopleBackfill.StepDKeyUnusableException(problem);
+        await using var people = MigratorPeople.Create(adminConnectionString, getEnvironmentVariable!, wrapKek);
+        PeopleBackfill.Verification report;
+        try
+        {
+            report = await PeopleBackfill.VerifyAsync(adminConnectionString, people, output, ct);
+        }
+        catch (KeyEncryptionUnavailableException)
+        {
+            throw new PeopleBackfill.StepDKeyUnusableException("the key-encryption key cannot be reached right now (KeyEncryptionUnavailableException).");
+        }
+
+        if (!report.StepDReady)
+            throw new PeopleBackfill.StepDRefusedException();
     }
 
     /// <summary>The account migration of step (c) that executes <c>012_invite_fingerprint_fill.sql</c>.</summary>
@@ -191,11 +268,17 @@ public static class DatabaseMigrator
         return connection;
     }
 
-    /// <summary>The PRINT lines of our numbered scripts that the migrator shows: counts and fixed words only, nothing else matches.</summary>
+    /// <summary>The PRINT lines of our numbered scripts and migrations that the migrator shows: counts and fixed words only, nothing else matches.</summary>
     internal static readonly System.Text.RegularExpressions.Regex[] ScriptCounts =
     [
         // 012_invite_fingerprint_fill.sql
         new(@"^Invitations: \d+ given their person's fingerprint, \d+ void \(address changed\) and \d+ orphaned deleted\.$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant),
+        // 013_people_audit_rewrite.sql
+        new(@"^People audit rewrite: \d+ dealership\(s\) visited; change-log rows given markers: \d+ for Email, \d+ for DisplayName, \d+ for IdentityProviderSubject\.$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant),
+        // PeoplePlaintextRemoved and IdentityInvitePlaintextRemoved: which kind of rebuild ran (fixed text)
+        new(@"^People data encryption step \(d\): (platform\.User and platform\.AuditLog|identity\.Invite) rebuilt (online|offline \(this edition has no online rebuild\))\.$",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant),
     ];
 

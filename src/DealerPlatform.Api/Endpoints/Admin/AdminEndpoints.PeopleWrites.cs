@@ -72,7 +72,7 @@ public static partial class AdminEndpoints
     /// <summary>The most UTF-8 bytes of an address: what a sign-in account can hold (<see cref="IdentityAccount.MaxEmailBytes"/>).</summary>
     public const int MaxEmailBytes = IdentityAccount.MaxEmailBytes;
 
-    /// <summary>The longest name (<c>platform.User.DisplayName</c>).</summary>
+    /// <summary>The longest name (the width of the plain name column until people data encryption Task 8 dropped it; the rule stays).</summary>
     public const int MaxDisplayNameLength = 100;
 
     /// <summary>How long a People write waits for the dealership's People lock before answering 503.</summary>
@@ -355,13 +355,12 @@ public static partial class AdminEndpoints
                 db.RemoveRange(groupAdmin);
             }
 
-            // Compared with the name the People page shows (the directory's: decrypted, or the plain one of a person not converted yet), so
+            // Compared with the name the People page shows (the directory's, decrypted), so
             // the same name changes nothing. An unreadable person shows PeopleDirectory.UnavailableName, which the edit form posts back
             // unchanged: a roles-only change of such a person renames nothing; a real new name goes to the writer (503 if it cannot).
             var shown = await people.PersonOfAsync(db, id, ct) ?? throw new InvalidOperationException("The locked person was not found.");
             var nameChanged = !string.Equals(shown.DisplayName, name, StringComparison.Ordinal);
-            // Only a real change goes through the writer (a converted person is encrypted again; one not converted yet gets the plain
-            // name only), so a role-only change never needs the stored address.
+            // Only a real change goes through the writer (the person is encrypted again), so a role-only change never needs the stored address.
             // The writer says whether the name really changed: a person whose address does not decrypt shows the placeholder, so posting their
             // real (stored) name back differs from what was shown but renames nothing, and writes no history (Task 4 review m3).
             if (nameChanged)

@@ -98,8 +98,8 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// A person with the given address, Invited, a pending administrator, whose plain columns keep their empty defaults (until Task 7 this
-    /// helper made a person not converted yet; since Task 7 every person is converted).
+    /// A person with the given address, Invited, a pending administrator (until Task 7 this helper made a person not converted yet; since
+    /// Task 7 every person is converted, and since Task 8 there are no plain columns).
     /// </summary>
     private async Task<Guid> WithAddressAsync(Dealership d, string name, string email)
     {
@@ -118,13 +118,9 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
     private Task BreakAsync(Guid tenantId, Guid userId) =>
         ExecAsync(tenantId, "UPDATE platform.[User] SET EncryptionKeyId = @k WHERE Id = @id", ("@k", UnknownKeyId), ("@id", userId));
 
-    /// <summary>The plain name of a converted person drifts from its encrypted one (as a write by an older build would leave it).</summary>
-    private Task DriftPlainNameAsync(Guid tenantId, Guid userId, string plain) =>
-        ExecAsync(tenantId, "UPDATE platform.[User] SET DisplayName = @n WHERE Id = @id", ("@n", plain), ("@id", userId));
-
     /// <summary>
-    /// A mix of names whose order differs between comparers: letter case, a hyphen, an apostrophe, accents, numbers. Every other person's plain
-    /// name column holds a value that sorts elsewhere, the rest the empty default, so only a read of the encrypted name gives the expected order.
+    /// A mix of names whose order differs between comparers: letter case, a hyphen, an apostrophe, accents, numbers (the plain name column is
+    /// gone since rollout step (d): only the encrypted name can be read).
     /// </summary>
     private async Task<Dictionary<Guid, string>> SeedNamesAsync(Dealership d, int count)
     {
@@ -134,8 +130,6 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         {
             var name = $"{stems[i % stems.Length]} {i % 7}";
             var id = await ConvertedAsync(d, name);
-            if (i % 2 == 0)
-                await DriftPlainNameAsync(d.TenantId, id, $"Drifted {count - i:D4}");
             names[id] = name;
         }
         return names;
@@ -200,10 +194,10 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
             ("@t", tenantId), ("@u", userId))).Select(r => (string)r[0]!)];
     }
 
-    // ---------------------------------------------------------------- name order, whatever the plain name column holds
+    // ---------------------------------------------------------------- name order
 
     [Fact]
-    public async Task Names_come_back_in_name_order_whatever_the_plain_name_column_holds_on_the_People_list()
+    public async Task Names_come_back_in_name_order_on_the_People_list()
     {
         var d = await DealershipAsync();
         var names = await SeedNamesAsync(d, 200);
@@ -212,11 +206,10 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var list = await GetAsync(d.Admin.Client, "/api/admin/people");
         Assert.Equal(Expected(names), Rows(list, "id").Select(r => r.Id));
         Assert.All(Rows(list, "id"), r => Assert.Equal(names[r.Id], r.Name));
-        Assert.DoesNotContain(list.EnumerateArray(), p => p.GetProperty("displayName").GetString()!.StartsWith("Drifted", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Names_come_back_in_name_order_whatever_the_plain_name_column_holds_on_the_staff_list()
+    public async Task Names_come_back_in_name_order_on_the_staff_list()
     {
         var d = await DealershipAsync();
         var names = await SeedNamesAsync(d, 200);
@@ -228,7 +221,7 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Names_come_back_in_name_order_whatever_the_plain_name_column_holds_among_pending_administrators()
+    public async Task Names_come_back_in_name_order_among_pending_administrators()
     {
         var d = await DealershipAsync();
         var names = await SeedNamesAsync(d, 200);
@@ -362,7 +355,6 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
     public async Task Me_reads_the_encrypted_name_and_an_unreadable_self_is_Name_unavailable()
     {
         var d = await DealershipAsync();
-        await DriftPlainNameAsync(d.TenantId, d.Admin.UserId, "Plain Drifted");
         var me = await GetAsync(d.Admin.Client, "/api/me");
         Assert.Equal(("Ada Admin", d.Admin.Email), (me.GetProperty("displayName").GetString(), me.GetProperty("email").GetString()));
 
@@ -555,7 +547,6 @@ public sealed class PeopleEncryptionReadTests : IAsyncLifetime
         var d = await DealershipAsync();
         var id = await TestPeople.AddAsync(Sql, d.TenantId, NewAddress("sam"), "Sam Same");
         await AssignAsync(d.TenantId, id, d.Salesperson, d.Main);
-        await DriftPlainNameAsync(d.TenantId, id, "Sam Drifted");
 
         var body = await ExpectAsync(HttpStatusCode.OK, SendAsync(d.Admin.Client, HttpMethod.Put, $"/api/admin/people/{id}",
             new { displayName = "Sam Same", administrator = false, assignments = new[] { new { rooftopId = d.Main, roleIds = new[] { d.Salesperson } } } }));

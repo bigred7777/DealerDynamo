@@ -9,7 +9,7 @@ namespace DealerPlatform.Identity;
 /// <c>identity.usp_CreateInviteV2</c> (script 117; dp_app/dp_platform, ownership chaining) and consumed by
 /// <c>platform.usp_AcceptInviteLinkV2</c> (script 118; dp_identity). Their predecessors <c>usp_CreateInvite</c> and
 /// <c>usp_AcceptInviteLink</c> (108, 109) refuse every call since people data encryption Task 7 (error 50162). The plain <c>Email</c>
-/// column stays in the table (default <c>N''</c>, never written by the application) until Task 8 drops it. Carries a TenantId but is outside RLS (in <c>security.RlsExclusion</c>, ProcOnly for dp_app): dp_identity reads it
+/// column was dropped at rollout step (d) (Task 8, migration <c>IdentityInvitePlaintextRemoved</c>). Carries a TenantId but is outside RLS (in <c>security.RlsExclusion</c>, ProcOnly for dp_app): dp_identity reads it
 /// before any tenant is known. Only the SHA-256 of the raw token is stored; the raw token is returned once, to be emailed.
 /// </summary>
 public class IdentityInvite

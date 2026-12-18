@@ -41,6 +41,9 @@ namespace DealerPlatform.Migrator;
 /// afterwards keeps a stale plain name). From then on the migrator does no people work at all (<see cref="IsNeededAsync"/> is false and the
 /// run is not started), and <c>--verify-people</c> checks decryption, fingerprints and collisions without comparing anything with the plain
 /// columns.
+/// Task 8: rollout step (d) drops the plain columns; nothing here reads them after step (c), so the run and <c>--verify-people</c> work
+/// unchanged on such a database (verify then also says so), and <see cref="VerifyAsync"/>'s result decides whether step (d) may run
+/// (<see cref="Verification.StepDReady"/>).
 /// </para>
 /// <para>
 /// Keys: a dealership without a data key or a fingerprint key gets them on first use (outside the lock). A dealership whose existing keys do
@@ -121,6 +124,20 @@ public static class PeopleBackfill
 
         public int OrphanedFingerprintKeys { get; init; }
 
+        /// <summary>Rollout step (d) is applied: the plain columns are gone.</summary>
+        public bool StepDApplied { get; init; }
+
+        /// <summary>
+        /// Task 8 (rulings Q2, Q3): whether rollout step (d) may remove the plain columns: every person converted, readable, with a matching
+        /// fingerprint and no collision, every dealership's keys unwrap. The database collation is not part of it (nothing after step (c)
+        /// depends on it).
+        /// </summary>
+        public bool StepDReady =>
+            !ColumnsMissing
+            && Unconverted.Count == 0 && HalfConverted.Count == 0 && NameDrift.Count == 0 && AddressDrift.Count == 0
+            && Unreadable.Count == 0 && FingerprintMismatch.Count == 0 && Collisions.Count == 0 && Unconvertible.Count == 0
+            && KeysDoNotUnwrap.Count == 0;
+
         public bool Clean =>
             !ColumnsMissing
             && DatabaseCollation == ExpectedCollation && (StepCApplied || EmailCollation == ExpectedCollation)
@@ -128,6 +145,19 @@ public static class PeopleBackfill
             && Unreadable.Count == 0 && FingerprintMismatch.Count == 0 && Collisions.Count == 0 && Unconvertible.Count == 0
             && KeysDoNotUnwrap.Count == 0;
     }
+
+    /// <summary>
+    /// People data encryption Task 8: rollout step (d) is due and verifying every person first needs the key-encryption key (and Unicode
+    /// normalisation), which cannot be used: nothing was changed (exit code 4).
+    /// </summary>
+    public sealed class StepDKeyUnusableException(string problem) : InvalidOperationException(
+        "Refusing to migrate: rollout step (d) of people data encryption removes the plain name and address columns for good and first verifies "
+        + $"every person, which needs the key-encryption key, but {problem} Nothing was changed.");
+
+    /// <summary>People data encryption Task 8: the verification before rollout step (d) found people who are not ready (exit code 5).</summary>
+    public sealed class StepDRefusedException() : InvalidOperationException(
+        "Rollout step (d) of people data encryption was not applied: the people verification found problems (listed above). Nothing was changed. "
+        + "Resolve them and run the migrator again.");
 
     /// <summary>The key-encryption key (or Unicode normalisation) cannot be used and people need converting: nothing was changed (exit code 4).</summary>
     public sealed class KeyUnusableException(string message) : InvalidOperationException(message);
@@ -320,6 +350,35 @@ public static class PeopleBackfill
         }
 
         return new UnresolvableInvitations(noDealership, noPeople);
+    }
+
+    /// <summary>
+    /// Whether any dealership has a person (Task 8: rollout step (d) is at stake only then). Visits each dealership with its id in SESSION_CONTEXT;
+    /// false when <c>platform.User</c> does not exist yet. Read only.
+    /// </summary>
+    public static async Task<bool> AnyPersonAsync(string adminConnectionString, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(adminConnectionString);
+        await using var conn = new SqlConnection(adminConnectionString);
+        await conn.OpenAsync(ct);
+        if (await ScalarAsync(conn, null, "SELECT OBJECT_ID(N'platform.[User]', N'U')", ct) is null)
+            return false;
+        try
+        {
+            foreach (var tenantId in await TenantsAsync(adminConnectionString, ct))
+            {
+                await SetTenantAsync(conn, null, tenantId, ct);
+                if ((int)(await ScalarAsync(conn, null,
+                        "SELECT CASE WHEN EXISTS (SELECT 1 FROM platform.[User] WHERE TenantId = @t) THEN 1 ELSE 0 END", ct, ("@t", tenantId)))! == 1)
+                    return true;
+            }
+        }
+        finally
+        {
+            await ClearTenantAsync(conn);
+        }
+
+        return false;
     }
 
     // ---------------------------------------------------------------- the run
@@ -783,6 +842,7 @@ public static class PeopleBackfill
         await conn.OpenAsync(ct);
         var databaseCollation = (string?)await ScalarAsync(conn, null, "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))", ct) ?? "";
         var stepC = await StepCAppliedAsync(conn, ct);
+        var stepD = stepC && await ScalarAsync(conn, null, "SELECT COL_LENGTH(N'platform.User', N'Email')", ct) is null;
         var emailCollation = stepC
             ? "(not compared)"
             : (string?)await ScalarAsync(conn, null,
@@ -924,6 +984,7 @@ public static class PeopleBackfill
             DatabaseCollation = databaseCollation,
             EmailCollation = emailCollation,
             StepCApplied = stepC,
+            StepDApplied = stepD,
             Dealerships = tenants.Count,
             People = total,
             Converted = converted,
@@ -948,7 +1009,12 @@ public static class PeopleBackfill
         await output.WriteLineAsync(
             $"People: {v.People} in {v.Dealerships} dealerships; {v.Converted} converted, {v.Unconverted.Count} not converted, {v.HalfConverted.Count} half converted.");
         if (!plainIsTruth)
+        {
             await output.WriteLineAsync("Rollout step (c) is applied: decrypted values are not compared with the plain columns.");
+            if (v.StepDApplied)
+                await output.WriteLineAsync("Rollout step (d) is applied: the plain columns are gone.");
+        }
+
         await ListAsync(output, "Not converted", v.Unconverted);
         await ListAsync(output, "Half converted (unreadable to the application)", v.HalfConverted);
         await ListAsync(output, "Name differs from the plain name", v.NameDrift);

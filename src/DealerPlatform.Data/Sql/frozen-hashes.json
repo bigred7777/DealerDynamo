@@ -12,5 +12,6 @@
   "010_chat_support_backfill_down.sql": "6a531a7a6528964c2c5fe64531252eb3db1a4a129ec52cfc97d8600e08617910",
   "011_people_conversion_guard.sql": "eb4f1365801348d50566c5562e706fde50a04f57e7e917af15df4dae54800263",
   "012_invite_fingerprint_fill.sql": "10ba46cbc6763e2031a84e8a8b73cb1f5467d9bdc1ab7b1020eef3585da1d067",
+  "013_people_audit_rewrite.sql": "02d2fc5aa3e1f10f3673ba819bdf329c77a58ec0e9bf3d59213eacc439ef0ce4",
   "700_journal_line_tvp.sql": "fc01127cab9338ffbab698b533910e7fc40afcad65e8914f97196a645a900290"
 }

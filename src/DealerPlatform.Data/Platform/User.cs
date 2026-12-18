@@ -7,8 +7,8 @@ namespace DealerPlatform.Data.Platform;
 
 /// <summary>
 /// A dealership person. People data encryption (spec E1, rollout step (c), Task 7): the name and address are stored only as ciphertext under
-/// the dealership's data key, with a fingerprint of the address for uniqueness and lookup; the application never reads or writes the plain
-/// <c>Email</c> and <c>DisplayName</c> columns, which stay in the table (defaults <c>N''</c>) until Task 8 drops them. Only the people core
+/// the dealership's data key, with a fingerprint of the address for uniqueness and lookup; the plain <c>Email</c> and <c>DisplayName</c>
+/// columns were dropped at rollout step (d) (Task 8, migration <c>PeoplePlaintextRemoved</c>). Only the people core
 /// (<c>DealerPlatform.Security.People</c>) reads or writes the four people properties.
 /// </summary>
 public class User : TenantEntity, IAudited

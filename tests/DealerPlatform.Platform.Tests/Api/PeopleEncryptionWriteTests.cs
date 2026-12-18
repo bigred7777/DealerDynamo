@@ -154,14 +154,6 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         return person;
     }
 
-    /// <summary>What the plain columns of a person hold (raw SQL: the application never reads them).</summary>
-    private async Task<(string Email, string DisplayName)> PlainColumnsAsync(Guid tenantId, Guid userId)
-    {
-        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
-        var row = (await Db.QueryAsync(conn, "SELECT Email, DisplayName FROM platform.[User] WHERE Id = @id", ("@id", userId))).Single();
-        return ((string)row[0]!, (string)row[1]!);
-    }
-
     /// <summary>Runs <paramref name="sql"/> as the admin login with the dealership pinned (row-level security applies to it too).</summary>
     private async Task<int> ExecAsTenantAsync(Guid tenantId, string sql, params (string Name, object Value)[] args)
     {
@@ -201,7 +193,6 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
             .Body.GetProperty("person").GetProperty("id").GetGuid();
 
         var user = (await UserAsync(d.TenantId, id))!;
-        Assert.Equal(("", ""), await PlainColumnsAsync(d.TenantId, id));
         AssertStoredEncrypted(user);
         var person = await DecryptedAsync(d.TenantId, id);
         Assert.Equal((address, name, true), (person.Email, person.DisplayName, person.Readable));
@@ -222,7 +213,6 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
 
         var user = (await UserAsync(d.TenantId, id))!;
         AssertStoredEncrypted(user);
-        Assert.Equal(("", ""), await PlainColumnsAsync(d.TenantId, id));
         var person = await DecryptedAsync(d.TenantId, id);
         Assert.Equal((address, "Sid Staffpick"), (person.Email, person.DisplayName));
         Assert.Equal(user.EmailFingerprint, await InviteFingerprintAsync(id));
@@ -239,7 +229,6 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         await ExpectAsync(HttpStatusCode.OK, UpdateAsync(d, id, "Ren After"));
 
         var after = (await UserAsync(d.TenantId, id))!;
-        Assert.Equal(("", ""), await PlainColumnsAsync(d.TenantId, id));
         AssertStoredEncrypted(after);
         Assert.NotEqual(before.DisplayNameEncrypted, after.DisplayNameEncrypted);
         Assert.Equal(before.EmailFingerprint, after.EmailFingerprint);
@@ -440,16 +429,16 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         await using var c1 = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
         await using var c2 = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
         await Db.ExecAsync(c1, "SET DEADLOCK_PRIORITY LOW; BEGIN TRAN;");
-        await Db.ExecAsync(c1, "UPDATE platform.[User] SET DisplayName = N'Xan Lock' WHERE Id = @id", ("@id", x));
+        await Db.ExecAsync(c1, "UPDATE platform.[User] SET Status = Status WHERE Id = @id", ("@id", x));
         await Db.ExecAsync(c2, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRAN;");
-        await Db.ExecAsync(c2, "UPDATE platform.[User] SET DisplayName = N'Yul Lock' WHERE Id = @id", ("@id", y));
+        await Db.ExecAsync(c2, "UPDATE platform.[User] SET Status = Status WHERE Id = @id", ("@id", y));
         var t2 = Task.Run(async () =>
         {
-            await Db.ExecAsync(c2, "UPDATE platform.[User] SET DisplayName = N'Xan Lock' WHERE Id = @id", ("@id", x));
+            await Db.ExecAsync(c2, "UPDATE platform.[User] SET Status = Status WHERE Id = @id", ("@id", x));
             await Db.ExecAsync(c2, "ROLLBACK");
         });
         await PeopleLock.WaitForBlockedAsync(Sql, c1);
-        var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(c1, "UPDATE platform.[User] SET DisplayName = N'Yul Lock' WHERE Id = @id", ("@id", y)));
+        var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(c1, "UPDATE platform.[User] SET Status = Status WHERE Id = @id", ("@id", y)));
         await t2;
         Assert.Equal(1205, e.Number);
         return e;
@@ -635,7 +624,6 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
 
         var user = (await UserAsync(tenantId, adminId))!;
         Assert.Equal(UserStatus.Invited, user.Status);
-        Assert.Equal(("", ""), await PlainColumnsAsync(tenantId, adminId)); // usp_CreateTenantV2 is no longer given the plain values
         AssertStoredEncrypted(user);
         var person = await DecryptedAsync(tenantId, adminId);
         Assert.Equal((address, "Pat \u00d6mer"), (person.Email, person.DisplayName));

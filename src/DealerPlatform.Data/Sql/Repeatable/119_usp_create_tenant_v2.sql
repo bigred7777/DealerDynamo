@@ -4,9 +4,8 @@
 -- an 'Ops:CreateTenant' AuditLog row, in one transaction), with these differences:
 -- * The caller supplies both ids (@TenantId, @AdminUserId): it encrypts the admin's address and name under the new dealership's data key,
 --   bound to the admin's User id, before calling. A @TenantId that already exists fails on the primary key.
--- * The admin User gets the encrypted values, the key id and the fingerprint, and nothing in the plain Email and DisplayName columns (their
---   defaults, N''). The plain @AdminEmail and @AdminDisplayName are accepted and ignored since people data encryption Task 7 (a build
---   from before it still passes them); Task 8 removes them.
+-- * The admin User gets the encrypted values, the key id and the fingerprint only (people data encryption Task 8 removed the plain columns,
+--   and the plain @AdminEmail and @AdminDisplayName parameters that Task 7 had left accepted and ignored).
 -- * The invite comes from identity.usp_CreateInviteV2 (the fingerprint).
 -- Privileged: EXECUTE for dp_platform only (inline below), never listed in security.ProcAccess. Must be called WITHOUT a tenant in
 -- SESSION_CONTEXT; it pins @TenantId there read-only, so the caller must dispose the connection afterwards. Ownership chaining lets it
@@ -26,9 +25,7 @@ CREATE OR ALTER PROCEDURE platform.usp_CreateTenantV2
     @AdminDisplayNameEncrypted VARBINARY(MAX),
     @AdminEncryptionKeyId      NVARCHAR(100),
     @AdminEmailFingerprint     BINARY(32),
-    @InviteToken               VARBINARY(32) OUTPUT,
-    @AdminEmail                NVARCHAR(320) = NULL,
-    @AdminDisplayName          NVARCHAR(100) = NULL
+    @InviteToken               VARBINARY(32) OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;

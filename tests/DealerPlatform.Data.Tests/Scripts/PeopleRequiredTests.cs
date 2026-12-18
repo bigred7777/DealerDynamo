@@ -118,7 +118,7 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
     /// schema, routines and permissions of a fresh database.
     /// </summary>
     [Fact]
-    public async Task A_whole_upgrade_from_plain_people_reaches_this_schema_in_one_migrator_run()
+    public async Task A_whole_upgrade_from_plain_people_reaches_step_c_in_one_migrator_run_and_step_d_in_the_next()
     {
         await using var db = await DatabaseAsync(sql, beforeColumns: true);
         await using var people = People(db);
@@ -127,14 +127,17 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
         var second = await TenantAsync(db, "Closed");
         await PlainAsync(db, second, "avery.sample@example.com", "Avery Sample");
 
-        var (exit, output, error) = await MigratorAsync(db);
+        var (exit, output, error) = await MigratorWithStepDAsync(db);
 
         Assert.True(exit == 0, output + error);
         Assert.Contains("Database migrated.", output, StringComparison.Ordinal);
+        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db)); // Task 8 ruling Q2: step (d) waits a run
+        Assert.Equal(0, await AllowsNullAsync(db));
+        var next = await MigratorWithStepDAsync(db);
+        Assert.True(next.Exit == 0, next.Output + next.Error);
         Assert.Empty(await PendingAsync(db));
         await using (var accounts = Accounts(db))
             Assert.Empty(await accounts.Database.GetPendingMigrationsAsync());
-        Assert.Equal(0, await AllowsNullAsync(db));
 
         var names = new List<string>();
         foreach (var tenantId in new[] { first, second })
@@ -465,20 +468,7 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
             "dp_platform platform.usp_CreateTenant"], grants);
     }
 
-    [Fact]
-    public async Task Two_people_with_empty_plain_addresses_coexist()
-    {
-        var (tenantId, _) = await TestData.SeedTenantAsync(sql, "Empty plain " + Guid.NewGuid().ToString("N")[..8]);
-        var first = await TestPeople.AddAsync(sql, tenantId, $"first.{Guid.NewGuid():N}@example.com", "First Sample");
-        var second = await TestPeople.AddAsync(sql, tenantId, $"second.{Guid.NewGuid():N}@example.com", "Second Sample");
-
-        await using var conn = await Db.OpenAsync(sql.AdminConnectionString, tenantId);
-        var rows = await Db.QueryAsync(conn, "SELECT Email, DisplayName FROM platform.[User] WHERE Id IN (@a, @b)", ("@a", first), ("@b", second));
-        Assert.Equal(2, rows.Count);
-        Assert.All(rows, r => Assert.Equal(("", ""), ((string)r[0]!, (string)r[1]!)));
-    }
-
-    /// <summary>Ruling Q5: no default fills a required people column (EF scaffolds one); only the plain columns have one (<c>N''</c>).</summary>
+    /// <summary>Ruling Q5: no default fills a required people column (EF scaffolds one). Task 8: the plain columns and their defaults are gone.</summary>
     [Fact]
     public async Task The_required_people_columns_have_no_default_and_refuse_null()
     {
@@ -492,11 +482,8 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
                 """)).Select(r => $"{r[0]} nullable={r[1]} {r[2]} {r[3]}".TrimEnd()).ToList();
         Assert.Equal(
         [
-            "identity.Invite.Email nullable=False DF_Invite_Email (N'')",
             "identity.Invite.EmailFingerprint nullable=False",
-            "platform.User.DisplayName nullable=False DF_User_DisplayName (N'')",
             "platform.User.DisplayNameEncrypted nullable=False",
-            "platform.User.Email nullable=False DF_User_Email (N'')",
             "platform.User.EmailEncrypted nullable=False",
             "platform.User.EmailFingerprint nullable=False",
             "platform.User.EncryptionKeyId nullable=False",
@@ -531,7 +518,8 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
 
         // No key settings at all: nothing about people is needed.
         var (output, error) = (new StringWriter(), new StringWriter());
-        var exit = await MigratorCli.RunAsync([db.ConnectionString], name => name == "DOTNET_ENVIRONMENT" ? "Production" : null, output, error);
+        var exit = await MigratorCli.RunAsync([db.ConnectionString], name => name == "DOTNET_ENVIRONMENT" ? "Production" : null, output, error, default,
+            compose: null, wrapKek: null, holdStepD: true); // at step (c); step (d), which needs the key, is Task 8's (PeoplePlaintextRemovedTests)
         Assert.True(exit == 0, output + error.ToString());
         Assert.DoesNotContain("People", output.ToString(), StringComparison.Ordinal);
         var withKey = await MigratorAsync(db);

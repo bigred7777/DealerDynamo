@@ -773,7 +773,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
                 await Task.Delay(50);
             }
         }
-        await ExecAsync("UPDATE platform.[User] SET DisplayName = DisplayName WHERE TenantId = @t AND Id = @u", ("@t", d.TenantId), ("@u", sam.UserId));
+        await ExecAsync("UPDATE platform.[User] SET Status = Status WHERE TenantId = @t AND Id = @u", ("@t", d.TenantId), ("@u", sam.UserId));
         await tx.CommitAsync();
         Assert.True(await NoticeSentAsync(reset));
         Assert.Equal(["People:TwoFactorReset", "Ops:ResetTwoFactor"], await ActionsAsync(d.TenantId));

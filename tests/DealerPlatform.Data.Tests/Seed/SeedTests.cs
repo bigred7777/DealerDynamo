@@ -66,11 +66,9 @@ public class SeedTests(SqlServerFixture sql)
             Assert.Equal(user.EmailFingerprint, await TestPeople.Fingerprints(sql).OfAsync(DevSeed.DemoTenantId, person.Email, default));
         }
 
-        // People data encryption Task 7: nothing in the plain columns (their defaults).
-        await using var conn = await Db.OpenAsync(sql.AdminConnectionString, DevSeed.DemoTenantId);
-        foreach (var person in seeded)
-            Assert.Equal(1, (int)(await Db.ScalarAsync(conn,
-                "SELECT COUNT(*) FROM platform.[User] WHERE Id = @id AND Email = N'' AND DisplayName = N''", ("@id", person.Id)))!);
+        // People data encryption: no plain columns at all (rollout step (d), Task 8).
+        Assert.Equal(0, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name IN (N'Email', N'DisplayName')"))!);
     }
 
     [Fact]

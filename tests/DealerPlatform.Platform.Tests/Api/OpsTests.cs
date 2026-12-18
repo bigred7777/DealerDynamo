@@ -153,17 +153,16 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(ReferenceData.RoleTemplates.Count,
             Convert.ToInt32(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.Role WHERE TenantId = @t AND TemplateCode IS NOT NULL", ("@t", t))));
 
-        var users = await Db.QueryAsync(admin, "SELECT Id, Email, DisplayName, Status, IdentityProviderSubject FROM platform.[User] WHERE TenantId = @t", ("@t", t));
+        var users = await Db.QueryAsync(admin, "SELECT Id, Status, IdentityProviderSubject FROM platform.[User] WHERE TenantId = @t", ("@t", t));
         var user = Assert.Single(users);
         var userId = (Guid)user[0]!;
         Assert.Equal(userId, adminUserId); // the response names the invited administrator
-        // People data encryption Task 7: stored encrypted only (the plain columns keep their empty defaults); read through the directory.
-        Assert.Equal(("", ""), ((string)user[1]!, (string)user[2]!));
+        // People data encryption: stored encrypted only (no plain columns since Task 8); read through the directory.
         await using (var tenantDb = TenantScope.Create(Sql, t))
             Assert.Equal(new DealerPlatform.Security.People.Person(userId, "Pat Admin", adminEmail, true),
                 await TestPeople.Directory(Sql).PersonOfAsync(tenantDb, userId, default));
-        Assert.Equal("Invited", user[3]);
-        Assert.Null(user[4]);
+        Assert.Equal("Invited", user[1]);
+        Assert.Null(user[2]);
 
         Assert.Equal("GroupAdmin", await Db.ScalarAsync(admin,
             "SELECT r.TemplateCode FROM platform.UserRooftopRole ur JOIN platform.Role r ON r.TenantId = ur.TenantId AND r.Id = ur.RoleId " +

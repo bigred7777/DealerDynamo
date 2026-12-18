@@ -29,11 +29,12 @@ public static class MigratorCli
 
     /// <summary>
     /// Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed,
-    /// 4 people need converting (or <c>--verify-people</c> was asked) and the key-encryption key, the existing dealership keys or Unicode
+    /// 4 people need converting (or <c>--verify-people</c> was asked, or rollout step (d) is due) and the key-encryption key, the existing dealership keys or Unicode
     /// normalisation cannot be used: nothing was changed, 5 the people backfill is incomplete (collisions, addresses without a fingerprint,
     /// skipped dealerships, the key-encryption key lost mid-run: run again; while rollout step (c) is pending the run then stops right after
     /// the backfill, see <see cref="PeopleBackfill.StepCRefusedException"/>; or, before anything changed, invitations step (c) could never
-    /// resolve were found, see <see cref="PeopleBackfill.InvitationsUnresolvableException"/>) or <c>--verify-people</c> found a problem, 6 the migration failed
+    /// resolve were found, see <see cref="PeopleBackfill.InvitationsUnresolvableException"/>; or rollout step (d) is due and the people
+    /// verification before it is not clean, nothing changed) or <c>--verify-people</c> found a problem, 6 the migration failed
     /// (the exception's type is printed).
     /// </summary>
     public static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
@@ -43,14 +44,21 @@ public static class MigratorCli
     /// <inheritdoc cref="RunAsync(string[], Func{string, string?}, TextWriter, TextWriter, CancellationToken)"/>
     internal static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
         CancellationToken ct, Func<string, string>? compose) =>
-        RunAsync(args, getEnvironmentVariable, output, error, ct, compose, wrapKek: null);
+        RunAsync(args, getEnvironmentVariable, output, error, ct, compose, wrapKek: null, holdStepD: false);
+
+    /// <inheritdoc cref="RunAsync(string[], Func{string, string?}, TextWriter, TextWriter, CancellationToken)"/>
+    internal static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
+        CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek) =>
+        RunAsync(args, getEnvironmentVariable, output, error, ct, compose, wrapKek, holdStepD: false);
 
     /// <inheritdoc cref="RunAsync(string[], Func{string, string?}, TextWriter, TextWriter, CancellationToken)"/>
     /// <param name="compose">Unicode normalisation form C as this runtime does it (null: the default); a test passes one that does not compose
     /// to stand for a host without ICU (see <see cref="PeopleSetup.UnicodeNormalizationProblem"/>). A test seam, so internal.</param>
     /// <param name="wrapKek">Test seam: wraps the key-encryption key provider the people backfill uses.</param>
+    /// <param name="holdStepD">Test seam (people data encryption Task 8, ruling Q5): rollout step (d) is never applied. No switch or variable
+    /// sets it; only tests of steps (b) and (c) pass it.</param>
     internal static async Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
-        CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek)
+        CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek, bool holdStepD)
     {
         var seedDev = args.Contains(SeedDev);
         var verify = args.Contains(VerifyPeople);
@@ -127,12 +135,22 @@ public static class MigratorCli
         PeopleBackfill.Result? backfill;
         try
         {
-            backfill = await DatabaseMigrator.MigrateAsync(connectionString, getEnvironmentVariable, output, ct, compose, wrapKek);
+            backfill = await DatabaseMigrator.MigrateAsync(connectionString, getEnvironmentVariable, output, ct, compose, wrapKek, holdStepD);
         }
         catch (PeopleBackfill.KeyUnusableException e)
         {
             await error.WriteLineAsync($"Refusing to migrate: people need converting to the encrypted columns, but {e.Message} Nothing was changed.");
             return 4;
+        }
+        catch (PeopleBackfill.StepDKeyUnusableException e)
+        {
+            await error.WriteLineAsync(e.Message);
+            return 4;
+        }
+        catch (PeopleBackfill.StepDRefusedException e)
+        {
+            await error.WriteLineAsync(e.Message);
+            return 5;
         }
         catch (PeopleBackfill.InvitationsUnresolvableException e)
         {

@@ -14,7 +14,7 @@ namespace DealerPlatform.Security.People;
 /// <see cref="PlatformDbContext"/> it is given, and the dealership is that context's <c>Tenant.TenantId</c> (required). Register as a singleton.
 /// <para>
 /// Reading rule (rollout step (c), Task 7): both values are decrypted under the row's <c>EncryptionKeyId</c>, bound to the dealership, the
-/// column and the person's id. The plain <c>Email</c> and <c>DisplayName</c> columns are never read. A row with an empty key id or an empty
+/// column and the person's id. The plain <c>Email</c> and <c>DisplayName</c> columns are never read (rollout step (d), Task 8, dropped them). A row with an empty key id or an empty
 /// ciphertext is unreadable.
 /// </para>
 /// <para>

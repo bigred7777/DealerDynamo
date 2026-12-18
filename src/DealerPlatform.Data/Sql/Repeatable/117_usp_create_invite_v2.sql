@@ -1,8 +1,8 @@
 -- People data encryption (rollout step (a)): successor of identity.usp_CreateInvite (Repeatable/108), which applied migrations execute
 -- mid-chain and which therefore cannot name the new columns. Same contract and errors: creates an invite for a user of the caller's tenant
 -- and returns the raw 32-byte token once (only its SHA-256 is stored); earlier unused invites of the user are revoked.
--- Copies the person's EmailFingerprint into the invitation (since people data encryption Task 7 the fingerprint only: identity.Invite's
--- plain Email keeps its default, N'').
+-- Copies the person's EmailFingerprint into the invitation (since people data encryption Task 7 the fingerprint only; Task 8 dropped
+-- identity.Invite's plain Email).
 -- EXECUTE for dp_app (security.ProcAccess, migration IdentityInviteFingerprint) and dp_platform (inline below, as for usp_CreateInvite);
 -- platform.usp_CreateTenantV2's nested call needs no grant (ownership chaining, same owner). Ownership chaining lets it read
 -- platform.[User] (RLS still applies: the caller's tenant context) and write [identity].Invite, which dp_app may not touch.

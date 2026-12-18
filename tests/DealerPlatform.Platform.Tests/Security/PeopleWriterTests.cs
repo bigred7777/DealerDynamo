@@ -38,9 +38,9 @@ public class PeopleWriterTests(PlatformFixture platform)
         await db.SaveChangesAsync();
         await using var read = As(t);
         Assert.Equal(new Person(user.Id, "Ada Sample", email, true), await TestPeople.Directory(Sql).PersonOfAsync(read, user.Id, default));
-        // Nothing in the plain columns (their defaults): the address and name are stored encrypted only (Task 7).
-        Assert.Equal(1, await read.Database.SqlQuery<int>(
-            $"SELECT COUNT(*) AS [Value] FROM platform.[User] WHERE TenantId = {t} AND Id = {user.Id} AND Email = N'' AND DisplayName = N''").SingleAsync());
+        // No plain column exists any more (rollout step (d), Task 8): the address and name are stored encrypted only.
+        Assert.Equal(0, await read.Database.SqlQuery<int>(
+            $"SELECT COUNT(*) AS [Value] FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name IN (N'Email', N'DisplayName')").SingleAsync());
     }
 
     [Fact]
@@ -129,33 +129,6 @@ public class PeopleWriterTests(PlatformFixture platform)
         context.ChangeTracker.DetectChanges();
         Assert.Equal(EntityState.Unchanged, context.Entry(person).State);
         Assert.Equal(user.EncryptionKeyId, person.EncryptionKeyId);
-    }
-
-    [Fact]
-    public async Task A_rename_writes_nothing_in_the_plain_name_column()
-    {
-        // Task 7: the plain column is never written; a person renamed after the switch keeps whatever it held (here: what an older build left).
-        using var core = new PeopleCore(Sql);
-        var t = await TenantAsync();
-        var user = await core.Writer.NewAsync(t, Unique("dri"), "Dri Stored", UserStatus.Invited, default);
-        await using (var db = As(t))
-        {
-            db.Add(user);
-            await db.SaveChangesAsync();
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE platform.[User] SET DisplayName = N'Plain Older' WHERE TenantId = {t} AND Id = {user.Id}");
-        }
-
-        await using (var context = As(t))
-        {
-            var person = await context.Set<User>().SingleAsync(x => x.Id == user.Id);
-            Assert.True(await core.Writer.RenameAsync(context, person, "Dri Renamed", default));
-            await context.SaveChangesAsync();
-        }
-
-        await using var read = As(t);
-        Assert.Equal("Dri Renamed", await core.Directory.NameOfAsync(read, user.Id, default));
-        Assert.Equal("Plain Older", await read.Database.SqlQuery<string>(
-            $"SELECT DisplayName AS [Value] FROM platform.[User] WHERE TenantId = {t} AND Id = {user.Id}").SingleAsync());
     }
 
     [Fact]

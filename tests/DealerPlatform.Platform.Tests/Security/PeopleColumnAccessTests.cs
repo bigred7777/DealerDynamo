@@ -108,8 +108,8 @@ public sealed class PeopleColumnAccessTests
     }
 
     /// <summary>
-    /// People data encryption Task 7: the model of a person has no plain name or address any more (the columns stay in the table, with empty
-    /// defaults, until Task 8), so no code can read or write them through EF; nor does an invitation have its plain address.
+    /// People data encryption Task 7: the model of a person has no plain name or address any more (Task 8 dropped the columns too), so no code
+    /// can read or write them through EF; nor does an invitation have its plain address.
     /// </summary>
     [Fact]
     public void No_source_file_names_the_removed_plain_properties_of_a_person()

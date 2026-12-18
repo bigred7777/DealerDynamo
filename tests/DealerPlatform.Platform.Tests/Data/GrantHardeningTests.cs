@@ -147,7 +147,7 @@ public class GrantHardeningTests(PlatformFixture platform)
             await Db.ExecAsync(Sql.AdminConnectionString, "UPDATE platform.IdentityRoute SET Probe = 1 WHERE IdentityProviderSubject = @s", ("@s", subject));
 
             await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
-                await Db.ExecAsync(admin, "UPDATE platform.[User] SET DisplayName = N'After' WHERE Id = @u", ("@u", userId));
+                await Db.ExecAsync(admin, "UPDATE platform.[User] SET Status = Status WHERE Id = @u", ("@u", userId));
 
             Assert.Equal(1, await Db.ScalarAsync(Sql.AdminConnectionString,
                 "SELECT Probe FROM platform.IdentityRoute WHERE IdentityProviderSubject = @s", ("@s", subject)));

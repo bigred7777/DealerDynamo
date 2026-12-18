@@ -14,8 +14,8 @@ namespace DealerPlatform.Api.Endpoints;
 /// An impersonating operator is refused here as before (no user). Chat plan Task 8: <c>tenantName</c>, the name of the user's own
 /// dealership (read as that tenant, so never another's), for the dealership areas' side menu. Staff never get an answer here.
 /// <para>
-/// People data encryption, Task 4: the name and address come from <see cref="PeopleDirectory"/> (decrypted, or the plain columns of a person
-/// not converted yet); an unreadable self is <see cref="PeopleDirectory.UnavailableName"/> with an empty address. Unlike every other reader,
+/// People data encryption, Task 4: the name and address come from <see cref="PeopleDirectory"/> (decrypted; the encrypted columns are the
+/// only ones since Task 7); an unreadable self is <see cref="PeopleDirectory.UnavailableName"/> with an empty address. Unlike every other reader,
 /// a key-encryption key that cannot be reached does not answer 503 here (every page of the dealer application loads this): the answer is
 /// 200 with that placeholder, and one Warning is logged with the ids and the exception type only.
 /// </para>

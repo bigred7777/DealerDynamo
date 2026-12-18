@@ -24,7 +24,7 @@ public static class AddressIndexVectors
     /// <summary>The database's default collation in the probe (<c>DATABASEPROPERTYEX(DB_NAME(), 'Collation')</c>).</summary>
     public const string DatabaseCollation = "SQL_Latin1_General_CP1_CI_AS";
 
-    /// <summary>The collation of <c>platform.User.Email</c>, which the index compares under.</summary>
+    /// <summary>The collation <c>platform.User.Email</c> had (dropped by people data encryption Task 8), which the index compared under.</summary>
     public const string EmailColumnCollation = "SQL_Latin1_General_CP1_CI_AS";
 
     /// <summary>The engine the probe ran on (the pinned test container, <c>SERVERPROPERTY('ProductVersion')</c>), not Azure SQL Database.</summary>

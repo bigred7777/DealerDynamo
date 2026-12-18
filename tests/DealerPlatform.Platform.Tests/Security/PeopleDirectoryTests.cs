@@ -132,26 +132,12 @@ public class PeopleDirectoryTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task The_plain_columns_are_never_read()
-    {
-        using var core = new PeopleCore(Sql);
-        var t = await TenantAsync();
-        var email = Unique("lee");
-        var id = await AddConvertedAsync(core, t, email, "Lee Sample");
-        // The plain columns now say something else: the directory must not read them.
-        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET Email = @e, DisplayName = N'Plain Only' WHERE Id = @id", ("@e", Unique("plain")), ("@id", id));
-        await using var db = As(t);
-        Assert.Equal(new Person(id, "Lee Sample", email, true), await core.Directory.PersonOfAsync(db, id, default));
-        Assert.Equal("Lee Sample", Assert.Single(await core.Directory.AllAsync(db, default)).DisplayName);
-    }
-
-    [Fact]
-    public async Task A_row_with_an_empty_ciphertext_or_key_id_is_unreadable_not_read_from_the_plain_columns()
+    public async Task A_row_with_an_empty_ciphertext_is_unreadable()
     {
         using var core = new PeopleCore(Sql);
         var t = await TenantAsync();
         var id = await AddConvertedAsync(core, t, Unique("mo"), "Mo Sample");
-        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET DisplayNameEncrypted = 0x, DisplayName = N'Mo Plain' WHERE Id = @id", ("@id", id));
+        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET DisplayNameEncrypted = 0x WHERE Id = @id", ("@id", id));
         await using var db = As(t);
         Assert.Equal(new Person(id, PeopleDirectory.UnavailableName, "", false), await core.Directory.PersonOfAsync(db, id, default));
     }
@@ -263,7 +249,10 @@ public class PeopleDirectoryTests(PlatformFixture platform)
             Assert.Equal(convertedB, await core.Directory.FindByAddressAsync(db, b, converted.ToUpperInvariant(), default));
     }
 
-    /// <summary>Task 7: the fingerprint alone decides; a person whose plain address column holds the typed address is not found by it.</summary>
+    /// <summary>
+    /// Task 7: the fingerprint alone decides. Since Task 8 there is no plain address column at all: another person's fingerprint is never
+    /// taken for the typed address, in any spelling.
+    /// </summary>
     [Fact]
     public async Task Find_by_address_is_the_fingerprint_match_only()
     {
@@ -271,8 +260,8 @@ public class PeopleDirectoryTests(PlatformFixture platform)
         var t = await TenantAsync();
         var typed = Unique("quinn");
         var other = await AddConvertedAsync(core, t, Unique("other"), "Other Sample");
-        await ExecAsTenantAsync(t, "UPDATE platform.[User] SET Email = @e WHERE Id = @id", ("@e", typed), ("@id", other));
         await using var db = As(t);
+        Assert.Equal(other, await core.Directory.FindByAddressAsync(db, t, (await core.Directory.PersonOfAsync(db, other, default))!.Email, default));
         Assert.Null(await core.Directory.FindByAddressAsync(db, t, typed, default));
         Assert.Null(await core.Directory.FindByAddressAsync(db, t, typed.ToUpperInvariant(), default));
     }

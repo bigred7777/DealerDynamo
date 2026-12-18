@@ -382,7 +382,7 @@ public class IdentityTests(PlatformFixture platform)
         Assert.NotNull(await Db.ScalarAsync(Sql.IdentityConnectionString, "SELECT COUNT(*) FROM [identity].Invite"));
         foreach (var sql in new[]
                  {
-                     "INSERT [identity].Invite (Id, TokenHash, TenantId, UserId, Email, ExpiresAt, CreatedAt) VALUES (NEWID(), 0x01, NEWID(), NEWID(), N'x@y.z', SYSUTCDATETIME(), SYSUTCDATETIME())",
+                     "INSERT [identity].Invite (Id, TokenHash, TenantId, UserId, EmailFingerprint, ExpiresAt, CreatedAt) VALUES (NEWID(), 0x01, NEWID(), NEWID(), 0x00, SYSUTCDATETIME(), SYSUTCDATETIME())",
                      "UPDATE [identity].Invite SET UsedAt = NULL WHERE 1 = 0",
                      "DELETE [identity].Invite WHERE 1 = 0",
                  })
@@ -534,12 +534,12 @@ public class IdentityTests(PlatformFixture platform)
         var token = await InviteAsync(t, u);
         var raw = Base64Url.DecodeFromChars(token);
         var row = (await Db.QueryAsync(Sql.AdminConnectionString,
-            "SELECT TenantId, UserId, Email, TokenHash, UsedAt, EmailFingerprint FROM [identity].Invite WHERE TokenHash = @h", ("@h", SHA256.HashData(raw)))).Single();
+            "SELECT TenantId, UserId, TokenHash, UsedAt, EmailFingerprint FROM [identity].Invite WHERE TokenHash = @h", ("@h", SHA256.HashData(raw)))).Single();
         Assert.Equal(t, (Guid)row[0]!);
         Assert.Equal(u, (Guid)row[1]!);
-        Assert.Equal("", (string)row[2]!); // people data encryption Task 7: no address in an invitation, its person's fingerprint instead
-        Assert.Equal(await TestPeople.Fingerprints(Sql).OfAsync(t, email, default), (byte[])row[5]!);
-        Assert.Null(row[4]);
+        // People data encryption: no address in an invitation (the column is gone since Task 8), its person's fingerprint instead.
+        Assert.Equal(await TestPeople.Fingerprints(Sql).OfAsync(t, email, default), (byte[])row[4]!);
+        Assert.Null(row[3]);
 
         // The raw token is in no column of the table.
         var all = await Db.QueryAsync(Sql.AdminConnectionString, "SELECT * FROM [identity].Invite WHERE UserId = @u", ("@u", u));
@@ -883,7 +883,7 @@ public class IdentityTests(PlatformFixture platform)
         {
             // A rename holds the person (People lock, UPDLOCK, the update) until it commits; it never asks for an invitation.
             var (connection, tx, spid) = await PeopleWriteAsync(t);
-            await ExecAsync(connection, tx, "UPDATE platform.[User] SET DisplayName = N'Invitee Renamed' WHERE TenantId = @t AND Id = @u", ("@t", t), ("@u", u));
+            await ExecAsync(connection, tx, "UPDATE platform.[User] SET Status = Status WHERE TenantId = @t AND Id = @u", ("@t", t), ("@u", u));
             rename = Task.Run(async () =>
             {
                 try

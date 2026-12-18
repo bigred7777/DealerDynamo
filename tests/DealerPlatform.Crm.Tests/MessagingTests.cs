@@ -1160,13 +1160,12 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain(Api.Logs.Entries, e => e.AllText.Contains(s.User.Email, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>The salesperson fields come from the people directory: the encrypted name of a converted sender, whatever the plain column says.</summary>
+    /// <summary>The salesperson fields come from the people directory: the encrypted name of the sender.</summary>
     [Fact]
     public async Task Salesperson_fields_are_filled_through_the_people_directory()
     {
         var s = await StoreAsync(DaytimeZone());
         await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, s.TenantId, s.User.UserId, s.User.Email, "Sam Seller");
-        await TestPeople.DriftPlainNameAsync(Sql, s.TenantId, s.User.UserId, "Drifted Plain");
 
         var queued = await JsonAsync(await SendEmailAsync(s, "Regards, {{salesperson.name}} ({{salesperson.email}})", "From {{salesperson.name}}"),
             HttpStatusCode.Accepted);

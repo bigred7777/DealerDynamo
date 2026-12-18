@@ -157,12 +157,28 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
     internal static async Task<(int Exit, string Output, string Error)> MigratorAsync(ScratchDatabase db, params string[] switches) =>
         await MigratorAsync(db, TestPeople.MigratorEnvironment(), switches);
 
+    /// <summary>
+    /// The migrator as the tests of rollout steps (b) and (c) need it: step (d) held back (internal test seam, Task 8 ruling Q5), so the database
+    /// keeps its plain columns however often the migrator runs. <see cref="MigratorWithStepDAsync"/> runs it as deployed.
+    /// </summary>
     internal static async Task<(int Exit, string Output, string Error)> MigratorAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches)
+    {
+        var (output, error) = (new StringWriter(), new StringWriter());
+        var exit = await MigratorCli.RunAsync([db.ConnectionString, .. switches], environment, output, error, default, compose: null, wrapKek: null, holdStepD: true);
+        return (exit, output.ToString(), error.ToString());
+    }
+
+    /// <summary>The migrator exactly as deployed (no test seam): rollout step (d) included.</summary>
+    internal static async Task<(int Exit, string Output, string Error)> MigratorWithStepDAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches)
     {
         var (output, error) = (new StringWriter(), new StringWriter());
         var exit = await MigratorCli.RunAsync([db.ConnectionString, .. switches], environment, output, error);
         return (exit, output.ToString(), error.ToString());
     }
+
+    /// <inheritdoc cref="MigratorWithStepDAsync(ScratchDatabase, Func{string, string?}, string[])"/>
+    internal static Task<(int Exit, string Output, string Error)> MigratorWithStepDAsync(ScratchDatabase db, params string[] switches) =>
+        MigratorWithStepDAsync(db, TestPeople.MigratorEnvironment(), switches);
 
     /// <summary>No name, no address and no mail domain in what the migrator printed (fixtures use example.com and "Sample" names).</summary>
     internal static void AssertNoPersonalData(string text)
@@ -586,7 +602,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         var again = await MigratorAsync(db);
         Assert.True(again.Exit == 0, again.Output + again.Error);
         Assert.Contains("Database migrated.", again.Output, StringComparison.Ordinal);
-        Assert.Empty(await PendingAsync(db));
+        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db)); // step (c) done; step (d) is held back here
         await AssertConvertedAsync(people, db, second);
     }
 
