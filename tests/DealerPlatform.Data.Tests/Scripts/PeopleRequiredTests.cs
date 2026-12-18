@@ -238,8 +238,9 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
         // Task 7 review m3: the comparison is the address column's (case-insensitive), as acceptance compared until step (c).
         var otherCase = await InviteAsync(db, a, avery, "AVERY.Sample@Example.com");
 
+        // To step (c) only: the account chain's step (d) refuses while platform.User keeps its plain address (Task 8 review m2, 50164).
         await using (var accounts = Accounts(db))
-            await accounts.Database.MigrateAsync();
+            await accounts.GetService<IMigrator>().MigrateAsync(DatabaseMigrator.IdentityInviteFingerprintRequiredMigration);
 
         var after = await InvitationsAsync(db);
         Assert.Equal(new[] { already, elsewhere, matching, otherCase, used }.Order(), after.Keys.Order());
