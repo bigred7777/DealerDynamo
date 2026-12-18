@@ -103,6 +103,12 @@ DealerPlatform.Migrator "<admin-connection-string>" --verify-people
 migrations before they do their own work, so at step (c) they are runs like any other. On a database with people, none of them applies step
 (d) without `--remove-plain-people`, and with it only under the conditions of section 5.4.
 
+**Arguments are checked first.** Any argument beginning with `--` that is not one of `--remove-plain-people`, `--seed-dev`,
+`--create-operator` and `--verify-people`, and a second positional argument (the connection string is the only one), is refused before
+anything touches the database: `Unknown argument <name>. Nothing was changed.` or `Unexpected argument at position <n>: ...`
+(exit 1). So a misspelt `--verify-people` never turns into a migrating run. The line names the switch only up to any `=` (and not at all
+when it is not a plain switch name), and never prints an extra positional argument (it may be a connection string with a password).
+
 `--verify-people` reports, for each dealership: people converted, not converted and half converted (some encrypted columns set:
 unreadable to the application); before step (c), names and addresses that differ from the plain columns; values that do not decrypt;
 fingerprints that do not match the address; addresses that are one address once normalised (collisions); addresses with no fingerprint
@@ -124,7 +130,7 @@ it (0: no limit); anything else is a usage error (exit 1, nothing changed).
 | Code | Meaning | What changed |
 |---|---|---|
 | 0 | Done. The completion marker is recorded (section 4.5), as the very last action. | As printed. |
-| 1 | Usage: a missing connection string, `--verify-people` with another switch, an unusable `DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS`. | Nothing. |
+| 1 | Usage: a missing connection string, an unknown argument beginning with `--` or an extra positional argument (section 4.1), `--verify-people` with another switch, an unusable `DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS`. | Nothing. |
 | 2 | `--seed-dev` refused (`DEALERPLATFORM_ALLOW_DEV_SEED` not 1, or no usable key or ICU). | Nothing (checked first). |
 | 3 | `--create-operator` refused (an invalid address or password, no usable key): nothing changed, checked first. **Or** the operator account could not be created after the migration (the address is taken, for example): the line ends `The database was migrated in full.`, and step (d) may have been applied in that run if `--remove-plain-people` was given. No completion marker is recorded by that run. | See the meaning. |
 | 4 | A key that is needed cannot be used: the key-encryption key settings are missing or wrong, the vault cannot be reached, or ICU is missing. Raised when people need converting, when step (c) is to come on a database with people, when step (d) was asked for and is due, and by `--verify-people`. A wrong key-encryption key (none of the existing dealership keys unwraps: "is it another environment's key?") is exit 4 only where the backfill's pre-flight runs (people need converting, or step (c) to come); for `--verify-people` and before step (d) it is exit 5, with every dealership under "Dealerships whose keys do not unwrap". | Nothing. |
@@ -270,11 +276,14 @@ The API and the Workers of a Task 7 build or later refuse to start unless step (
 `platform.User.EmailFingerprint` is NOT NULL, the plain `Email` has its empty default or is gone (step (d)), the superseded
 `[identity].usp_CreateInvite` answers 50162 (a probe inside a transaction that is rolled back, with a random person id), and, in builds of
 this build or later, the completion marker `PeopleStepCRunCompleted` is in `platform.MigratorMarker`. The probe proves only that one of
-the run's procedures was re-applied; the marker is what proves the run finished: the migrator writes it as the very last action of a run
+the run's procedures was re-applied; the marker proves that **some** run finished: the migrator writes it as the very last action of a run
 that exits 0, after every migration, every procedure, the policy rebuild and the grants. A run that died anywhere (in a later procedure, in
-the policy rebuild, in the grants, or after them in the dev seed or the operator account) records no marker, and the new build does not
-start on what it left until a run completes. A database that was already at step (c) or (d) before this build gets its marker from this
-build's first successful run.
+the policy rebuild, in the grants, or after them in the dev seed or the operator account) records no marker. **The marker is never
+removed.** So until the first run completes, the new build does not start on what a failed run left; but once one run has completed, a
+later run that dies leaves that earlier marker in place: the hosts can start on what it left, and a run with `--remove-plain-people` applies
+step (d) if step (c) is applied in full and the verification is clean (section 5.4). After a failed run, finish it with a run without the
+switch before passing the switch. A database that was already at step (c) or (d) before this build gets its marker from this build's first
+successful run.
 
 The refusal says: "The database is not at rollout step (c) of people data encryption (migration PeopleEncryptedRequired, the account
 migration IdentityInviteFingerprintRequired or the procedures of that run are not applied, or no migrator run has completed since): ...
@@ -287,8 +296,8 @@ Production is roll-forward only: the schema never goes back (section 5.5). Run `
 output. The steps are migrations; which build applies them depends on what is merged, so each step below says what a run does, whatever the
 build.
 
-**A database with no people** (a new environment): one migrator run of a build containing every step applies all four, with no key
-needed for people and no switch.
+**A database with no people** (a new environment; `platform.User` has no row at all, of any dealership, listed in `platform.Tenant` or
+not): one migrator run of a build containing every step applies all four, with no key needed for people and no switch.
 
 **A database with people.** Deploys do not overlap, and **the build that was serving is stopped (or receives no People writes: no
 invitation, rename or "create dealer") from the start of the migrator run that applies step (c) until a Task 7 build or later serves on
@@ -304,7 +313,9 @@ the new build shows the old name and step (d) drops the new one. Two paths:
 
 Either way, this build's first run converts everyone (or repairs drifted rows), applies step (c), holds step (d) back with its line and
 exits 0. Step (d) then waits until the operator runs the migrator with `--remove-plain-people` (section 5.4); no retry, re-run,
-`--create-operator` or `--seed-dev` without the switch ever applies it.
+`--create-operator` or `--seed-dev` without the switch ever starts it (a run without the switch only finishes the account half of a step
+(d) whose platform half a run with the switch already recorded: section 5.4). People who belong to a dealership missing from
+`platform.Tenant` count as people here too (section 6.3).
 
 **Held-back migrations.** Until step (d) is applied on a database with people, every run without the switch also holds back **every later
 migration of both chains** (platform and account) whose id sorts after the step (d) migrations, and says so in its line ("and any later
@@ -379,7 +390,10 @@ precondition holds.
   (c) applied in full; (3) step (c) is applied in full (the platform migration, the account migration, and the superseded
   `usp_CreateInvite` answering 50162); (4) the read-only verification of every person with the key is clean. Otherwise: without the switch,
   or without (2) or (3), the run applies everything up to step (c), holds step (d) and every later migration back, prints its line and
-  exits 0; when (4) fails it exits 4 (the key cannot be used) or 5 (not clean), nothing changed. A database with no people is not gated.
+  exits 0; when (4) fails it exits 4 (the key cannot be used) or 5 (not clean), nothing changed. A database with no people (no row at all
+  in `platform.User`: people of a dealership missing from `platform.Tenant` count, section 6.3) is not gated. The completion marker of (2)
+  is never removed, so after the first completed run it is there even when a later run died (section 4.5): after a failed run, finish it
+  with a run without the switch before passing the switch.
 - **Precondition for passing the switch:** a Task 7 build or later serving on every instance (an older build reads the plain columns: every
   query of a person would fail until the new build is up, and the older build could never come back); for application rollback after
   step (d), the step (c) start-up fix (204b279) or later; `--verify-people` clean; the size of `platform.AuditLog` known and rehearsed
@@ -400,12 +414,15 @@ precondition holds.
   6. `IdentityInvitePlaintextRemoved`: 50164 unless `platform.User`'s `Email` is gone; the invitation's address dropped (same retries);
      `identity.Invite` rebuilt.
 
-  Each statement may run for up to 7200 s by default. A run that fails anywhere is finished by the next run with the switch (a run without
-  it holds the rest back); EF Core records a migration only at its end, so a failed run starts that migration over, both rebuilds
-  included, and verifies every person again first. Rehearse the run on a copy of the production database first: the `platform.AuditLog`
-  rebuild's duration has not been measured at production size. If the rehearsal shows a statement needs longer than 7200 s, set
-  `DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS` higher (or 0 for no limit) for that run; the rewrite converges over repeated runs, the
-  rebuilds do not. On a development database the whole run took 11.9 s for 392 people in 330 dealerships.
+  Each statement may run for up to 7200 s by default. A run that fails before `PeoplePlaintextRemoved` is recorded is finished by the next
+  run with the switch (a run without it holds step (d) back); EF Core records a migration only at its end, so that run starts the migration
+  over, both rebuilds included, and verifies every person again first. Once `PeoplePlaintextRemoved` is recorded and
+  `IdentityInvitePlaintextRemoved` is not (a run that failed in item 6), the next run, with or without the switch, applies the account half
+  and does not verify first: the platform half is already applied and nothing of the operator's decision is left to make. Rehearse the run
+  on a copy of the production database first: the `platform.AuditLog` rebuild's duration has not been measured at production size. If the
+  rehearsal shows a statement needs longer than 7200 s, set `DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS` higher (or 0 for no limit)
+  for that run; the rewrite converges over repeated runs, the rebuilds do not. On a development database the whole run took 11.9 s for 392
+  people in 330 dealerships.
 - **Verify after:** clean, with `Rollout step (d) is applied: the plain columns are gone.`
 - **Application rollback:** only to a build containing the step (c) start-up fix (204b279) or later: its start-up check accepts a database
   without the plain `Email` column; db48156 without it refuses to start. Never older. Nothing brings the plain values back.
@@ -546,8 +563,11 @@ changed by hand) and invitations whose person is gone in a dealership that has p
 session, so the backfill, guard 011 and the verification cannot see them. Nothing in the product deletes a dealership, so this needs a
 damaged or hand-made database. `--verify-people` counts such people (`People of no dealership in platform.Tenant (row-level security hides
 them from every session, so nothing here checked them): <n>.`, from the table's total in `sys.dm_db_partition_stats` against the people of
-every listed dealership, read before and after the visit) and is then not clean, so step (d) is refused (exit 5). Before step (c) such an
-unconverted person makes step (c) fail with SQL error 515 (exit 6, nothing of step (c) applied).
+every listed dealership, read before and after the visit, whether or not any other person is visible) and is then not clean. The migrator
+treats such a database as a database with people (it reads the same table total), even when every person in it is such a person: step (c)
+needs the key, step (d) is held back without the switch, and a run with the switch that meets section 5.4's other conditions fails the
+verification before it, so step (d) is refused (exit 5, nothing changed). Before step (c) such an unconverted person makes step (c) fail
+with SQL error 515 (exit 6, nothing of step (c) applied).
 
 What to do: find the dealership id. Row-level security hides it too, so it must come from elsewhere: a backup of `platform.Tenant`, or the
 application's logs and tickets, which name dealership ids. (A database owner could switch the tenant policy off for a look-up; this guide
@@ -570,21 +590,23 @@ outage blocks one thread per version and process, not one per dealership; the re
 known still ask the vault, one call per dealership and key. Fingerprint keys have no such window: each address check asks the vault again.
 
 What degrades instead of failing: `/api/me` (the page header shows "Name unavailable" and no address, with one Warning line) and the staff
-console's dealer page (`GET /ops/tenants/{id}`: the administrators waiting to join are listed by id as "Name unavailable", with one
-Warning line). A change of the up queue reads its names before it commits, so during an outage it is refused (503) and nothing changes.
+console's dealer page (`GET /ops/tenants/{id}`: the administrators waiting to join are listed by id as "Name unavailable", with one Warning
+line). A change of the up queue reads its names before it opens its transaction (so no vault round trip happens while the queue is locked),
+so during an outage it is refused (503) and nothing changes.
 The migrator exits 4.
 
 ### 7.2 A data key row lost, or its wrapped key altered
 
-That dealership's names and addresses written under that key cannot be read. Lists show "Name unavailable" for those people; an email to
-one of them is reported as not sent (and a "Send again" to them uses up none of the dealership's hourly invitations); a customer message
-that uses a salesperson field of one of them is refused; renaming one answers 503. Screens that show names only (chat, History, the staff
-console's lists, the CRM) decrypt the name only, so a person whose address alone is damaged keeps their name there. Sign-in is not
-affected: sign-in accounts hold their own protected address. Each process remembers such a key as unusable for 10 seconds (no key-store
-round trip in that time) and logs the unreadable people of a dealership (ids and a count) at most once per 10 minutes for the same set.
-`--verify-people` lists the people as "Does not decrypt" or the dealership under "Dealerships whose keys do not unwrap". To recover,
-restore the row from a backup (for example a point-in-time restore to a new database, then copy the dealership's `platform.TenantDataKey`
-row back, with the dealership in `SESSION_CONTEXT`); each process reads it again within 10 seconds.
+That dealership's names and addresses written under that key cannot be read. Lists show "Name unavailable" for those people; an email to one
+of them is reported as not sent (and a "Send again" to them uses up none of the dealership's hourly invitations); a customer message that
+uses a salesperson field of one of them is refused; renaming one answers 503. Screens that show names only (chat, History, the staff
+console's lists, the CRM) decrypt the name only, so a person whose address alone is damaged keeps their name there. Sign-in is not affected:
+sign-in accounts hold their own protected address. Each process remembers such a key as unusable for 10 seconds (no key-store round trip in
+that time) and logs the unreadable people of a dealership (ids and a count) at most once per 10 minutes for the same set and the same kind
+of read (names only, or whole people): up to two lines per dealership and process in 10 minutes. `--verify-people` lists the people as "Does
+not decrypt" or the dealership under "Dealerships whose keys do not unwrap". To recover, restore the row from a backup (for example a
+point-in-time restore to a new database, then copy the dealership's `platform.TenantDataKey` row back, with the dealership in
+`SESSION_CONTEXT`); each process reads it again within 10 seconds.
 
 ### 7.3 A fingerprint key row lost
 

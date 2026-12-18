@@ -86,7 +86,11 @@ People data encryption ([people-data-encryption.md](people-data-encryption.md)) 
 itself, with the same settings and the same live check. It needs them while any dealership person is not converted yet, for the run that
 applies rollout step (c) on a database with people (it checks every converted person against the plain columns first), for the run that
 removes the plain name and address columns (rollout step (d), given `--remove-plain-people`, which verifies every person first), for
-`--verify-people` and for `--seed-dev`. Without a usable key it exits with code 4 (2 for `--seed-dev`) and changes nothing. After step
+`--verify-people` and for `--seed-dev`. Without a usable key (missing or unusable settings, an unreachable vault) it exits with code 4 (2 for
+`--seed-dev`) and changes nothing. A wrong key (another environment's: none of the existing dealership keys unwraps) is exit 4 only where
+the backfill's pre-flight runs (people to convert, or step (c) to come); for `--verify-people` and at step (d) it is exit 5, with every
+dealership listed under "Dealerships whose keys do not unwrap", nothing changed. An unknown argument beginning with `--` is refused with
+exit 1 before anything else. After step
 (c), a run without `--remove-plain-people` needs no key; once step (d) is applied, no ordinary migrator run does.
 
 ## Vault setup (required)
