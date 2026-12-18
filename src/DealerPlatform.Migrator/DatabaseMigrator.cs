@@ -44,10 +44,17 @@ public static class DatabaseMigrator
     /// running against this database keeps its procedures. The migration's own guard (error 50160) stays as the backstop. Once step (c) is
     /// applied (<see cref="PeopleBackfill.StepCAppliedAsync"/>) no people work is done at all and no key is needed.
     /// </para>
+    /// <para>
+    /// Task 7 review I1: before anything changes, while <c>IdentityInviteFingerprintRequired</c> is pending, invitations that step (c) could
+    /// never resolve stop the run (<see cref="PeopleBackfill.InvitationsUnresolvableException"/>, exit code 5): the platform half of step (c)
+    /// must not commit when the account half is bound to fail. The migrations run on a connection that shows our scripts' counts
+    /// (<see cref="MigrationConnection"/>).
+    /// </para>
     /// </summary>
     /// <exception cref="InvalidOperationException">People need converting and <paramref name="getEnvironmentVariable"/> is null.</exception>
     /// <exception cref="PeopleBackfill.KeyUnusableException">People need converting and the key-encryption key, the existing keys or Unicode
     /// normalisation cannot be used. Nothing was changed.</exception>
+    /// <exception cref="PeopleBackfill.InvitationsUnresolvableException">Invitations step (c) could never resolve: nothing was changed.</exception>
     /// <exception cref="PeopleBackfill.StepCRefusedException">The backfill left people unconverted and step (c) is pending: the run stopped
     /// after the backfill.</exception>
     public static Task<PeopleBackfill.Result?> MigrateAsync(string adminConnectionString, Func<string, string?>? getEnvironmentVariable = null,
@@ -67,6 +74,12 @@ public static class DatabaseMigrator
         TextWriter? output, CancellationToken ct, Func<string, string>? compose, Func<IKeyEncryptionKeyProvider, IKeyEncryptionKeyProvider>? wrapKek)
     {
         output ??= TextWriter.Null;
+        // Task 7 review I1: before anything changes, while the invitation half of step (c) is to come, the invitations it could neither fill nor
+        // delete stop the run (exit code 5): otherwise the platform half would commit and the account half fail on every run.
+        if (await AccountsPendingAsync(adminConnectionString, IdentityInviteFingerprintRequiredMigration, ct)
+            && await PeopleBackfill.UnresolvableInvitationsAsync(adminConnectionString, ct) is { Total: > 0 } unresolvable)
+            throw new PeopleBackfill.InvitationsUnresolvableException(unresolvable);
+
         var needed = await PeopleBackfill.IsNeededAsync(adminConnectionString, ct);
         bool stepC;
         await using (var conn = new SqlConnection(adminConnectionString))
@@ -115,8 +128,9 @@ public static class DatabaseMigrator
                 }
             }
 
+            await using var migrationConnection = MigrationConnection(adminConnectionString, output);
             var options = new DbContextOptionsBuilder<PlatformDbContext>()
-                .UseSqlServer(adminConnectionString)
+                .UseSqlServer(migrationConnection)
                 .Options;
             bool stepCPending;
             await using (var db = new PlatformDbContext(options, new NullTenantContext()))
@@ -137,7 +151,7 @@ public static class DatabaseMigrator
                 await db.Database.MigrateAsync(ct);
 
             var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>()
-                .UseSqlServer(adminConnectionString)
+                .UseSqlServer(migrationConnection)
                 .Options;
             await using (var accounts = new AccountsDbContext(accountsOptions))
                 await accounts.Database.MigrateAsync(ct);
@@ -151,6 +165,39 @@ public static class DatabaseMigrator
                 await people.DisposeAsync();
         }
     }
+
+    /// <summary>The account migration of step (c) that executes <c>012_invite_fingerprint_fill.sql</c>.</summary>
+    public const string IdentityInviteFingerprintRequiredMigration = "20261217232906_IdentityInviteFingerprintRequired";
+
+    private static async Task<bool> AccountsPendingAsync(string adminConnectionString, string migration, CancellationToken ct)
+    {
+        await using var accounts = new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>().UseSqlServer(adminConnectionString).Options);
+        return (await accounts.Database.GetPendingMigrationsAsync(ct)).Contains(migration);
+    }
+
+    /// <summary>
+    /// Task 7 review m2, Task 8 ruling Q10: what our numbered scripts PRINT (counts only) is shown; EF Core migrations discard it. Only the
+    /// messages of <see cref="ScriptCounts"/> are written: any other informational message (from SQL Server, or another migration) is not.
+    /// </summary>
+    internal static SqlConnection MigrationConnection(string adminConnectionString, TextWriter output)
+    {
+        var connection = new SqlConnection(adminConnectionString);
+        connection.InfoMessage += (_, e) =>
+        {
+            foreach (SqlError message in e.Errors)
+                if (message.Class == 0 && ScriptCounts.Any(p => p.IsMatch(message.Message)))
+                    output.WriteLine(message.Message);
+        };
+        return connection;
+    }
+
+    /// <summary>The PRINT lines of our numbered scripts that the migrator shows: counts and fixed words only, nothing else matches.</summary>
+    internal static readonly System.Text.RegularExpressions.Regex[] ScriptCounts =
+    [
+        // 012_invite_fingerprint_fill.sql
+        new(@"^Invitations: \d+ given their person's fingerprint, \d+ void \(address changed\) and \d+ orphaned deleted\.$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant),
+    ];
 
     private static async Task ConvergeAsync(string adminConnectionString, CancellationToken ct)
     {

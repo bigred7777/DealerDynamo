@@ -537,6 +537,31 @@ public sealed class PeopleEncryptionWriteTests : IAsyncLifetime
         AssertNoServerError();
     }
 
+    /// <summary>
+    /// Task 7 review m4 (ruling Q9 of Task 7): a dealership with people and no fingerprint key (a lost key row) answers 503 on the dealer's and
+    /// the staff invite, of a new address and of an existing one, and neither creates a key: a new key would silently end address uniqueness.
+    /// </summary>
+    [Fact]
+    public async Task A_dealership_with_people_and_no_fingerprint_key_answers_503_on_both_invites_and_creates_no_key()
+    {
+        var d = await DealershipAsync();
+        Assert.Equal(1, await ExecAsTenantAsync(d.TenantId, "DELETE platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", d.TenantId)));
+        var people = await UserCountAsync(d.TenantId);
+        ExpireCachedKeys();
+        var existing = d.Admin.Email;
+
+        foreach (var address in new[] { NewAddress("nok"), existing })
+        {
+            await ExpectAsync(HttpStatusCode.ServiceUnavailable, InviteAsync(d, InviteBody(d, address)), "service-unavailable");
+            await ExpectAsync(HttpStatusCode.ServiceUnavailable, StaffInviteAsync(d.TenantId, address), "service-unavailable");
+        }
+
+        Assert.Equal(people, await UserCountAsync(d.TenantId));
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, d.TenantId))
+            Assert.Equal(0, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", d.TenantId)))!);
+        AssertNoServerError();
+    }
+
     [Fact]
     public async Task A_rename_of_a_person_whose_address_does_not_decrypt_answers_503_and_a_role_only_change_still_works()
     {

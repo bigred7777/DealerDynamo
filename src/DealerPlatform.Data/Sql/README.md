@@ -36,7 +36,13 @@ differ from an upgraded one. The rule below makes that impossible.
   so no account migration, repeatable, policy or grant of the new build is applied over a database the old build still runs
   on. `IdentityInviteFingerprintRequired` (Accounts) runs `012_invite_fingerprint_fill.sql` before the invitation's
   fingerprint becomes required. Once step (c) is applied the migrator does no people work. The superseded procedures
-  `108`, `109` and `110` refuse every call (50162) but stay, because applied migrations create them mid-chain.
+  `108`, `109` and `110` refuse every call (50162) but stay, because applied migrations create them mid-chain. Task 7 review: while
+  `IdentityInviteFingerprintRequired` is pending, the migrator first counts (read only, per dealership) the invitations 012 could neither
+  fill nor delete (of no existing dealership; orphans of a dealership with no people) and, if there are any, applies nothing (exit code 5,
+  counts only), so the platform half of step (c) never commits without the account half. The migrator shows the counts our numbered scripts
+  `PRINT` (only those messages, matched exactly; EF Core itself discards them). The API and the Workers refuse to start until the superseded
+  `usp_CreateInvite` answers 50162, that is until the run finished with its repeatables. `PeopleEncryptedRequired`'s Down refuses (50161,
+  counts only) when people share a plain address (everyone created after the switch has N''): the unique plain index could not be rebuilt.
 * Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
   `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
   only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged

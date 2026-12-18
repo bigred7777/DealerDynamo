@@ -33,11 +33,11 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
     private static AccountsDbContext Accounts(ScratchDatabase db) =>
         new(new DbContextOptionsBuilder<AccountsDbContext>().UseSqlServer(db.ConnectionString).Options);
 
-    /// <summary>The platform chain alone, to its head, through EF (no backfill first: the guard is what is tested).</summary>
+    /// <summary>The platform chain alone, to step (c), through EF (no backfill first: the guard is what is tested).</summary>
     private static async Task MigratePlatformAsync(ScratchDatabase db)
     {
         await using var context = Platform(db);
-        await context.Database.MigrateAsync();
+        await context.GetService<IMigrator>().MigrateAsync(DatabaseMigrator.PeopleEncryptedRequiredMigration);
     }
 
     private static async Task<int> AllowsNullAsync(ScratchDatabase db) =>
@@ -232,13 +232,16 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
         var usedOrphan = await InviteAsync(db, a, Guid.NewGuid(), "gone.sample@example.com", used: true);
         var elsewhere = await InviteAsync(db, b, blake, "blake.sample@example.com"); // the second dealership is visited too
         var already = await InviteAsync(db, b, blake, "blake.sample@example.com", fingerprint: fingerprintOf[blake]);
+        // Task 7 review m3: the comparison is the address column's (case-insensitive), as acceptance compared until step (c).
+        var otherCase = await InviteAsync(db, a, avery, "AVERY.Sample@Example.com");
 
         await using (var accounts = Accounts(db))
             await accounts.Database.MigrateAsync();
 
         var after = await InvitationsAsync(db);
-        Assert.Equal(new[] { already, elsewhere, matching, used }.Order(), after.Keys.Order());
+        Assert.Equal(new[] { already, elsewhere, matching, otherCase, used }.Order(), after.Keys.Order());
         Assert.Equal(fingerprintOf[avery], after[matching]);
+        Assert.Equal(fingerprintOf[avery], after[otherCase]);
         Assert.Equal(fingerprintOf[avery], after[used]);
         Assert.Equal(fingerprintOf[blake], after[elsewhere]);
         Assert.Equal(fingerprintOf[blake], after[already]);
@@ -247,6 +250,124 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
         Assert.DoesNotContain(usedOrphan, after.Keys);
         Assert.Equal(0, (int)(await Db.ScalarAsync(db.ConnectionString,
             "SELECT COLUMNPROPERTY(OBJECT_ID(N'[identity].Invite'), N'EmailFingerprint', 'AllowsNull')"))!);
+    }
+
+    /// <summary>
+    /// Task 7 review m3: 012 deletes an orphaned invitation only in a dealership whose people the session sees. A dealership with no person at
+    /// all keeps its orphans, so the NOT NULL step refuses and nothing is deleted (a session that sees nobody must never empty a dealership).
+    /// </summary>
+    [Fact]
+    public async Task Orphans_of_a_dealership_without_people_are_kept_and_the_invitation_fill_refuses()
+    {
+        Guid a = default, avery = default;
+        await using var db = await BeforeTheInvitationFillAsync(sql, async (scratch, people) =>
+        {
+            a = await TenantAsync(scratch);
+            avery = await ConvertedAsync(scratch, people, a, "avery.sample@example.com", "Avery Sample");
+        });
+        var empty = await TenantAsync(db);
+        var matching = await InviteAsync(db, a, avery, "avery.sample@example.com");
+        var orphan = await InviteAsync(db, empty, Guid.NewGuid(), "gone.sample@example.com");
+        var usedOrphan = await InviteAsync(db, empty, Guid.NewGuid(), "gone.sample@example.com", used: true);
+
+        await using (var accounts = Accounts(db))
+            Assert.Equal(515, (await Assert.ThrowsAsync<SqlException>(() => accounts.Database.MigrateAsync())).Number);
+
+        var after = await InvitationsAsync(db);
+        Assert.Equal(new[] { matching, orphan, usedOrphan }.Order(), after.Keys.Order());
+        Assert.Null(after[matching]); // the whole migration rolled back, the fill included
+        await using (var accounts = Accounts(db))
+            Assert.Contains(IdentityInviteFingerprintRequiredMigration, await accounts.Database.GetPendingMigrationsAsync());
+    }
+
+    /// <summary>
+    /// Task 7 review I1: invitations step (c) could never resolve (of no dealership; orphans of a dealership with no people) stop the migrator
+    /// before anything changes, with exit 5 and counts only: the platform half is never committed without the account half.
+    /// </summary>
+    [Fact]
+    public async Task Invitations_step_c_cannot_resolve_stop_the_migrator_before_anything_with_exit_5()
+    {
+        await using var db = await DatabaseAsync(sql);
+        await using (var accounts = Accounts(db))
+            await accounts.GetService<IMigrator>().MigrateAsync(IdentityInviteFingerprintMigration);
+        await using var people = People(db);
+        var a = await TenantAsync(db);
+        var avery = await ConvertedAsync(db, people, a, "avery.sample@example.com", "Avery Sample");
+        var empty = await TenantAsync(db);
+        await InviteAsync(db, a, avery, "avery.sample@example.com");
+        var nowhere = Guid.NewGuid();
+        await InviteAsync(db, nowhere, Guid.NewGuid(), "nowhere.sample@example.com");
+        await InviteAsync(db, empty, Guid.NewGuid(), "gone.sample@example.com");
+        await InviteAsync(db, empty, Guid.NewGuid(), "gone.sample@example.com", used: true);
+        var before = await InvitationsAsync(db);
+        var pending = await PendingAsync(db);
+
+        var (exit, output, error) = await MigratorAsync(db);
+
+        Assert.True(exit == 5, output + error);
+        Assert.Contains("3 invitation(s) can never be matched to a person (1 of no existing dealership, 2 of a person who no longer exists in a dealership that has no people)",
+            error, StringComparison.Ordinal);
+        Assert.Contains("Nothing was changed.", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("Database migrated.", output, StringComparison.Ordinal);
+        foreach (var id in new[] { a, empty, nowhere })
+            Assert.DoesNotContain(id.ToString(), output + error, StringComparison.OrdinalIgnoreCase);
+        AssertNoPersonalData(output + error);
+        Assert.Equal(pending, await PendingAsync(db));
+        await using (var accounts = Accounts(db))
+            Assert.Contains(IdentityInviteFingerprintRequiredMigration, await accounts.Database.GetPendingMigrationsAsync());
+        Assert.Equal(before, await InvitationsAsync(db));
+        Assert.Equal(1, await AllowsNullAsync(db));
+    }
+
+    /// <summary>
+    /// Task 7 review m2 (Task 8 ruling Q10): the counts 012 prints reach the migrator's output (EF Core discards PRINT); nothing else does.
+    /// </summary>
+    [Fact]
+    public async Task The_invitation_fill_counts_are_printed()
+    {
+        await using var db = await DatabaseAsync(sql);
+        await using (var accounts = Accounts(db))
+            await accounts.GetService<IMigrator>().MigrateAsync(IdentityInviteFingerprintMigration);
+        await using var people = People(db);
+        var a = await TenantAsync(db);
+        var avery = await ConvertedAsync(db, people, a, "avery.sample@example.com", "Avery Sample");
+        await InviteAsync(db, a, avery, "avery.sample@example.com");
+        await InviteAsync(db, a, avery, "avery.old@example.com");
+        await InviteAsync(db, a, Guid.NewGuid(), "gone.sample@example.com");
+
+        var (exit, output, error) = await MigratorAsync(db);
+
+        Assert.True(exit == 0, output + error);
+        Assert.Contains("Invitations: 1 given their person's fingerprint, 1 void (address changed) and 1 orphaned deleted.", output, StringComparison.Ordinal);
+        AssertNoPersonalData(output + error);
+    }
+
+    /// <summary>
+    /// Task 7 review m1: migrating down past step (c) would build the unique plain index again over people who share the empty plain address
+    /// (everyone created after the switch): Down refuses first (50161, counts only) and changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task Migrating_down_past_step_c_refuses_when_people_share_a_plain_address()
+    {
+        await using var db = await DatabaseAsync(sql);
+        await using var people = People(db);
+        var a = await TenantAsync(db);
+        var avery = await ConvertedAsync(db, people, a, "avery.sample@example.com", "Avery Sample");
+        var blake = await ConvertedAsync(db, people, a, "blake.sample@example.com", "Blake Sample");
+        await MigratePlatformAsync(db);
+        await ExecAsTenantAsync(db, a, "UPDATE platform.[User] SET Email = N'' WHERE Id IN (@a, @b)", ("@a", avery), ("@b", blake));
+
+        await using (var context = Platform(db))
+        {
+            var e = await Assert.ThrowsAsync<SqlException>(() => context.GetService<IMigrator>().MigrateAsync(DatabaseMigrator.PeopleEncryptedColumnsMigration));
+            Assert.Equal(50161, e.Number);
+            Assert.Contains("2 person(s) in 1 dealership(s) share a plain address", e.Message, StringComparison.Ordinal);
+            AssertNoPersonalData(e.Message);
+        }
+
+        Assert.DoesNotContain(DatabaseMigrator.PeopleEncryptedRequiredMigration, await PendingAsync(db));
+        Assert.Equal(0, await AllowsNullAsync(db));
+        Assert.False(await PlainIndexExistsAsync(db));
     }
 
     /// <summary>

@@ -280,7 +280,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
 
     /// <summary>
     /// People data encryption Task 7 (ruling Q8): the API and the Workers refuse to start on a database before rollout step (c) (the fingerprint
-    /// still nullable, or the plain address without its default), naming the migrator and no value; the Test environment skips the check.
+    /// still nullable, or the plain address without its default), naming the migrator and no value; the Test environment skips the check. Task 7
+    /// review I1: also before the account half of step (c) and its procedures; Task 8: a database without the plain columns (step (d)) starts.
     /// </summary>
     [Fact]
     public async Task Hosts_refuse_to_start_on_a_database_before_people_data_encryption_step_c()
@@ -304,10 +305,40 @@ public sealed class StartupValidationTests(PlatformFixture platform)
             AssertNoValues(e.Message, before.ConnectionString);
         }
 
-        // The fingerprint required but the plain address without its default: still refused; with it: starts.
+        // The fingerprint required but the plain address without its default: still refused.
         await Db.ExecAsync(before.ConnectionString, "ALTER TABLE platform.[User] ALTER COLUMN EmailFingerprint binary(32) NOT NULL;");
         await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
         await Db.ExecAsync(before.ConnectionString, "ALTER TABLE platform.[User] ADD CONSTRAINT DF_User_Email DEFAULT N'' FOR Email;");
+
+        // Task 7 review I1: the platform half alone is not enough. No superseded procedure at all, or one with the body of a build before
+        // step (c) (the run stopped before its account migrations and repeatables): refused. Refusing with 50162: starts.
+        var noProcedure = await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        Assert.Contains("IdentityInviteFingerprintRequired", noProcedure.Message, StringComparison.Ordinal);
+        await Db.ExecAsync(before.ConnectionString, "CREATE SCHEMA [identity];");
+        await Db.ExecAsync(before.ConnectionString, "CREATE TABLE [identity].Probe (Id int NOT NULL);");
+        await Db.ExecAsync(before.ConnectionString, """
+            CREATE PROCEDURE [identity].usp_CreateInvite @UserId uniqueidentifier, @RawToken varbinary(32) OUTPUT AS
+            BEGIN
+                SET XACT_ABORT ON;
+                INSERT [identity].Probe (Id) VALUES (1); -- an older body writes before it fails: the probe's transaction undoes it
+                THROW 50041, N'user not found in this tenant.', 1;
+            END
+            """);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        Assert.Equal(0, (int)(await Db.ScalarAsync(before.ConnectionString, "SELECT COUNT(*) FROM [identity].Probe"))!);
+        await Db.ExecAsync(before.ConnectionString, """
+            ALTER PROCEDURE [identity].usp_CreateInvite @UserId uniqueidentifier, @RawToken varbinary(32) OUTPUT AS
+            BEGIN
+                SET @RawToken = NULL;
+                THROW 50162, N'superseded.', 1;
+            END
+            """);
+        await Check(before.ConnectionString, "Production").StartAsync(default);
+
+        // Task 8 (ruling Q4): rollout step (d), the plain columns gone: starts.
+        await Db.ExecAsync(before.ConnectionString, "ALTER TABLE platform.[User] DROP CONSTRAINT DF_User_Email;");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        await Db.ExecAsync(before.ConnectionString, "ALTER TABLE platform.[User] DROP COLUMN Email;");
         await Check(before.ConnectionString, "Production").StartAsync(default);
 
         // Test skips the check whatever the database.

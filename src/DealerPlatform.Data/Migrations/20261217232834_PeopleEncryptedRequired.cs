@@ -13,7 +13,11 @@ namespace DealerPlatform.Data.Migrations
     /// <c>IX_User_TenantId_Email</c> is dropped, and the plain <c>Email</c> and <c>DisplayName</c> get the default <c>N''</c> (the application no
     /// longer writes them). The scaffolded DropColumn of the two plain columns was removed by hand: Task 8 drops them. The scaffolded
     /// defaultValue of the four AlterColumn calls was removed by hand too (it would fill NULLs with empty values and add a default).
-    /// Down restores step (a)'s schema (nullable columns, filtered index, plain index, no defaults).
+    /// Down restores step (a)'s schema (nullable columns, filtered index, plain index, no defaults), and only on a database where no dealership has
+    /// two people with the same plain address: every person created after the switch has the plain address N'', so the unique plain index
+    /// could not be built again. Down then refuses first (THROW 50161, counts only), before changing anything (Task 7 review m1; production is
+    /// roll-forward only). Down was changed after this migration was first applied on development databases; Up never was, and EF Core runs a
+    /// migration's Down only when migrating down past it.
     /// </summary>
     public partial class PeopleEncryptedRequired : Migration
     {
@@ -89,6 +93,43 @@ namespace DealerPlatform.Data.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Task 7 review m1: refuse before anything changes when the unique plain index cannot be built again. Row-level security hides every
+            // person from this session, so each dealership is visited with its id in SESSION_CONTEXT, as 011 does.
+            migrationBuilder.Sql("""
+                DECLARE @Tenants TABLE (Id uniqueidentifier NOT NULL PRIMARY KEY);
+                CREATE USER [dp_migration_people_down] WITHOUT LOGIN;
+                ALTER ROLE dp_platform ADD MEMBER [dp_migration_people_down];
+                EXECUTE AS USER = N'dp_migration_people_down';
+                INSERT @Tenants (Id) SELECT Id FROM platform.Tenant;
+                REVERT;
+                ALTER ROLE dp_platform DROP MEMBER [dp_migration_people_down];
+                DROP USER [dp_migration_people_down];
+
+                DECLARE @Dealerships int = 0, @People int = 0, @Count int, @TenantId uniqueidentifier;
+                DECLARE tenants CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM @Tenants ORDER BY Id;
+                OPEN tenants;
+                FETCH NEXT FROM tenants INTO @TenantId;
+                WHILE @@FETCH_STATUS = 0
+                BEGIN
+                    EXEC sys.sp_set_session_context @key = N'TenantId', @value = @TenantId;
+                    SELECT @Count = ISNULL(SUM(c), 0) FROM (SELECT COUNT(*) AS c FROM platform.[User] WHERE TenantId = @TenantId GROUP BY Email HAVING COUNT(*) > 1) d;
+                    IF @Count > 0
+                        SELECT @Dealerships += 1, @People += @Count;
+                    FETCH NEXT FROM tenants INTO @TenantId;
+                END;
+                CLOSE tenants;
+                DEALLOCATE tenants;
+                EXEC sys.sp_set_session_context @key = N'TenantId', @value = NULL;
+
+                IF @People > 0
+                BEGIN
+                    DECLARE @Message nvarchar(2048) = FORMATMESSAGE(
+                        N'Migrating down past people data encryption step (c) refused: %d person(s) in %d dealership(s) share a plain address (people created after the switch have none), so the unique plain index cannot be built again. Nothing was changed.',
+                        @People, @Dealerships);
+                    THROW 50161, @Message, 1;
+                END;
+                """);
+
             migrationBuilder.Sql("ALTER TABLE platform.[User] DROP CONSTRAINT DF_User_DisplayName;");
             migrationBuilder.Sql("ALTER TABLE platform.[User] DROP CONSTRAINT DF_User_Email;");
 

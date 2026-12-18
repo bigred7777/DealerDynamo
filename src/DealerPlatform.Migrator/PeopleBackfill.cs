@@ -143,6 +143,28 @@ public static class PeopleBackfill
         public Result Result { get; } = result;
     }
 
+    /// <summary>
+    /// Task 7 review I1: invitations <c>012_invite_fingerprint_fill.sql</c> cannot give a fingerprint and does not delete, so the account half of
+    /// step (c) would fail on them after the platform half committed: <see cref="NoDealership"/> whose <c>TenantId</c> is no dealership, and
+    /// <see cref="NoPeople"/> whose person is gone in a dealership with no person at all (012 deletes orphans only where people are visible).
+    /// </summary>
+    public sealed record UnresolvableInvitations(int NoDealership, int NoPeople)
+    {
+        public int Total => NoDealership + NoPeople;
+    }
+
+    /// <summary>
+    /// Task 7 review I1: invitations of a database before step (c) that step (c) cannot resolve were found, so the migrator applied nothing
+    /// (exit code 5). Counts only.
+    /// </summary>
+    public sealed class InvitationsUnresolvableException(UnresolvableInvitations found) : InvalidOperationException(
+        $"Rollout step (c) of people data encryption was not applied: {found.Total} invitation(s) can never be matched to a person "
+        + $"({found.NoDealership} of no existing dealership, {found.NoPeople} of a person who no longer exists in a dealership that has no people). "
+        + "Nothing was changed. Delete them by hand and run the migrator again.")
+    {
+        public UnresolvableInvitations Found { get; } = found;
+    }
+
     /// <summary>The application's People lock of a dealership (<c>AdminEndpoints.PeopleLockResource</c>, restated: the migrator does not reference the API).</summary>
     public static string PeopleLockResource(Guid tenantId) => $"platform.People:{tenantId:N}";
 
@@ -250,6 +272,54 @@ public static class PeopleBackfill
         {
             return KeyProbe.Broken;
         }
+    }
+
+    /// <summary>
+    /// Read only (Task 7 review I1): the invitations without a fingerprint that <c>012_invite_fingerprint_fill.sql</c> could neither fill nor
+    /// delete (see <see cref="UnresolvableInvitations"/>). Visits each dealership with its id in SESSION_CONTEXT, as 012 does. Zero when
+    /// <c>[identity].Invite</c> does not exist yet.
+    /// </summary>
+    public static async Task<UnresolvableInvitations> UnresolvableInvitationsAsync(string adminConnectionString, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(adminConnectionString);
+        await using var conn = new SqlConnection(adminConnectionString);
+        await conn.OpenAsync(ct);
+        if (await ScalarAsync(conn, null, "SELECT OBJECT_ID(N'[identity].Invite', N'U')", ct) is null
+            || await ScalarAsync(conn, null, "SELECT OBJECT_ID(N'platform.[User]', N'U')", ct) is null)
+            return new UnresolvableInvitations(0, 0);
+        // Before step (a) the invitation has no fingerprint column: every invitation is one 012 would visit.
+        var withoutFingerprint = await ScalarAsync(conn, null, "SELECT COL_LENGTH(N'identity.Invite', N'EmailFingerprint')", ct) is null
+            ? "1 = 1"
+            : "EmailFingerprint IS NULL";
+        var byDealership = await QueryAsync(conn, null,
+            $"SELECT TenantId, COUNT(*) FROM [identity].Invite WHERE {withoutFingerprint} GROUP BY TenantId", ct, r => (TenantId: r.GetGuid(0), Count: r.GetInt32(1)));
+        if (byDealership.Count == 0)
+            return new UnresolvableInvitations(0, 0);
+
+        var tenants = (await TenantsAsync(adminConnectionString, ct)).ToHashSet();
+        int noDealership = 0, noPeople = 0;
+        try
+        {
+            foreach (var (tenantId, count) in byDealership)
+            {
+                if (!tenants.Contains(tenantId))
+                {
+                    noDealership += count;
+                    continue;
+                }
+
+                await SetTenantAsync(conn, null, tenantId, ct);
+                if ((int)(await ScalarAsync(conn, null,
+                        "SELECT CASE WHEN EXISTS (SELECT 1 FROM platform.[User] WHERE TenantId = @t) THEN 1 ELSE 0 END", ct, ("@t", tenantId)))! == 0)
+                    noPeople += count;
+            }
+        }
+        finally
+        {
+            await ClearTenantAsync(conn);
+        }
+
+        return new UnresolvableInvitations(noDealership, noPeople);
     }
 
     // ---------------------------------------------------------------- the run
