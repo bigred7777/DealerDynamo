@@ -110,12 +110,8 @@ namespace DealerPlatform.Identity.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
-                    b.Property<string>("Email")
-                        .IsRequired()
-                        .HasMaxLength(320)
-                        .HasColumnType("nvarchar(320)");
-
                     b.Property<byte[]>("EmailFingerprint")
+                        .IsRequired()
                         .HasColumnType("binary(32)");
 
                     b.Property<DateTime>("ExpiresAt")

@@ -280,8 +280,9 @@ on it, and the server refuses them under impersonation anyway.
 - A person needs Administrator, or at least one role at one store. Administrator gives Group Admin at every store; switching it off
   removes it everywhere.
 - Name: 1 to 100 characters after trimming, with no hidden or control characters (the zero-width joiners some Persian and Indic names
-  need are allowed). Address: trimmed, at most 254 bytes in UTF-8, one plain mailbox, compared without regard to case; unique within the
-  dealership. Nothing is said about other dealerships: an address that already has an account elsewhere can be invited, and the person
+  need are allowed). Address: trimmed, at most 254 bytes in UTF-8, one plain mailbox; unique within the dealership. Two addresses are the
+  same when they are equal after removing surrounding spaces, Unicode form C and upper case (the address fingerprint; people data
+  encryption, [people-data-encryption.md](people-data-encryption.md) section 9 lists the spellings that changed side). Nothing is said about other dealerships: an address that already has an account elsewhere can be invited, and the person
   is told on the acceptance page that the address already has an account (the invitation stays unaccepted).
 - The invitation lasts 7 days, works once, and only the newest link works. The token is never returned by an endpoint, logged or
   audited.
@@ -323,8 +324,9 @@ that cannot be read at all (a missing or malformed JSON body, or a value of the 
 is not the dealer's (another dealer's person looks exactly like one that does not exist). 409 `person-address-in-use` (with `personId`),
 `cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending an invitation to someone who has joined),
 `person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send again: the new invitation stands, its email
-failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People lock was not granted within 10 seconds, or after
-three deadlocks in a row. A reset: 409 `person-not-joined` or `cannot-change-yourself`, 429 over the reset limit. Staff writes also: 409
+failed; when the person's address cannot be decrypted it was not sent and is not counted). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People lock was not granted within 10 seconds, after
+three deadlocks in a row, or when the key-encryption key cannot be reached (or, for an invitation, the dealership's address fingerprint
+key cannot be used). A reset: 409 `person-not-joined` or `cannot-change-yourself`, 429 over the reset limit. Staff writes also: 409
 `tenant-closed` (the dealer is Closed), `person-not-active` (making an Invited or Deactivated person, or a withdrawn invitation, an
 administrator), `person-address-in-use` (with no `personId`: it never says who has the address), `conflict` (the dealership has no
 administrator role), `person-not-joined` (a reset); 404 for an unknown dealer or person; for `resendInvite`, 409 when the person is no
@@ -340,8 +342,8 @@ row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`, `Ops:ResetTwoFactor`) h
 History does not show. A staff re-send is recorded as `Ops:ResendInvite`, with the operator's account id in its data and no reason, which
 History shows as "DealerDynamo staff sent {name}'s invitation again". The People History
 rows hold ids, role names and the Administrator flag. The ordinary change rows for the person and their roles (written for every audited
-record) hold the address, the name and, once the person has joined, their sign-in account's subject id, as for any other record, and are
-not shown in History. No token is ever audited. History shows the person's current name.
+record) are not shown in History; for the person they hold only the markers `<set>`, `<changed>` or `<cleared>` for the address, the name
+and the sign-in account's subject id, never the values (people data encryption: rows written before it were rewritten so). No token is ever audited. History shows the person's current name.
 
 **Account emails.** Invitations go through the same sender as the staff console's (section 8, "Account emails"): in development to the
 mail folder, elsewhere through the platform's own SendGrid account. A two-factor reset and being made an administrator by staff each send
@@ -353,6 +355,7 @@ the ids and the error type only.
 **What is not tested.**
 
 - A real email provider: invitations have only ever been sent to the development mail folder or to a stand-in for SendGrid.
+- A live Azure Key Vault behind the encrypted names and addresses (the tests use an offline stand-in).
 - A production proxy in front of the API, and more than one API instance (the People lock and the hourly limit are meant to hold across
   instances, through SQL Server and Redis, but this has not been run).
 - Three deadlocks in a row answering 503 (the retry itself is tested). An invitation being accepted at the same moment as a People change
@@ -379,6 +382,16 @@ the ids and the error type only.
   role; there is no role editor) counts as already an administrator: "Make administrator" answers `alreadyAdministrator: true` and does
   not give them Group Admin.
 - The dealer's own Administrator checkbox sends the person no notice; only staff making someone an administrator does.
+
+**Names and addresses at rest.** A person's name and address are stored only encrypted under the dealership's own data key, with a
+keyed fingerprint of the address for uniqueness ([people-data-encryption.md](people-data-encryption.md)). Staff see what they saw before
+(names, never an address). A person whose name cannot be decrypted (a damaged or lost key row) shows as "Name unavailable" in every list,
+History included; an email to them is reported as not sent. While the key-encryption key cannot be reached, a request that needs a key
+not already cached answers 503 `service-unavailable`; the page header (`/api/me`) shows "Name unavailable" instead of failing, and so does
+the staff console's dealer page for the administrators waiting to join. A list that shows names only decrypts the name only, so a person
+whose stored address alone is damaged keeps their name there. A "Send again" to a person whose address cannot be decrypted is reported as
+not sent and does not count toward the hourly limit. The staff console's lists are in the application's name order (names with a hyphen or an apostrophe can move); the dealer's People page sorts in
+the browser.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
 a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a
@@ -762,7 +775,7 @@ live, check these with real provider accounts (some items need only a test deale
           - `The invitation email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error)
           - `The {Notice} security notice of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error; the change stands and
             the screen said the email could not be sent)
-          - `Account email of kind {Kind} to a recipient at {RecipientDomain} was not sent ({Code}, {ExceptionType}).` (Warning, from the
+          - `Account email of kind {Kind} was not sent ({Code}, {ExceptionType}).` (Warning, from the
             SendGrid sender; a code of `sendgrid-http-401` or `sendgrid-http-403` means the key is wrong, revoked or lacks Mail Send)
           - `An account email of kind {Kind} was dropped: the API is shutting down.` (Warning, expected around a deploy)
         - A dealer who keeps seeing "the email could not be sent" is told (in their guide) to contact DealerDynamo: look for the lines above.

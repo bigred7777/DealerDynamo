@@ -43,10 +43,38 @@ public class SeedTests(SqlServerFixture sql)
         Assert.Equal(perms.Count, adminPerms);
     }
 
+    private async Task SeedAsync()
+    {
+        await using var people = TestPeople.Migrator(sql);
+        await DevSeed.RunAsync(sql.AdminConnectionString, people);
+    }
+
+    [Fact]
+    public async Task Seeded_people_are_stored_encrypted_only()
+    {
+        await SeedAsync();
+        await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
+        var directory = TestPeople.Directory(sql);
+        var seeded = (await directory.AllAsync(db, default)).Where(p => p.Email.EndsWith("@demo.example.test", StringComparison.Ordinal)).ToList();
+        Assert.Equal(TemplateCodes.Length, seeded.Count);
+        foreach (var person in seeded)
+        {
+            // Readable by a host on the same key (the API's), with the fingerprint of its address.
+            Assert.True(person.Readable, person.Id.ToString());
+            Assert.StartsWith("Demo ", person.DisplayName, StringComparison.Ordinal);
+            var user = await db.Set<User>().AsNoTracking().SingleAsync(u => u.Id == person.Id);
+            Assert.Equal(user.EmailFingerprint, await TestPeople.Fingerprints(sql).OfAsync(DevSeed.DemoTenantId, person.Email, default));
+        }
+
+        // People data encryption: no plain columns at all (rollout step (d), Task 8).
+        Assert.Equal(0, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(N'platform.[User]') AND name IN (N'Email', N'DisplayName')"))!);
+    }
+
     [Fact]
     public async Task Dev_seed_tenant_has_provisioned_roles()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
         var roles = await db.Set<Role>().Select(r => r.TemplateCode).ToListAsync();
         Assert.All(TemplateCodes, c => Assert.Contains(c, roles));
@@ -61,8 +89,8 @@ public class SeedTests(SqlServerFixture sql)
     [Fact]
     public async Task Dev_seed_runs_twice_without_error()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
+        await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
         Assert.Equal(1, await db.Set<AccountingCompany>().CountAsync());
         Assert.Equal(2, await db.Set<Rooftop>().CountAsync());
@@ -74,7 +102,7 @@ public class SeedTests(SqlServerFixture sql)
     [Fact]
     public async Task Dev_seed_site_domain_is_verified_through_the_platform_procedure_and_routed()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
         var row = Assert.Single(await Db.QueryAsync(sql.AdminConnectionString,
             "SELECT TenantId FROM web.HostnameRoute WHERE Hostname = N'demo-auto-group.example.test'"));
         Assert.Equal(DevSeed.DemoTenantId, row[0]);
@@ -83,7 +111,7 @@ public class SeedTests(SqlServerFixture sql)
     [Fact]
     public async Task Dev_seed_trial_balance_is_zero()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
         var balances = await db.Set<AccountBalance>().ToListAsync();
         Assert.NotEmpty(balances);

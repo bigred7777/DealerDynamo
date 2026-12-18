@@ -1,19 +1,35 @@
 using System.Buffers.Text;
 using System.Data;
 using System.Security.Cryptography;
+using DealerPlatform.Data;
+using DealerPlatform.Security.People;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace DealerPlatform.Identity;
 
 /// <summary>
-/// Turns an invite into an account. Runs on the dp_identity connection (<see cref="AccountsDbContext"/>): finds the invite by the
-/// SHA-256 of the token, creates the <see cref="IdentityAccount"/> (address from the invite, confirmed because following the
-/// emailed link proves it), then links it with <c>platform.usp_AcceptInviteLink</c>, all in one transaction: if linking fails the
-/// account is rolled back. A deadlock runs it once more from the start (<see cref="Attempts"/>).
+/// Turns an invite into an account. Each attempt:
+/// <list type="number">
+/// <item>finds the invite by the SHA-256 of the token on the dp_identity connection (<see cref="AccountsDbContext"/>), without a lock;</item>
+/// <item>reads the invited person through the people directory on a context of the invite's dealership (<paramref name="dealerships"/>, the
+/// app login: dp_identity cannot read <c>platform.User</c>) and the fingerprint of their address (<see cref="PeopleFingerprints.TryOfAsync"/>:
+/// never creates a key; null only when the dealership has no fingerprint key, which after rollout step (c) can only end in 50046, an
+/// invalid invitation). Both happen before the transaction opens, so the identity transaction never
+/// waits on a People write from application code (a People write holds the person and then waits on the invite);</item>
+/// <item>then, in one transaction: the invite again <c>WITH (UPDLOCK)</c>, the <see cref="IdentityAccount"/> with the person's address
+/// (confirmed: following the emailed link proves it), and <c>platform.usp_AcceptInviteLinkV2</c> given the fingerprint, which links it. If
+/// linking fails the account is rolled back.</item>
+/// </list>
+/// A person who is missing or whose stored values do not decrypt (or whose dealership's fingerprint key does not unwrap) answers
+/// <see cref="InviteAcceptanceStatus.InvalidInvite"/> and creates nothing. A deadlock runs it once more from the start (<see cref="Attempts"/>).
+/// An unreachable key-encryption key propagates (the API answers 503; the invite stays usable). Logs carry ids only.
 /// </summary>
-public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAccount> users, TimeProvider time)
+public sealed partial class InviteService(
+    AccountsDbContext db, UserManager<IdentityAccount> users, TimeProvider time, Func<Guid, PlatformDbContext> dealerships, PeopleDirectory people,
+    PeopleFingerprints fingerprints, ILogger<InviteService> log)
 {
     private const int InvalidInviteError = 50046;
 
@@ -50,26 +66,40 @@ public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAcco
         }
     }
 
-    private static bool IsDeadlock(Exception e) =>
-        e is SqlException { Number: DeadlockError } || e.InnerException is SqlException { Number: DeadlockError };
+    /// <summary>A deadlock victim (1205) anywhere in the chain: under an EF Core save the execution strategy wraps it twice.</summary>
+    private static bool IsDeadlock(Exception e)
+    {
+        for (Exception? x = e; x is not null; x = x.InnerException)
+            if (x is SqlException { Number: DeadlockError })
+                return true;
+        return false;
+    }
 
     private async Task<InviteAcceptance> AcceptOnceAsync(byte[] hash, string password, CancellationToken ct)
     {
         var now = time.GetUtcNow().UtcDateTime;
         try
         {
+            // The invite without a lock, then the person and the fingerprint, all before the transaction.
+            var found = await db.Invites.AsNoTracking().Where(i => i.TokenHash == hash)
+                .Select(i => new { i.Id, i.TenantId, i.UserId, i.UsedAt, i.ExpiresAt }).SingleOrDefaultAsync(ct);
+            if (found is null || found.UsedAt is not null || found.ExpiresAt <= now)
+                return InviteAcceptance.Failed(InviteAcceptanceStatus.InvalidInvite);
+            if (await InviteeAsync(found.Id, found.TenantId, found.UserId, ct) is not { } invitee)
+                return InviteAcceptance.Failed(InviteAcceptanceStatus.InvalidInvite);
+
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
 
             // UPDLOCK: a concurrent accept of the same token waits here, then sees it used.
             var invite = await db.Invites.FromSql($"SELECT * FROM [identity].Invite WITH (UPDLOCK, ROWLOCK) WHERE TokenHash = {hash}")
                 .AsNoTracking().SingleOrDefaultAsync(ct);
-            if (invite is null || invite.UsedAt is not null || invite.ExpiresAt <= now)
+            if (invite is null || invite.UsedAt is not null || invite.ExpiresAt <= now || invite.Id != found.Id)
                 return InviteAcceptance.Failed(InviteAcceptanceStatus.InvalidInvite);
 
             var account = new IdentityAccount
             {
-                UserName = invite.Email,
-                Email = invite.Email,
+                UserName = invitee.Email,
+                Email = invitee.Email,
                 EmailConfirmed = true,
                 CreatedAt = now,
             };
@@ -82,7 +112,10 @@ public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAcco
 
             // Pins the invite's tenant in SESSION_CONTEXT (read-only) on this connection. EF closes the connection when the
             // transaction ends, and SqlClient resets session context before the pooled connection is used again.
-            await db.Database.ExecuteSqlAsync($"EXEC platform.usp_AcceptInviteLink @InviteId = {invite.Id}, @AccountId = {account.Id}", ct);
+            // The procedure requires the invitation's and the person's fingerprint to be the account address's (people data encryption Task 7).
+            var fingerprint = new SqlParameter("@EmailFingerprint", SqlDbType.Binary, PeopleFingerprints.Size) { Value = (object?)invitee.Fingerprint ?? DBNull.Value };
+            await db.Database.ExecuteSqlRawAsync("EXEC platform.usp_AcceptInviteLinkV2 @InviteId = @InviteId, @AccountId = @AccountId, @EmailFingerprint = @EmailFingerprint",
+                [new SqlParameter("@InviteId", invite.Id), new SqlParameter("@AccountId", account.Id), fingerprint], ct);
             await tx.CommitAsync(ct);
             return InviteAcceptance.Accepted(account.Id);
         }
@@ -102,6 +135,38 @@ public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAcco
             await db.Database.CloseConnectionAsync();
         }
     }
+
+    private sealed record Invitee(string Email, byte[]? Fingerprint);
+
+    /// <summary>
+    /// The invited person's address (through the people directory, on a context of their dealership) and its fingerprint, or null when the
+    /// person is missing or cannot be read: their stored values do not decrypt, the dealership's fingerprint key does not unwrap, or the
+    /// address has no fingerprint. Writes nothing.
+    /// </summary>
+    private async Task<Invitee?> InviteeAsync(Guid inviteId, Guid tenantId, Guid userId, CancellationToken ct)
+    {
+        try
+        {
+            Person? person;
+            await using (var dealership = dealerships(tenantId))
+                person = await people.PersonOfAsync(dealership, userId, ct);
+            if (person is null || !person.Readable)
+            {
+                LogInviteeUnusable(log, inviteId, userId, tenantId, person is null ? "missing" : "unreadable");
+                return null;
+            }
+
+            return new Invitee(person.Email, await fingerprints.TryOfAsync(tenantId, person.Email, ct));
+        }
+        catch (Exception e) when (e is CryptographicException or ArgumentException)
+        {
+            LogInviteeUnusable(log, inviteId, userId, tenantId, e.GetType().Name);
+            return null;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Invite {InviteId} of user {UserId} in tenant {TenantId} not accepted: the person cannot be used ({Reason})")]
+    private static partial void LogInviteeUnusable(ILogger logger, Guid inviteId, Guid userId, Guid tenantId, string reason);
 
     /// <summary>
     /// Only password-policy failures are the invitee's to fix with another password. A duplicate address is <see cref="InviteAcceptanceStatus.EmailInUse"/>;

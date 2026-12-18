@@ -6,6 +6,7 @@ using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Showroom;
@@ -30,7 +31,7 @@ public sealed record BoardVisit(
 /// </para>
 /// </summary>
 public sealed class ShowroomService(
-    PlatformDbContext db, OpportunityService opportunities, CustomerService customers, RooftopClock clock, TimeProvider time)
+    PlatformDbContext db, OpportunityService opportunities, CustomerService customers, RooftopClock clock, TimeProvider time, PeopleDirectory directory)
 {
     public const int MaxOutcomeLength = 200;
     public const string CustomerSource = "Showroom";
@@ -217,8 +218,9 @@ public sealed class ShowroomService(
         var userIds = visits.Where(v => v.SalespersonId is not null).Select(v => v.SalespersonId!.Value).Distinct().ToList();
         var names = await db.Set<Customer>().AsNoTracking().Where(c => customerIds.Contains(c.Id))
             .Select(c => new { c.Id, c.FirstName, c.LastName, c.CompanyName }).ToDictionaryAsync(c => c.Id, ct);
-        var people = await db.Set<User>().AsNoTracking().Where(u => userIds.Contains(u.Id))
-            .Select(u => new { u.Id, u.DisplayName }).ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
+        // Salespeople's names through the people directory, one read for the board (none when no visit has a salesperson); an unreachable
+        // key-encryption key (past the key cache) answers 503 through the global handler; accepted.
+        var people = userIds.Count == 0 ? new Dictionary<Guid, string>() : await directory.NamesOfAsync(db, userIds, ct);
 
         return [.. visits.Select(v =>
         {

@@ -6,6 +6,10 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
+    <!-- DataKeyStore.Waiting: the single-flight tests see every caller of a burst join before the key-encryption key answers. -->
+    <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Data/DealerPlatform.Data.csproj" />
   </ItemGroup>
 </Project>

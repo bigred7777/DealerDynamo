@@ -1,8 +1,9 @@
 # Azure Key Vault: the key-encryption key (KEK)
 
 DealerPlatform encrypts sensitive fields with per-tenant data keys (DEKs, `platform.TenantDataKey`, scope `tenant:{id:N}`), and
-encrypts the ASP.NET Core Data Protection key ring (`identity.DataProtectionKey`, scope `dataprotection`). Both kinds of key are
-stored only in wrapped form. In production they are wrapped by an RSA key held in Azure Key Vault. The private key never
+encrypts the ASP.NET Core Data Protection key ring (`identity.DataProtectionKey`, scope `dataprotection`). Each dealership also has a
+fingerprint key for its people's addresses (`platform.TenantFingerprintKey`, scope `tenant-fingerprint:{id:N}`,
+[people-data-encryption.md](people-data-encryption.md)). All of these keys are stored only in wrapped form. In production they are wrapped by an RSA key held in Azure Key Vault. The private key never
 leaves Key Vault, and an unwrapped data key never leaves the process.
 
 Code: `src/DealerPlatform.Security/Encryption/` (`AzureKeyVaultKeyEncryptionKeyProvider`, `IKeyVaultKeyClient`,
@@ -81,6 +82,13 @@ secrets) to a random base64 32-byte key, for example `openssl rand -base64 32`. 
 trip: it resolves the current version, then wraps and unwraps a throw-away key. A missing setting, an unreachable vault, a
 missing role assignment or a missing key exits with code 3, and nothing is changed.
 
+People data encryption ([people-data-encryption.md](people-data-encryption.md)) makes the key a go-live requirement of the migrator
+itself, with the same settings and the same live check. It needs them while any dealership person is not converted yet, for the run that
+applies rollout step (c) on a database with people (it checks every converted person against the plain columns first), for the run that
+removes the plain name and address columns (rollout step (d), given `--remove-plain-people`, which verifies every person first), for
+`--verify-people` and for `--seed-dev`. Without a usable key it exits with code 4 (2 for `--seed-dev`) and changes nothing. After step
+(c), a run without `--remove-plain-people` needs no key; once step (d) is applied, no ordinary migrator run does.
+
 ## Vault setup (required)
 
 1. **Soft-delete and purge protection ON.** Purge protection is required: a purged KEK makes every tenant's encrypted data and
@@ -120,18 +128,49 @@ az role assignment create --assignee <app-identity-object-id> --role "Key Vault 
 A disabled version cannot unwrap; Key Vault answers 403, and the app reports it as "KEK unavailable". A deleted version cannot
 unwrap at all. Before disabling a version, confirm that nothing references it.
 
-Find the referenced versions. Run these with a login that can read every tenant's rows; the tenant filter hides other tenants
-from `dp_app`.
+Find the referenced versions. The dealerships' key rows (data keys and the people fingerprint keys of
+[people-data-encryption.md](people-data-encryption.md)) are under row-level security, which hides every row from a session without a
+dealership in `SESSION_CONTEXT`, whatever the login. So the query visits each dealership, with the dealership list read as a temporary
+member of `dp_platform` inside a transaction that is rolled back. Read only; run it as the database owner with `sqlcmd -I`.
 
 ```sql
--- Tenant data keys, active and retired: both still decrypt data.
-SELECT KekId, COUNT(*) AS Keys FROM platform.TenantDataKey GROUP BY KekId;
+SET NOCOUNT ON;
+DECLARE @Tenants TABLE (Id uniqueidentifier NOT NULL PRIMARY KEY);
+BEGIN TRANSACTION;
+CREATE USER [dp_runbook_tenant_list] WITHOUT LOGIN;
+ALTER ROLE dp_platform ADD MEMBER [dp_runbook_tenant_list];
+EXECUTE AS USER = N'dp_runbook_tenant_list';
+INSERT @Tenants (Id) SELECT Id FROM platform.Tenant;
+REVERT;
+ROLLBACK TRANSACTION;  -- the table variable keeps its rows; the temporary user is gone
+
+-- Tenant data keys (active and retired: both still decrypt data) and fingerprint keys.
+DECLARE @Versions TABLE (Kind nvarchar(20) NOT NULL, KekId nvarchar(400) NOT NULL, Keys int NOT NULL);
+DECLARE @T uniqueidentifier;
+DECLARE dealerships CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM @Tenants;
+OPEN dealerships;
+FETCH NEXT FROM dealerships INTO @T;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    EXEC sys.sp_set_session_context @key = N'TenantId', @value = @T;
+    INSERT @Versions SELECT N'data key', KekId, COUNT(*) FROM platform.TenantDataKey WHERE TenantId = @T GROUP BY KekId;
+    INSERT @Versions SELECT N'fingerprint key', KekId, COUNT(*) FROM platform.TenantFingerprintKey WHERE TenantId = @T GROUP BY KekId;
+    FETCH NEXT FROM dealerships INTO @T;
+END;
+CLOSE dealerships;
+DEALLOCATE dealerships;
+EXEC sys.sp_set_session_context @key = N'TenantId', @value = NULL;
+SELECT Kind, KekId, SUM(Keys) AS Keys FROM @Versions GROUP BY Kind, KekId ORDER BY Kind, KekId;
 
 -- Data Protection key ring (every stored key, including expired ones, may still be needed to read old payloads).
-SELECT CAST(Xml AS xml).value('(//kekId)[1]', 'nvarchar(400)') AS KekId, COUNT(*) AS Keys
-FROM identity.DataProtectionKey
-GROUP BY CAST(Xml AS xml).value('(//kekId)[1]', 'nvarchar(400)');
+SELECT k.KekId, COUNT(*) AS Keys
+FROM [identity].DataProtectionKey d
+CROSS APPLY (SELECT CAST(d.Xml AS xml).value('(//kekId)[1]', 'nvarchar(400)') AS KekId) k
+GROUP BY k.KekId;
 ```
+
+Key rows of a dealership that never existed (left by a failed "create dealer") are not listed by this query: `--verify-people` counts
+them. They are wrapped under a version too; treat a count above 0 as "some version may still be referenced".
 
 Retiring a version therefore needs a re-wrap first: unwrap with the old version and wrap with the current one. No re-wrap tool
 exists yet, and **none is needed now: there is no production data yet**. Every key will be wrapped by Key Vault from the first

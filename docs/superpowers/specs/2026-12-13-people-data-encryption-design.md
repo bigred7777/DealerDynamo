@@ -89,3 +89,71 @@ conventions bind (frozen SQL never edited: procedures change through new repeata
 CRM customer contact data is still plain text. A database administrator who also holds the vault key can read everything.
 Fingerprints let someone with database access test whether a guessed address exists only if they also hold the fingerprint key.
 Name search is exact-substring in the application, not indexed.
+
+## 8. As built (18 Dec 2026)
+
+Built by the plan `docs/superpowers/plans/2026-12-14-people-data-encryption.md` (Tasks 1 to 9, decisions D1 to D15). The operator's
+runbook is `docs/operations/people-data-encryption.md`. Where the build differs from the calls above or from the plan's decisions:
+
+- **E1, D1.** `IdentityProviderSubject` is not encrypted; the change log holds markers for it. `identity.Account` (every person's sign-in
+  address, protected deterministically under the platform's personal-data key ring) is unchanged.
+- **E2, D2, D3.** The fingerprint key is a random key per dealership in `platform.TenantFingerprintKey`, wrapped by the key-encryption
+  key; normalisation is Trim, Unicode form C, `ToUpperInvariant`. No tool rotates or replaces a fingerprint key (the runbook says what one
+  must do). Hosts without ICU are refused (API and Workers at start-up, the migrator with exit code 4).
+- **E3.** Besides the people core, `AuditSettings.cs` names the encrypted columns (to map them to audit markers) and reads no value.
+- **E5.** Step (c) fills invitation fingerprints (D11) and deletes invitations that could never be accepted: those whose person is gone,
+  and unused ones whose address no longer matches the person's. Invitations step (c) could never resolve stop the migrator before anything
+  changes (exit code 5).
+- **E7.** After step (c) the audit interceptor maps `EmailFingerprint` to `Email` and `DisplayNameEncrypted` to `DisplayName`, as markers.
+  The rewrite of old rows (step (d)) cannot see rows of a dealership missing from `platform.Tenant` (row-level security); it prints their
+  number.
+- **E9.** On a database with people, step (d) is applied only when, at the start of a migrator run, the operator passed
+  `--remove-plain-people`, a completion marker is recorded (`platform.MigratorMarker`, written as the very last action of an earlier run
+  that exited 0 with step (c) applied in full), step (c) is applied in full (the platform migration, the account migration, and the
+  superseded `usp_CreateInvite` refusing), and the read-only verification of every person with the key is clean (final review, 18 Dec 2026,
+  replacing "the next run applies step (d)"). Otherwise the run holds step (d) and every later migration of both chains back, names the
+  switch and succeeds; `--create-operator` and `--seed-dev` migrate under the same rule. A database without people goes through in one run.
+  The run that applies step (c) on a database with people needs a usable key (its drift check is the last comparison with the plain
+  columns). The migrator never migrates to a target below an applied migration, so it never runs a `Down`. D12: three tables are rebuilt
+  (`platform.User`, `platform.AuditLog`, `identity.Invite`), online where the engine allows it, each by its own command. The plain columns
+  are dropped with a 3 s lock timeout per attempt, five attempts.
+- **E10.** The migrator also needs the key-encryption key for `--verify-people`, for the run that applies step (c) on a database with people,
+  and for the run that applies step (d). Exit codes: 4 (key unusable, nothing changed), 5 (incomplete or not clean; where it stops is safe;
+  the verification also counts people of a dealership missing from `platform.Tenant`), 6 (any other failure, printed without its message).
+  A collation other than `SQL_Latin1_General_CP1_CI_AS` is a warning only. The migrations' statement timeout is a setting
+  (`DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS`, default 7200 s). SQL
+  errors 50160 (not converted), 50161 (Down refused), 50162 (superseded procedures), 50163 and 50164 (step (d) out of order).
+- **Start-up check (not in the design).** From step (c) on, the API and the Workers refuse to start on a database where step (c) is not
+  applied in full or no migrator run has completed since (the completion marker; `dp_app` may read it, never write it).
+- **Decrypt failures (D10).** A row that does not decrypt shows "Name unavailable"; an email to that person is reported as not sent; a
+  customer message using that salesperson's fields is refused. An unreachable key-encryption key answers 503, except `/api/me`, which shows
+  "Name unavailable" instead (so a vault outage does not lock every dealer out), and so does the staff console's dealer page for the
+  administrators waiting to join. After one such failure a process answers at once for 10 seconds for data keys under that key-encryption
+  key version (not for fingerprint keys), then lets one request at a time ask again. A data key that does not work is remembered for 10
+  seconds too. Screens that show names decrypt the name only.
+- **E4, D13.** Names are ordered by invariant culture ignoring case, then ordinal, then id: names with a hyphen or an apostrophe, and names
+  differing only in case, sort differently from the old SQL order (recorded in `NameOrderVectorTests`); the dealer's People page sorts in the
+  browser.
+- **E11.** Listing 200 people decrypts in a median of about 1.3 ms on the test machine (limit 50 ms).
+
+Recorded accepted differences between the old rule (the unique index under `SQL_Latin1_General_CP1_CI_AS`) and the fingerprint
+(`AcceptedDifferences` in `PeopleFingerprintTests`, vectors in `AddressIndexVectors`):
+
+| Pair | Old index | Fingerprint |
+|---|---|---|
+| surrounding spaces | different | same |
+| full-width and ordinary Latin letters | same | different |
+| sharp s and ss | same | different |
+| micro sign and Greek mu | different | same |
+| long s and s | different | same |
+| Kelvin sign and K | different | same |
+| Ohm sign and Greek capital omega | different | same |
+| CJK compatibility ideograph and its unified ideograph | different | same |
+| Greek ano teleia and middle dot | different | same |
+
+The application's own look-up before this work also called a dotless i and i the same; the fingerprint calls them different. Pairs the
+fingerprint calls the same could collide in the backfill: they were left unconverted and reported by id (none were found on the
+development database).
+
+Not verified: Azure SQL Database itself, a live Key Vault, more than one instance, and durations at production size (the runbook,
+section 10).

@@ -20,19 +20,36 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// Caching: unwrapped keys are cached in this process, per (tenant, key id), for <see cref="CacheLifetime"/>; the tenant's active
 /// key id is cached for the same window and dropped on a local <see cref="RotateAsync"/>. A rotation made by another process is
 /// therefore picked up within ten minutes, and until then this process keeps encrypting under the just-retired key, which stays
-/// valid for decryption. Expired or replaced entries are zeroed. A key is only ever handed out through <see cref="KeyOperation{T}"/>,
+/// valid for decryption. Expired or replaced entries are zeroed, and so is a key whose shared load finishes after <see cref="Dispose"/>. A key is only ever handed out through <see cref="KeyOperation{T}"/>,
 /// under a read lock that eviction takes exclusively, so key bytes are never zeroed while in use.
 /// </para>
 /// <para>Each operation uses its own short-lived, tenant-scoped context (own connection), independent of any caller transaction.</para>
 /// <para>
 /// KEK failures: only a successful unwrap is cached. A <see cref="CryptographicException"/> from the KEK (unknown KEK, not
 /// authentic) and a <see cref="KeyEncryptionUnavailableException"/> (KMS unreachable, throttled, refused) both propagate to the
-/// caller and leave the cache untouched, so the next call asks the KEK again: an outage is never remembered as a bad key.
+/// caller and leave the cache untouched: an outage is never remembered as a bad key. Callers that need the same key at the same moment
+/// share one load (single flight: per tenant and key id for a key, per tenant for the active key, including its first creation), so N
+/// simultaneous readers of a cold key make one KEK call between them, whether it succeeds or fails; a caller that is cancelled stops
+/// waiting, and the shared load goes on for the others. An unreachable KEK is then remembered for <see cref="UnavailableWindow"/> only
+/// (people data encryption, Task 5), per key-encryption key id (final review A I1: the KEK version that wrapped the key being unwrapped;
+/// one fixed entry for wraps, which always use the current version), so one refused version (a disabled one answers 403, which the provider
+/// reports as unavailable) never makes the dealerships whose keys another version wrapped fail. Within that window every later call that
+/// would need that KEK id fails fast with a new <see cref="KeyEncryptionUnavailableException"/> instead of asking it again. After the window
+/// (final review A I2) exactly one caller asks the KEK again while the failure is remembered; every other caller needing that KEK id fails
+/// fast until that probe returns, so a long outage costs one blocked thread per KEK id, not one per dealership with a cold key. A success
+/// forgets the failure. Cached keys keep working meanwhile. A data key that does not work (<see cref="DataKeyUnusableException"/>: a key id
+/// the tenant does not own, a wrapped key the KEK refuses) is remembered per (tenant, key id) for the same window (final review A m4), so a
+/// page of a dealership with a broken key costs one key-store round trip per window, not one per request. A key id this
+/// tenant does not own, or a wrapped key the KEK refuses as not authentic, surfaces as <see cref="DataKeyUnusableException"/> (a
+/// <see cref="CryptographicException"/>), so a caller can tell a key that does not work from one altered value.
 /// </para>
 /// </summary>
 public sealed class DataKeyStore : IDisposable
 {
     public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long a <see cref="KeyEncryptionUnavailableException"/> from the KEK is remembered before the KEK is asked again.</summary>
+    public static readonly TimeSpan UnavailableWindow = TimeSpan.FromSeconds(10);
     private const int DataKeySize = 32;
     private const int MaxAttempts = 4;
 
@@ -41,6 +58,21 @@ public sealed class DataKeyStore : IDisposable
     private readonly TimeProvider _clock;
     private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), CachedKey> _keys = new();
     private readonly ConcurrentDictionary<Guid, ActivePointer> _active = new();
+    private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), Lazy<Task<CachedKey>>> _loads = new();
+    private readonly ConcurrentDictionary<Guid, Lazy<Task<CachedKey>>> _activeLoads = new();
+    private int _waiting;
+
+    // Set by Dispose (Task 6 review m3): a shared load that finishes afterwards zeroes its key and caches nothing.
+    private volatile bool _disposed;
+
+    // Per key-encryption key id ("" for wraps): when the KEK was last found unreachable, and whether a caller is probing it again.
+    private readonly ConcurrentDictionary<string, KekGate> _kekGates = new(StringComparer.Ordinal);
+
+    // Final review A m4: (tenant, key id) found unusable, until when (UTC ticks).
+    private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), long> _unusable = new();
+
+    /// <summary>The fixed <see cref="_kekGates"/> entry of wraps (they always use the KEK's current version).</summary>
+    private const string WrapGate = "";
 
     /// <param name="contexts">Creates a context scoped to the given tenant (RLS applies); the store disposes each one.</param>
     public DataKeyStore(Func<Guid, PlatformDbContext> contexts, IKeyEncryptionKeyProvider kek, TimeProvider? clock = null)
@@ -76,7 +108,8 @@ public sealed class DataKeyStore : IDisposable
             var key = TryGetCached(tenantId, keyId) ?? await LoadAsync(tenantId, keyId, ct);
             if (key.TryUse(operation, out var result))
                 return result;
-            _keys.TryRemove((tenantId, keyId), out _);
+            // Final review A m2: the entry was disposed under us; remove that entry only (another thread may have cached a fresh one).
+            _keys.TryRemove(new KeyValuePair<(Guid, string), CachedKey>((tenantId, keyId), key));
         }
 
         throw new InvalidOperationException("Could not obtain the data key.");
@@ -142,6 +175,7 @@ public sealed class DataKeyStore : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         foreach (var key in _keys.Values)
             key.Dispose();
         _keys.Clear();
@@ -182,13 +216,29 @@ public sealed class DataKeyStore : IDisposable
     }
 
     /// <summary>Caches <paramref name="dek"/> (taking ownership). If another thread cached the same key first, ours is zeroed and theirs returned.</summary>
+    /// <exception cref="ObjectDisposedException">The store was disposed (a shared load that outlived it): the key is zeroed, nothing is cached.</exception>
     private CachedKey Put(Guid tenantId, string keyId, byte[] dek)
     {
+        if (_disposed)
+        {
+            CryptographicOperations.ZeroMemory(dek);
+            throw new ObjectDisposedException(nameof(DataKeyStore));
+        }
+
         Sweep();
         var entry = new CachedKey(keyId, dek, _clock.GetUtcNow() + CacheLifetime);
         var stored = _keys.GetOrAdd((tenantId, keyId), entry);
         if (!ReferenceEquals(stored, entry))
             entry.Dispose();
+        if (_disposed)
+        {
+            // Disposed while this was being added: Dispose may have cleared the table before the add. Final review A m1: zero the entry
+            // whether or not it is still in the table (Dispose is idempotent).
+            _keys.TryRemove(new KeyValuePair<(Guid, string), CachedKey>((tenantId, keyId), stored));
+            stored.Dispose();
+            throw new ObjectDisposedException(nameof(DataKeyStore));
+        }
+
         return stored;
     }
 
@@ -200,21 +250,100 @@ public sealed class DataKeyStore : IDisposable
                 key.Dispose();
     }
 
-    private async Task<CachedKey> LoadAsync(Guid tenantId, string keyId, CancellationToken ct)
+    /// <summary>How many callers are waiting for a shared load right now (tests: every caller of a burst has joined).</summary>
+    internal int Waiting => Volatile.Read(ref _waiting);
+
+    /// <summary>
+    /// Single flight: the load of <paramref name="key"/> already under way, or a new one; the caller waits for it until
+    /// <paramref name="ct"/> (the load itself is not cancelled by one caller, so the others still get it). The load leaves the table when it
+    /// ends, so a failure is not shared with callers that come afterwards (the KEK window decides for them).
+    /// </summary>
+    private async Task<CachedKey> SharedAsync<TKey>(ConcurrentDictionary<TKey, Lazy<Task<CachedKey>>> loads, TKey key, Func<Task<CachedKey>> load,
+        CancellationToken ct) where TKey : notnull
     {
+        Lazy<Task<CachedKey>>? mine = null;
+        mine = new Lazy<Task<CachedKey>>(() => RunAsync());
+        var flight = loads.GetOrAdd(key, mine);
+        Interlocked.Increment(ref _waiting);
+        try
+        {
+            return await flight.Value.WaitAsync(ct);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waiting);
+        }
+
+        async Task<CachedKey> RunAsync()
+        {
+            try
+            {
+                await Task.Yield(); // never run the load on the first caller's stack inside Lazy.Value
+                return await load();
+            }
+            finally
+            {
+                loads.TryRemove(new KeyValuePair<TKey, Lazy<Task<CachedKey>>>(key, mine!));
+            }
+        }
+    }
+
+    private Task<CachedKey> LoadAsync(Guid tenantId, string keyId, CancellationToken ct)
+    {
+        if (_unusable.TryGetValue((tenantId, keyId), out var until))
+        {
+            if (_clock.GetUtcNow().UtcTicks < until)
+                throw new DataKeyUnusableException();
+            _unusable.TryRemove(new KeyValuePair<(Guid, string), long>((tenantId, keyId), until));
+        }
+
+        return SharedAsync(_loads, (tenantId, keyId), () => LoadCoreAsync(tenantId, keyId), ct);
+    }
+
+    /// <summary>Final review A m4: remembers that (tenant, key id) does not work, for <see cref="UnavailableWindow"/>; expired entries are dropped.</summary>
+    private void RememberUnusable(Guid tenantId, string keyId)
+    {
+        var now = _clock.GetUtcNow().UtcTicks;
+        foreach (var (id, until) in _unusable)
+            if (until <= now)
+                _unusable.TryRemove(new KeyValuePair<(Guid, string), long>(id, until));
+        _unusable[(tenantId, keyId)] = now + UnavailableWindow.Ticks;
+    }
+
+    private async Task<CachedKey> LoadCoreAsync(Guid tenantId, string keyId)
+    {
+        var ct = CancellationToken.None; // shared by every waiter: one caller's cancellation does not end it
         await using var db = _contexts(tenantId);
         var row = await db.Set<TenantDataKey>().AsNoTracking()
             .Where(k => k.TenantId == tenantId && k.KeyId == keyId)
             .Select(k => new { k.WrappedKey, k.KekId })
             .FirstOrDefaultAsync(ct);
-        // Unknown to this tenant (another tenant's key id, or a made-up one): indistinguishable from a bad ciphertext.
+        // Unknown to this tenant (another tenant's key id, or a made-up one): to a caller, indistinguishable from a bad ciphertext.
         if (row is null)
-            throw new CryptographicException("The value could not be decrypted.");
-        return Put(tenantId, keyId, _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId)));
+        {
+            RememberUnusable(tenantId, keyId);
+            throw new DataKeyUnusableException();
+        }
+
+        byte[] dek;
+        try
+        {
+            dek = Kek(row.KekId, () => _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId)));
+        }
+        catch (CryptographicException e) when (e is not DataKeyUnusableException)
+        {
+            RememberUnusable(tenantId, keyId);
+            throw new DataKeyUnusableException(e);
+        }
+        return Put(tenantId, keyId, dek);
     }
 
-    private async Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct)
+    private Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct) =>
+        SharedAsync(_activeLoads, tenantId, () => LoadOrCreateActiveCoreAsync(tenantId), ct);
+
+    private async Task<CachedKey> LoadOrCreateActiveCoreAsync(Guid tenantId)
     {
+        var ct = CancellationToken.None; // shared by every waiter
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             string? activeId;
@@ -271,7 +400,7 @@ public sealed class DataKeyStore : IDisposable
         var now = _clock.GetUtcNow().UtcDateTime;
         var keyId = $"dek-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
         // The KEK id comes back with the wrap: under a KEK rotation it is the version that actually wrapped this key.
-        var wrapped = _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId));
+        var wrapped = Kek(WrapGate, () => _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId)));
         return new TenantDataKey
         {
             TenantId = tenantId,
@@ -280,6 +409,56 @@ public sealed class DataKeyStore : IDisposable
             KekId = wrapped.KekId,
             ActivatedAt = now,
         };
+    }
+
+    /// <summary>
+    /// Calls the KEK for <paramref name="kekId"/> (final review A I1: one window per KEK id) unless that id was found unreachable less than
+    /// <see cref="UnavailableWindow"/> ago (then fails fast with the same exception type). Once the window is over and the failure is still
+    /// remembered, exactly one caller asks again (final review A I2); the others fail fast until it returns. A
+    /// <see cref="KeyEncryptionUnavailableException"/> from the KEK starts a new window; any other outcome (the KEK answered) forgets the failure.
+    /// </summary>
+    private T Kek<T>(string kekId, Func<T> call)
+    {
+        var gate = _kekGates.GetOrAdd(kekId, _ => new KekGate());
+        var remembered = Interlocked.Read(ref gate.UnavailableUntil);
+        var probing = false;
+        if (remembered != 0)
+        {
+            if (_clock.GetUtcNow().UtcTicks < remembered)
+                throw new KeyEncryptionUnavailableException("The key-encryption key was unreachable moments ago; not asked again yet.");
+            if (Interlocked.CompareExchange(ref gate.Probing, 1, 0) != 0)
+                throw new KeyEncryptionUnavailableException("The key-encryption key was unreachable moments ago; it is being asked again.");
+            probing = true;
+        }
+
+        try
+        {
+            var result = call();
+            Interlocked.Exchange(ref gate.UnavailableUntil, 0);
+            return result;
+        }
+        catch (KeyEncryptionUnavailableException)
+        {
+            Interlocked.Exchange(ref gate.UnavailableUntil, (_clock.GetUtcNow() + UnavailableWindow).UtcTicks);
+            throw;
+        }
+        catch (CryptographicException)
+        {
+            Interlocked.Exchange(ref gate.UnavailableUntil, 0); // the KEK answered: it is reachable
+            throw;
+        }
+        finally
+        {
+            if (probing)
+                Volatile.Write(ref gate.Probing, 0);
+        }
+    }
+
+    /// <summary>One key-encryption key id's outage memory: UTC ticks until which it counts as unreachable (0: none), and the probe flag.</summary>
+    private sealed class KekGate
+    {
+        public long UnavailableUntil;
+        public int Probing;
     }
 
     private static bool IsUniqueViolation(DbUpdateException e) => e.InnerException is SqlException { Number: 2601 or 2627 };
@@ -329,4 +508,17 @@ public sealed class DataKeyStore : IDisposable
             }
         }
     }
+}
+
+/// <summary>
+/// People data encryption, Task 4: the data key itself cannot be used (a key id the tenant does not own, or a wrapped key the KEK refuses
+/// as not authentic), as opposed to one value that does not decrypt under a good key. A <see cref="CryptographicException"/>, so every
+/// existing catch still applies; a reader of many rows under one key id (<c>PeopleDirectory</c>) uses it to try that key once per batch.
+/// Says nothing of the key or the value.
+/// </summary>
+public sealed class DataKeyUnusableException : CryptographicException
+{
+    public DataKeyUnusableException() : base("The value could not be decrypted.") { }
+
+    public DataKeyUnusableException(Exception innerException) : base("The value could not be decrypted.", innerException) { }
 }

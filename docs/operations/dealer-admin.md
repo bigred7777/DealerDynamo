@@ -62,14 +62,16 @@ account for you or you use your own, and whether it is live at each of your stor
 Everyone at your dealership who has an account or has been invited, in three groups: **Active** (they can sign in), **Invited** (they
 have not set their password yet; the line says when their link stops working, or that it has) and **Deactivated** (they can no longer
 sign in, or their invitation was withdrawn). Each group shows how many people are in it, sorted by name; a group with nobody in it is
-not shown. "You" marks you and "Administrator" marks each administrator. Type in "Find a person" to show only the people whose name or
+not shown. "You" marks you and "Administrator" marks each administrator. If a person's name shows as "Name unavailable", DealerDynamo
+could not read it: contact DealerDynamo. Type in "Find a person" to show only the people whose name or
 email address contains what you typed. Choose a name to open that person's page.
 
 **Inviting someone.** Choose "Invite a person" and give:
 
 - their **name**, as your colleagues will see it (up to 100 characters);
-- their **email address**, the one they will sign in with. It cannot be changed later, and nobody else at your dealership can have it.
-  If someone already has it, the page says so and links to that person;
+- their **email address**, the one they will sign in with. It cannot be changed later, and nobody else at your dealership can have it
+  (letter case and spaces around it do not make a different address). If someone already has it, the page says so and links to that
+  person;
 - **Administrator**, if they should be able to do everything at every store and manage your dealership here, including its people;
 - otherwise, at least one **role** (with one store, a single list; with several, a list for each store). Each role says in one line
   what it can do, and a person can have more than one. You choose from DealerDynamo's ready-made roles: you cannot create roles or change

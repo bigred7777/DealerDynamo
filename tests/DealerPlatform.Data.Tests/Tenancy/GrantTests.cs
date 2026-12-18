@@ -445,7 +445,7 @@ public class GrantTests(SqlServerFixture sql)
     public async Task App_login_cannot_update_or_delete_a_chat_message()
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "ChatGrant " + Unique());
-        var user = new User { TenantId = t, Email = Unique() + "@example.com", DisplayName = "U", Status = UserStatus.Active };
+        var user = await TestPeople.NewAsync(sql, t, Unique() + "@example.com", "U", UserStatus.Active);
         var thread = new ChatThread { TenantId = t, Kind = ChatThreadKind.Support };
         await using (var db = TenantScope.Create(sql, t))
         {
@@ -511,7 +511,7 @@ public class GrantTests(SqlServerFixture sql)
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "Route " + Unique());
         var subject = "route-" + Unique();
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active };
+        var user = await TestPeople.NewAsync(sql, t, Unique() + "@x.test", "U", UserStatus.Active);
         await using (var db = TenantScope.Create(sql, t))
         {
             db.Add(user);

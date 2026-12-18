@@ -1,7 +1,8 @@
 /**
  * The time zones a new dealer can be given: the United States and Canada, east to west.
  *
- * The server rule this follows: `platform.usp_CreateTenant` (src/DealerPlatform.Data/Sql/Repeatable/110_usp_create_tenant.sql)
+ * The server rule this follows: `platform.usp_CreateTenantV2` (src/DealerPlatform.Data/Sql/Repeatable/119_usp_create_tenant_v2.sql;
+ * its predecessor `platform.usp_CreateTenant` refuses every call since Task 7 of people data encryption)
  * accepts a zone only if `sys.time_zone_info` lists it, and SQL Server lists Windows zone ids ("Eastern Standard Time"), not IANA
  * ids ("America/New_York"); the setting is read as a Windows id everywhere (SettingsCatalog, RooftopClock). So each option's value
  * is the Windows id. Every id here was checked against the SQL Server image the server tests pin (see

@@ -3,6 +3,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using DealerPlatform.Api.Chat;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Platform.Tests.Infrastructure;
+using DealerPlatform.Platform.Tests.Security;
+using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -28,12 +31,20 @@ public sealed class ChatEndpointTests : IAsyncLifetime
 
     private readonly PlatformFixture _platform;
     private readonly RecordingChatNudges _nudges = new();
+    private readonly SwitchableKek _kek = new(TestPeople.KekProvider());
     private readonly ApiFactory _api;
 
     public ChatEndpointTests(PlatformFixture platform)
     {
         _platform = platform;
-        _api = new ApiFactory(platform) { ConfigureServices = services => services.AddSingleton<IChatNudges>(_nudges) };
+        _api = new ApiFactory(platform)
+        {
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<IChatNudges>(_nudges);
+                services.AddSingleton<IKeyEncryptionKeyProvider>(_kek);
+            },
+        };
         _nudges.IsCommitted = IsCommittedAsync;
     }
 
@@ -768,5 +779,89 @@ public sealed class ChatEndpointTests : IAsyncLifetime
             if (File.Exists(Path.Combine(dir.FullName, "DealerPlatform.sln")))
                 return dir.FullName;
         throw new InvalidOperationException($"No DealerPlatform.sln above {AppContext.BaseDirectory}.");
+    }
+
+    // ---------------------------------------------------------------- people data encryption, Task 5
+
+    /// <summary>
+    /// A page reads its senders' names in one statement for the distinct senders (never one per message), through the people directory: the
+    /// encrypted name of each sender.
+    /// </summary>
+    [Fact]
+    public async Task A_page_of_fifty_messages_from_three_senders_reads_names_once()
+    {
+        var d = await DealershipAsync(3, 0, 1, 2);
+        var support = await OpenSupportAsync(d[0]);
+        var chat = _api.Services.GetRequiredService<ChatService>();
+        for (var i = 0; i < 50; i++)
+        {
+            var sender = d[i % 3].UserId;
+            await using var db = TenantScope.Create(Sql, d.TenantId, sender);
+            await chat.PostAsync(db, support, ChatSender.User(sender), Guid.NewGuid(), $"Message {i + 1}", default);
+        }
+
+        var recorder = new CommandRecorder();
+        await using (var db = recorder.Context(Sql, d.TenantId))
+        {
+            recorder.Start();
+            var page = await chat.ListAsync(db, support, d[0].UserId, null, null, 50, default);
+            var statements = recorder.Stop();
+            Assert.Equal(50, page.Items.Count);
+            Assert.All(page.Items, m => Assert.Equal(ChatTestUsers.DisplayName((int)((m.Seq - 1) % 3)), m.SenderName));
+            Assert.Single(statements, c => c.Contains("[platform].[User]", StringComparison.Ordinal));
+            Assert.Equal(4, statements.Count); // last sequence, read marker, the page, the names
+        }
+
+        var items = (await PageAsync(d[0], support, "?take=50")).GetProperty("items").EnumerateArray().ToList();
+        Assert.Equal(50, items.Count);
+        Assert.All(items, i => Assert.Equal(ChatTestUsers.DisplayName((int)((i.GetProperty("seq").GetInt64() - 1) % 3)), i.GetProperty("sender").GetString()));
+    }
+
+    [Fact]
+    public async Task A_sender_whose_name_does_not_decrypt_is_shown_as_Name_unavailable_and_the_message_is_intact()
+    {
+        var d = await DealershipAsync(2);
+        var direct = await OpenDirectAsync(d[0], d[1].UserId);
+        await SentAsync(d[1], direct, "Still here");
+        await SentAsync(d[0], direct, "Good to hear");
+        await TestPeople.BreakAsync(Sql, d.TenantId, d[1].UserId);
+
+        var items = (await PageAsync(d[0], direct)).GetProperty("items");
+        Assert.Equal(("Name unavailable", d[1].UserId, false, "Still here"),
+            (items[0].GetProperty("sender").GetString(), items[0].GetProperty("senderUserId").GetGuid(), items[0].GetProperty("mine").GetBoolean(),
+                items[0].GetProperty("body").GetString()));
+        Assert.Equal((ChatTestUsers.DisplayName(0), true, "Good to hear"),
+            (items[1].GetProperty("sender").GetString(), items[1].GetProperty("mine").GetBoolean(), items[1].GetProperty("body").GetString()));
+
+        // The unreadable sender's own send still works and names them as the directory does.
+        var mine = await SentAsync(d[1], direct, "Can you read me?");
+        Assert.Equal(("Name unavailable", true), (mine.GetProperty("sender").GetString(), mine.GetProperty("mine").GetBoolean()));
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("Still here", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Ruling on Phase 1, item 3: the sender's name is read before the replay lookup, the rate limit and the post, so an unreachable
+    /// key-encryption key answers 503 with nothing stored, nudged or counted: thirty refused sends leave the whole minute's allowance.
+    /// </summary>
+    [Fact]
+    public async Task A_send_while_the_key_encryption_key_is_unreachable_stores_nothing_nudges_nothing_and_counts_nothing()
+    {
+        var d = await DealershipAsync(2);
+        var direct = await OpenDirectAsync(d[0], d[1].UserId);
+        // Under a data key this host has never unwrapped, so reading the sender's name needs the key-encryption key.
+        await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, d.TenantId, d[0].UserId, d[0].Email, ChatTestUsers.DisplayName(0));
+        var nudges = _nudges.Entries.Count;
+        _kek.Unavailable = true;
+
+        for (var i = 0; i < 30; i++)
+            await ProblemAsync(await SendAsync(d[0], direct, Guid.NewGuid(), $"Attempt {i}"), HttpStatusCode.ServiceUnavailable,
+                "https://dealer-platform/errors/service-unavailable");
+        Assert.Equal(0, await MessageCountAsync(d.TenantId, direct));
+        Assert.Equal(nudges, _nudges.Entries.Count);
+
+        _kek.Unavailable = false;
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
+        var sent = await SentAsync(d[0], direct, "Back again");
+        Assert.Equal((1L, ChatTestUsers.DisplayName(0)), (sent.GetProperty("seq").GetInt64(), sent.GetProperty("sender").GetString()));
     }
 }

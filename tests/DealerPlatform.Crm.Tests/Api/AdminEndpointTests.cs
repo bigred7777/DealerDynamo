@@ -309,6 +309,62 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
             Assert.Equal(JsonValueKind.Null, theirs.GetProperty(field).ValueKind);
     }
 
+    // ---------------------------------------------------------------- people data encryption, Task 4: names through the directory
+
+    private async Task ExecAsTenantAsync(Guid tenantId, string sql, params (string, object)[] args)
+    {
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await Db.ExecAsync(conn, sql, args);
+    }
+
+    /// <summary>A converted person whose key id is one the dealership does not have: their name does not decrypt.</summary>
+    private Task BreakPersonAsync(Guid tenantId, Guid userId) =>
+        ExecAsTenantAsync(tenantId, "UPDATE platform.[User] SET EncryptionKeyId = N'dek-20261214000000-00000000' WHERE Id = @id", ("@id", userId));
+
+    [Fact]
+    public async Task A_person_whose_name_does_not_decrypt_is_listed_as_Name_unavailable_and_the_rest_are_intact_in_History()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Admin");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Hana Historian", a, b);
+        var colleague = await UserAsync(h, tenantId, "GroupAdmin", "Bo Broken", a, b);
+        await ExpectAsync(colleague.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = a, value = "Colleague Typed Name" });
+        await ExpectAsync(admin.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = b, value = "Admin Typed Name" });
+        await BreakPersonAsync(tenantId, colleague.UserId);
+
+        var settings = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray()
+            .Where(r => r.GetProperty("entityType").GetString() == nameof(TenantSetting)).Select(r => r.GetProperty("actor").GetString()!).ToArray();
+        // Newest first: the admin's change, then the colleague's.
+        Assert.Equal(["Hana Historian", "Name unavailable"], settings);
+        AssertAbsent(LogText, "example");
+    }
+
+    [Fact]
+    public async Task A_setter_whose_name_does_not_decrypt_is_shown_as_Name_unavailable_on_connections()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Admin");
+        var (dealer, _) = await ConnectionsAsync(h, tenantId);
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Cora Admin", a, b);
+        var colleague = await UserAsync(h, tenantId, "GroupAdmin", "Bo Broken", a, b);
+
+        async Task<string?> SetByAsync(Guid setter)
+        {
+            await ExecAsTenantAsync(tenantId, "UPDATE integration.ProviderConnection SET SecretSetBy = @s WHERE Id = @id", ("@s", setter.ToString("D")), ("@id", dealer));
+            return (await GetAsync(admin.Client, "/api/admin/connections")).EnumerateArray()
+                .Single(c => c.GetProperty("id").GetGuid() == dealer).GetProperty("secretSetBy").GetString();
+        }
+
+        Assert.Equal("Cora Admin", await SetByAsync(admin.UserId));
+        Assert.Equal("Bo Broken", await SetByAsync(colleague.UserId));
+        await BreakPersonAsync(tenantId, colleague.UserId);
+        Assert.Equal("Name unavailable", await SetByAsync(colleague.UserId));
+        // Someone who is not a person of the dealership is still staff.
+        Assert.Equal(Staff, await SetByAsync(Guid.NewGuid()));
+    }
+
     [Fact]
     public async Task Dealer_can_put_keys_only_on_dealer_owned_connection()
     {

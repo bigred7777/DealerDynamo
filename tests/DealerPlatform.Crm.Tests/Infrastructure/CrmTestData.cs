@@ -9,6 +9,8 @@ using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Data.Integration;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -152,12 +154,21 @@ public static class CrmTestData
             throw new InvalidOperationException("System texts never send email.");
     }
 
-    /// <summary>A <see cref="MessageService"/> over <see cref="Sender"/>.</summary>
+    /// <summary>A <see cref="MessageService"/> over <see cref="Sender"/>; <paramref name="people"/> defaults to <see cref="NoPeople"/>.</summary>
     public static MessageService Messages(
         ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, UnsubscribeTokens? tokens = null,
-        ILoggerFactory? logs = null) =>
-        new(settings, Sender(settings, time, sms, email, logs), tokens ?? Tokens(), time,
+        ILoggerFactory? logs = null, PeopleDirectory? people = null) =>
+        new(settings, Sender(settings, time, sms, email, logs), tokens ?? Tokens(), people ?? NoPeople, time,
             (logs ?? NullLoggerFactory.Instance).CreateLogger<MessageService>());
+
+    /// <summary>
+    /// A people directory for services built without a host whose tests have no sending user (workers): any key it would need fails the
+    /// test loudly instead of being made up. Tests with a converted sender pass <c>TestPeople.Directory(sql)</c>.
+    /// </summary>
+    public static PeopleDirectory NoPeople { get; } = new(
+        new AesGcmFieldEncryptor(new DataKeyStore(_ => throw new InvalidOperationException("This test has no people directory."), TestPeople.KekProvider())),
+        new PeopleFingerprints(_ => throw new InvalidOperationException("This test has no people directory."), TestPeople.KekProvider()),
+        NullLogger<PeopleDirectory>.Instance);
 
     /// <summary>A tenant with two rooftops (A from <see cref="TestData.SeedTenantAsync"/>, plus B).</summary>
     /// <summary>

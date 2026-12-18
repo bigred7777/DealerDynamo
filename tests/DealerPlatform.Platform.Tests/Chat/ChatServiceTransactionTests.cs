@@ -26,7 +26,7 @@ public sealed class ChatServiceTransactionTests(PlatformFixture platform) : IAsy
 
     public async Task DisposeAsync() => await _api.DisposeAsync();
 
-    private ChatService Service(TimeProvider? time = null) => new(time ?? TimeProvider.System, _nudges, NullLogger<ChatService>.Instance);
+    private ChatService Service(TimeProvider? time = null) => new(time ?? TimeProvider.System, _nudges, TestPeople.Directory(platform.Sql), NullLogger<ChatService>.Instance);
 
     private async Task<List<object?[]>> RowsAsync(Guid tenantId, string sql, params (string, object)[] args)
     {

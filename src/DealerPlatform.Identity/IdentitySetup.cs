@@ -24,7 +24,9 @@ public static class IdentitySetup
     /// ring in <c>identity.DataProtectionKey</c>, encrypted at rest with the <see cref="IKeyEncryptionKeyProvider"/> (which the host
     /// must register). The same key ring protects sign-in cookies, so every instance shares it. The API adds
     /// <c>.AddSignInManager()</c> and its cookie schemes on the returned builder. Registers <see cref="LoggingAccountEmailSender"/>
-    /// unless an <see cref="IAccountEmailSender"/> is already registered.
+    /// unless an <see cref="IAccountEmailSender"/> is already registered. A host that resolves <see cref="InviteService"/> must also register
+    /// the people core (<c>PeopleSetup.AddPeopleDirectory</c>) and a <c>Func&lt;Guid, PlatformDbContext&gt;</c> of dealership contexts on the app
+    /// login: acceptance reads the invited person through them.
     /// </summary>
     public static IdentityBuilder AddAccountStore(this IServiceCollection services, string connectionString)
     {

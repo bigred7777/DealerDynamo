@@ -1,4 +1,5 @@
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Security.Encryption;
 using Microsoft.AspNetCore.Diagnostics;
 
 namespace DealerPlatform.Api.Hosting;
@@ -29,6 +30,7 @@ public static class ProblemDetailsSetup
     {
         services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
         services.AddExceptionHandler<BadRequestExceptionHandler>();
+        services.AddExceptionHandler<KeyUnavailableExceptionHandler>();
         return services.AddProblemDetails(o => o.CustomizeProblemDetails = c =>
         {
             var request = c.HttpContext.RequestServices.GetService<RequestTenantContext>();
@@ -94,6 +96,47 @@ public sealed class BadRequestExceptionHandler : IExceptionHandler
         await result.ExecuteAsync(httpContext);
         return true;
     }
+}
+
+/// <summary>
+/// People data encryption, Task 2: a key-encryption key that cannot be reached right now (<see cref="KeyEncryptionUnavailableException"/>
+/// anywhere in the exception chain: Key Vault unreachable, throttled or refusing) answers 503 <c>service-unavailable</c> instead of 500,
+/// because the request may succeed once the key is back; nothing was cached as a bad key (<see cref="DataKeyStore"/>). Every other exception
+/// is left to the other handlers. The one log line names only the exception's type: a Key Vault message could name the vault or the key.
+/// </summary>
+public sealed partial class KeyUnavailableExceptionHandler(ILogger<KeyUnavailableExceptionHandler> logger) : IExceptionHandler
+{
+    public const string Title = "The service is temporarily unavailable.";
+    public const string Detail = "Try again in a moment.";
+
+    public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+        if (!IsKeyUnavailable(exception))
+            return false;
+        LogKeyUnavailable(logger, exception.GetType().Name);
+        await Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable, Title, Detail).ExecuteAsync(httpContext);
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="exception"/> or any inner exception (aggregates included) is a <see cref="KeyEncryptionUnavailableException"/>.</summary>
+    internal static bool IsKeyUnavailable(Exception? exception)
+    {
+        switch (exception)
+        {
+            case null:
+                return false;
+            case KeyEncryptionUnavailableException:
+                return true;
+            case AggregateException aggregate:
+                return aggregate.InnerExceptions.Any(IsKeyUnavailable);
+            default:
+                return IsKeyUnavailable(exception.InnerException);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "A request failed because the key-encryption key could not be used right now ({ExceptionType}); answered 503.")]
+    private static partial void LogKeyUnavailable(ILogger logger, string exceptionType);
 }
 
 /// <summary>Builds the API's problem responses.</summary>

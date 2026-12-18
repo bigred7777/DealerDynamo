@@ -116,11 +116,11 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         {
             case EntityState.Added:
                 action = AuditSettings.Insert;
-                after = Serialize(entry.Properties, p => p.CurrentValue, p => AuditSettings.Marker(null, p.CurrentValue));
+                after = Serialize(entry, entry.Properties, p => p.CurrentValue, p => AuditSettings.Marker(null, p.CurrentValue));
                 break;
             case EntityState.Deleted:
                 action = AuditSettings.Delete;
-                before = Serialize(entry.Properties, p => p.OriginalValue, p => AuditSettings.Marker(p.OriginalValue, null) is null ? null : AuditSettings.SetMarker);
+                before = Serialize(entry, entry.Properties, p => p.OriginalValue, p => AuditSettings.Marker(p.OriginalValue, null) is null ? null : AuditSettings.SetMarker);
                 break;
             default:
                 var changed = entry.Properties.Where(p => p.IsModified && !Equals(p.OriginalValue, p.CurrentValue)).ToList();
@@ -129,8 +129,8 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
                 var softDeleted = entry.Entity is ISoftDeletable
                                   && changed.Any(p => p.Metadata.Name == nameof(ISoftDeletable.IsDeleted) && p.OriginalValue is false && p.CurrentValue is true);
                 action = softDeleted ? AuditSettings.SoftDelete : AuditSettings.Update;
-                before = Serialize(changed, p => p.OriginalValue, p => AuditSettings.Marker(p.OriginalValue, p.CurrentValue));
-                after = Serialize(changed, p => p.CurrentValue, p => AuditSettings.Marker(p.OriginalValue, p.CurrentValue));
+                before = Serialize(entry, changed, p => p.OriginalValue, p => AuditSettings.Marker(p.OriginalValue, p.CurrentValue));
+                after = Serialize(entry, changed, p => p.CurrentValue, p => AuditSettings.Marker(p.OriginalValue, p.CurrentValue));
                 break;
         }
 
@@ -159,14 +159,18 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         };
     }
 
-    private static string Serialize(IEnumerable<PropertyEntry> properties, Func<PropertyEntry, object?> value, Func<PropertyEntry, object?> redacted)
+    private static string Serialize(EntityEntry entry, IEnumerable<PropertyEntry> properties, Func<PropertyEntry, object?> value, Func<PropertyEntry, object?> redacted)
     {
+        var entityType = entry.Metadata.ClrType;
         var map = new Dictionary<string, object?>();
         foreach (var p in properties)
         {
-            if (AuditSettings.IsExcluded(p.Metadata.Name, p.Metadata.ClrType))
+            // A property audited under another name (a person's address fingerprint and encrypted name) is a marker under that name, even
+            // though its own type would exclude it (people data encryption Task 7, spec E7).
+            var name = AuditSettings.AuditName(entityType, p.Metadata.Name);
+            if (name == p.Metadata.Name && AuditSettings.IsExcluded(p.Metadata.Name, p.Metadata.ClrType))
                 continue;
-            map[p.Metadata.Name] = AuditSettings.IsRedacted(p.Metadata.Name) ? redacted(p) : value(p);
+            map[name] = AuditSettings.IsRedacted(entityType, name) ? redacted(p) : value(p);
         }
 
         return JsonSerializer.Serialize(map, AuditSettings.Json);

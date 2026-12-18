@@ -153,14 +153,16 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(ReferenceData.RoleTemplates.Count,
             Convert.ToInt32(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.Role WHERE TenantId = @t AND TemplateCode IS NOT NULL", ("@t", t))));
 
-        var users = await Db.QueryAsync(admin, "SELECT Id, Email, DisplayName, Status, IdentityProviderSubject FROM platform.[User] WHERE TenantId = @t", ("@t", t));
+        var users = await Db.QueryAsync(admin, "SELECT Id, Status, IdentityProviderSubject FROM platform.[User] WHERE TenantId = @t", ("@t", t));
         var user = Assert.Single(users);
         var userId = (Guid)user[0]!;
         Assert.Equal(userId, adminUserId); // the response names the invited administrator
-        Assert.Equal(adminEmail, user[1]);
-        Assert.Equal("Pat Admin", user[2]);
-        Assert.Equal("Invited", user[3]);
-        Assert.Null(user[4]);
+        // People data encryption: stored encrypted only (no plain columns since Task 8); read through the directory.
+        await using (var tenantDb = TenantScope.Create(Sql, t))
+            Assert.Equal(new DealerPlatform.Security.People.Person(userId, "Pat Admin", adminEmail, true),
+                await TestPeople.Directory(Sql).PersonOfAsync(tenantDb, userId, default));
+        Assert.Equal("Invited", user[1]);
+        Assert.Null(user[2]);
 
         Assert.Equal("GroupAdmin", await Db.ScalarAsync(admin,
             "SELECT r.TemplateCode FROM platform.UserRooftopRole ur JOIN platform.Role r ON r.TenantId = ur.TenantId AND r.Id = ur.RoleId " +
@@ -682,15 +684,20 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
 
     private static async Task CreateTenantProcAsync(SqlConnection connection)
     {
-        await using var cmd = new SqlCommand("platform.usp_CreateTenant", connection) { CommandType = CommandType.StoredProcedure };
+        // Hand-built on purpose: the procedure itself, not the endpoint (people data encryption Task 7: the successor; its predecessor
+        // usp_CreateTenant refuses every call). Made-up ciphertext: these checks never get as far as storing it.
+        await using var cmd = new SqlCommand("platform.usp_CreateTenantV2", connection) { CommandType = CommandType.StoredProcedure };
+        cmd.Parameters.AddWithValue("@TenantId", Guid.NewGuid());
+        cmd.Parameters.AddWithValue("@AdminUserId", Guid.NewGuid());
         cmd.Parameters.AddWithValue("@Name", "Proc " + Guid.NewGuid().ToString("N")[..8]);
         cmd.Parameters.AddWithValue("@PlanCode", "crm");
         cmd.Parameters.AddWithValue("@RooftopName", "Main");
         cmd.Parameters.AddWithValue("@DealerCode", "P1");
         cmd.Parameters.AddWithValue("@TimeZone", "UTC");
-        cmd.Parameters.AddWithValue("@AdminEmail", TestSignIn.NewEmail());
-        cmd.Parameters.AddWithValue("@AdminDisplayName", "Proc Admin");
-        cmd.Parameters.Add(new SqlParameter("@TenantId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
+        cmd.Parameters.Add(new SqlParameter("@AdminEmailEncrypted", SqlDbType.VarBinary, -1) { Value = new byte[40] });
+        cmd.Parameters.Add(new SqlParameter("@AdminDisplayNameEncrypted", SqlDbType.VarBinary, -1) { Value = new byte[30] });
+        cmd.Parameters.AddWithValue("@AdminEncryptionKeyId", "dek-test");
+        cmd.Parameters.Add(new SqlParameter("@AdminEmailFingerprint", SqlDbType.Binary, 32) { Value = new byte[32] });
         cmd.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
         await cmd.ExecuteNonQueryAsync();
     }

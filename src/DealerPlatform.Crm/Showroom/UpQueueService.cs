@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Showroom;
@@ -24,15 +25,23 @@ public sealed record UpQueueEntry(Guid UserId, string DisplayName, int Position,
 /// (TenantId, RooftopId, UserId) is filtered on <c>IsDeleted = 0</c>, so re-joining inserts a new row). Never logs personal data.
 /// </para>
 /// </summary>
-public sealed class UpQueueService(PlatformDbContext db)
+public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
 {
-    /// <summary>The rooftop's queue in order, with each member's display name.</summary>
+    /// <summary>
+    /// The rooftop's queue in order, with each member's display name through the people directory (one read for the queue;
+    /// <see cref="PeopleDirectory.UnavailableName"/> for a name that does not decrypt). While the key-encryption key cannot be reached (past
+    /// the key cache) this answers 503 through the global handler. A change reads its members' names before it commits (final review C M4), so
+    /// the answer after a change comes from the context's cache and a key outage refuses the change instead of answering 503 after it.
+    /// </summary>
     public async Task<IReadOnlyList<UpQueueEntry>> ListAsync(Guid rooftopId, CancellationToken ct)
     {
         var rows = await db.Set<UpQueue>().AsNoTracking().Where(q => q.RooftopId == rooftopId)
-            .Join(db.Set<User>(), q => q.UserId, u => u.Id, (q, u) => new { q.UserId, u.DisplayName, q.Position, q.Status })
-            .OrderBy(x => x.Position).ThenBy(x => x.UserId).ToListAsync(ct);
-        return [.. rows.Select(r => new UpQueueEntry(r.UserId, r.DisplayName, r.Position, r.Status.ToString()))];
+            .OrderBy(q => q.Position).ThenBy(q => q.UserId).Select(q => new { q.UserId, q.Position, q.Status }).ToListAsync(ct);
+        if (rows.Count == 0)
+            return [];
+        var names = await people.NamesOfAsync(db, [.. rows.Select(r => r.UserId).Distinct()], ct);
+        // A member who is not a person of the dealership is left out, as the former join to platform.User did.
+        return [.. rows.Where(r => names.ContainsKey(r.UserId)).Select(r => new UpQueueEntry(r.UserId, names[r.UserId], r.Position, r.Status.ToString()))];
     }
 
     /// <summary>
@@ -158,6 +167,13 @@ public sealed class UpQueueService(PlatformDbContext db)
                 await change(queue);
                 if (db.ChangeTracker.Entries<UpQueue>().Any(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
                     EnqueueChanged(db, rooftopId);
+                // Final review C M4: the names the answer shows, read before the commit (names only; cached in this context). A key-encryption
+                // key that cannot be reached fails the change here, rolled back, instead of answering 503 after it committed.
+                var members = queue.Select(q => q.UserId)
+                    .Concat(db.ChangeTracker.Entries<UpQueue>().Where(e => e.State == EntityState.Added).Select(e => e.Entity.UserId))
+                    .Distinct().ToList();
+                if (members.Count > 0)
+                    await people.NamesOfAsync(db, members, token);
                 return ShowroomResult.Ok;
             }, ct);
         }

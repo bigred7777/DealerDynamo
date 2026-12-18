@@ -66,8 +66,9 @@ internal static class DevBootstrap
     }
 
     /// <summary>
-    /// The migrator's arguments: always <c>--seed-dev</c>; <c>--create-operator</c> only while no operator exists (a second one would fail the
-    /// run). Runs when the migrator starts, after the database is ready.
+    /// The migrator's arguments: always <c>--seed-dev</c> and <c>--remove-plain-people</c> (local development only: a development database
+    /// with people reaches people data encryption step (d) on its second run, once a run has completed step (c)); <c>--create-operator</c> only
+    /// while no operator exists (a second one would fail the run). Runs when the migrator starts, after the database is ready.
     /// </summary>
     public static async Task AddMigratorArgumentsAsync(CommandLineArgsCallbackContext context, IResourceBuilder<SqlServerDatabaseResource> database)
     {
@@ -78,6 +79,7 @@ internal static class DevBootstrap
             var admin = await database.Resource.ConnectionStringExpression.GetValueAsync(context.CancellationToken)
                         ?? throw new InvalidOperationException("The database connection string is not available.");
             context.Args.Add("--seed-dev");
+            context.Args.Add("--remove-plain-people");
             if (!await OperatorExistsAsync(admin, context.CancellationToken))
             {
                 context.Args.Add("--create-operator");

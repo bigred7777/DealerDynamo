@@ -1,6 +1,7 @@
-using System.Security.Cryptography;
+using DealerPlatform.Data;
 using DealerPlatform.Identity;
 using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -17,12 +18,18 @@ namespace DealerPlatform.Testing.Api;
 /// </summary>
 public static class IdentityTestHost
 {
-    /// <summary>Base64 32-byte KEK, random per test run; nothing key-like is committed.</summary>
-    public static readonly string Kek = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    /// <summary>
+    /// Base64 32-byte KEK, random per test run; nothing key-like is committed. The same key as <see cref="TestPeople.Kek"/>, so people
+    /// written by <see cref="TestPeople"/> are readable by the API under test.
+    /// </summary>
+    public static string Kek => TestPeople.Kek;
 
     public const string EnvironmentName = "Development";
 
-    public static ServiceProvider Build(SqlServerFixture sql, IAccountEmailSender? email = null, Action<IServiceCollection>? configure = null)
+    /// <param name="accountStore">The account store's connection string (default: the fixture's dp_identity login), e.g. a database of a
+    /// test's own that the migrator built.</param>
+    public static ServiceProvider Build(SqlServerFixture sql, IAccountEmailSender? email = null, Action<IServiceCollection>? configure = null,
+        string? accountStore = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { [LocalKeyEncryptionKeyProvider.ConfigurationKey] = Kek })
@@ -32,8 +39,13 @@ public static class IdentityTestHost
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new Env());
         services.AddSingleton<IKeyEncryptionKeyProvider, LocalKeyEncryptionKeyProvider>();
+        // What the API registers for InviteService (people data encryption Task 3): dealership contexts on the app login and the people core.
+        services.AddSingleton<Func<Guid, PlatformDbContext>>(_ => tenantId => TenantScope.Create(sql, tenantId));
+        services.AddSingleton(sp => new DataKeyStore(sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>()));
+        services.AddSingleton<IFieldEncryptor>(sp => new AesGcmFieldEncryptor(sp.GetRequiredService<DataKeyStore>()));
+        services.AddPeopleDirectory();
         services.AddSingleton<IAccountEmailSender>(email ?? new CapturingAccountEmailSender());
-        services.AddAccountStore(sql.IdentityConnectionString).AddSignInManager();
+        services.AddAccountStore(accountStore ?? sql.IdentityConnectionString).AddSignInManager();
         services.AddAuthentication();
         configure?.Invoke(services);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });

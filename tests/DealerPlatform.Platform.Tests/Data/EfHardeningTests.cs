@@ -78,10 +78,12 @@ public class EfHardeningTests(PlatformFixture platform)
     {
         var (t, _) = await TestData.SeedTenantAsync(Sql, "Hardening " + Unique());
         // platform.User is neither soft-deletable nor protected from delete for dp_app.
-        var userId = Guid.NewGuid();
+        Guid userId;
         await using (var db = As(t))
         {
-            db.Add(new DealerPlatform.Data.Platform.User { Id = userId, TenantId = t, Email = $"{Unique()}@example.test", DisplayName = "U" });
+            var user = await TestPeople.NewAsync(Sql, t, $"{Unique()}@example.test", "U");
+            userId = user.Id;
+            db.Add(user);
             await db.SaveChangesAsync();
         }
 

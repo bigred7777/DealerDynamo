@@ -23,6 +23,8 @@ export interface TestDealer {
   /** The first administrator's name and address (an `example.com` address: nothing is ever sent there). */
   adminName: string;
   adminEmail: string;
+  /** The first administrator's person id, from the create-dealer answer (`adminUserId`). */
+  adminUserId: string;
 }
 
 /** Creates a dealer through the New dealer page (CRM plan, Eastern Time) and ends on its page. */
@@ -44,13 +46,19 @@ export async function createTestDealer(page: Page, purpose: string): Promise<Tes
   const adminEmail = `e2e-admin-${id}@example.com`;
   await page.getByLabel("Administrator's name").fill(adminName);
   await page.getByLabel("Administrator's email address").fill(adminEmail);
+  const answer = page.waitForResponse(
+    (response) => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/ops/tenants"),
+  );
   await page.getByRole("button", { name: "Create dealer" }).click();
+  const created = (await (await answer).json()) as { adminUserId?: unknown };
+  if (typeof created.adminUserId !== "string") throw new Error("The create-dealer answer carried no adminUserId.");
+  const adminUserId = created.adminUserId;
 
   await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
   const match = /^\/dealers\/([0-9a-f-]{36})/i.exec(new URL(page.url()).pathname);
   if (match === null) throw new Error(`Creating the dealer did not open its page: ${page.url()}`);
   const tenantId = match[1] ?? "";
-  return { name, id: tenantId, path: `/dealers/${tenantId}`, storeName, adminName, adminEmail };
+  return { name, id: tenantId, path: `/dealers/${tenantId}`, storeName, adminName, adminEmail, adminUserId };
 }
 
 /** The dealer list's row for `name`, after searching for it. */

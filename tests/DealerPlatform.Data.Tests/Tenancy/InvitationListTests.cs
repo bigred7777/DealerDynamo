@@ -17,7 +17,7 @@ public class InvitationListTests(SqlServerFixture sql)
 
     private async Task<Guid> InvitedUserAsync(Guid tenantId)
     {
-        var user = new User { TenantId = tenantId, Email = $"p{Unique()}@example.com", DisplayName = "Pat Example", Status = UserStatus.Invited };
+        var user = await TestPeople.NewAsync(sql, tenantId, $"p{Unique()}@example.com", "Pat Example", UserStatus.Invited);
         await using var db = TenantScope.Create(sql, tenantId);
         db.Add(user);
         await db.SaveChangesAsync();
@@ -27,7 +27,7 @@ public class InvitationListTests(SqlServerFixture sql)
     private async Task InviteAsync(Guid tenantId, Guid userId)
     {
         await using var app = await Db.OpenAsync(sql.AppConnectionString, tenantId);
-        await Db.ExecAsync(app, "DECLARE @raw VARBINARY(32); EXEC [identity].usp_CreateInvite @UserId = @u, @RawToken = @raw OUTPUT;", ("@u", userId));
+        await Db.ExecAsync(app, "DECLARE @raw VARBINARY(32); EXEC [identity].usp_CreateInviteV2 @UserId = @u, @RawToken = @raw OUTPUT;", ("@u", userId));
     }
 
     private static async Task<(List<string> Columns, List<(Guid UserId, DateTime ExpiresAt)> Rows)> ListAsync(

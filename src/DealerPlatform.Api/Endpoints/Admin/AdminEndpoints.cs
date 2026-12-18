@@ -9,6 +9,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using Microsoft.EntityFrameworkCore;
 
@@ -348,7 +349,7 @@ public static partial class AdminEndpoints
     /// (<see cref="SettingKeysAsync"/>): the key and store never change for a row, and no value leaves the database. <c>rooftopId</c> of a
     /// contract limit or connection row is that row's own (rows that are never deleted). No values, reasons, staff identities or session ids.
     /// </summary>
-    private static async Task<IResult> HistoryAsync(int? take, RequestTenantContext request, PlatformDbContext db, CancellationToken ct)
+    private static async Task<IResult> HistoryAsync(int? take, RequestTenantContext request, PlatformDbContext db, PeopleDirectory people, CancellationToken ct)
     {
         if (take is < 1)
             return SettingsEndpoints.Invalid("take", $"From 1 to {MaxHistoryTake}.");
@@ -366,12 +367,11 @@ public static partial class AdminEndpoints
             .Select(a => new HistoryRow(a.At, a.Action, a.EntityType, a.EntityId, a.UserId, a.ActorTier, a.OperatorSubject != null,
                 a.EntityType == nameof(User) && PeopleActions.WithRoles.Contains(a.Action) ? a.AfterJson : null))
             .ToListAsync(ct);
-        // The actors, and the people the People entries are about.
+        // The actors, and the people the People entries are about: their current names through the directory (one query for all of them;
+        // a name that does not decrypt is PeopleDirectory.UnavailableName).
         var userIds = rows.Where(r => r.UserId is not null).Select(r => r.UserId!.Value)
             .Concat(rows.Where(r => r.EntityType == nameof(User)).Select(r => r.EntityId)).Distinct().ToList();
-        var names = await db.Set<User>().AsNoTracking()
-            .Where(u => u.TenantId == tenantId && userIds.Contains(u.Id))
-            .ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
+        var names = await people.NamesOfAsync(db, userIds, ct);
 
         var settingIds = rows.Where(r => r.EntityType == nameof(TenantSetting)).Select(r => r.EntityId).Distinct().ToList();
         var settings = await SettingKeysAsync(db, tenantId, settingIds, ct);

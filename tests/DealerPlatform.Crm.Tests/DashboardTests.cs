@@ -74,7 +74,7 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
     {
         var id = Guid.NewGuid();
         await using var db = TenantScope.Create(Sql, tenantId);
-        db.Add(new User { Id = id, TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = displayName, Status = UserStatus.Active });
+        db.Add(await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", displayName, UserStatus.Active, id));
         await db.SaveChangesAsync();
         return id;
     }
@@ -704,5 +704,30 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
     {
         await using var db = TenantScope.Create(Sql, tenantId);
         return await read(db);
+    }
+
+    // ---------------------------------------------------------------- people data encryption, Task 5
+
+    /// <summary>
+    /// The dashboard names salespeople through the people directory: two by their encrypted names, one whose values
+    /// do not decrypt as "Name unavailable". The order is the dashboard's own, unchanged.
+    /// </summary>
+    [Fact]
+    public async Task The_dashboard_names_people_through_the_directory()
+    {
+        var c = await SetupAsync();
+        var converted = await UserAsync(c.TenantId, "Rita Converted");
+        var broken = await UserAsync(c.TenantId, "Bea Broken");
+        await TestPeople.BreakAsync(Sql, c.TenantId, broken);
+        var plain = await TestPeople.AddAsync(Sql, c.TenantId, $"pia.{Guid.NewGuid():N}@example.test", "Pia Plain", UserStatus.Active);
+        var source = await SourceAsync(c.TenantId, "Web");
+        var t0 = new DateTime(2026, 11, 3, 15, 0, 0, DateTimeKind.Utc);
+        await SeedAsync(c.TenantId, null, db => db.AddRange(
+            NewLead(c, c.A, source, t0, converted), NewLead(c, c.A, source, t0, converted), NewLead(c, c.A, source, t0, converted),
+            NewLead(c, c.A, source, t0, broken), NewLead(c, c.A, source, t0, broken), NewLead(c, c.A, source, t0, plain)));
+
+        var people = (await DashboardAsync(c.Manager.Client, c.A, "2026-11-02", "2026-11-06")).GetProperty("bySalesperson").EnumerateArray().ToList();
+        Assert.Equal([(converted, "Rita Converted"), (broken, "Name unavailable"), (plain, "Pia Plain")],
+            people.Select(p => (p.GetProperty("userId").GetGuid(), p.GetProperty("displayName").GetString())).ToList());
     }
 }

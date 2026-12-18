@@ -2,6 +2,7 @@ using System.Data;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,7 +12,8 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// The dealer's People (user management Task 2, the read side; spec U1, U2, U14 and section 6). Administrators only, like all of
 /// <c>/api/admin</c>; staff viewing as the dealer read them with an impersonation session and are never "you".
 /// <list type="bullet">
-/// <item><c>GET /api/admin/people</c> [adminListPeople]: every person of the dealership (RLS, the tenant also named), by name then id:
+/// <item><c>GET /api/admin/people</c> [adminListPeople]: every person of the dealership (RLS, the tenant also named), by name then id
+/// (<see cref="PeopleDirectory.NameOrder"/>, in the application: names and addresses come from the directory, decrypted):
 /// <c>[{id, displayName, email, state, isYou, isAdministrator, invitationExpiresAt, invitationWithdrawn, stores: [{rooftopId, roleIds}]}]</c>
 /// (<see cref="ProjectPerson"/>).</item>
 /// <item><c>GET /api/admin/people/options</c> [adminGetPeopleOptions]: what an administrator can assign, <c>{stores: [{id, name}], roles: [{id,
@@ -64,15 +66,19 @@ public static partial class AdminEndpoints
         admin.MapGet("/people/options", PeopleOptionsAsync).WithName("adminGetPeopleOptions").Produces<PeopleOptionsView>();
     }
 
-    private static async Task<IResult> PeopleAsync(RequestTenantContext request, PlatformDbContext db, CancellationToken ct)
+    private static async Task<IResult> PeopleAsync(RequestTenantContext request, PlatformDbContext db, PeopleDirectory people, CancellationToken ct)
     {
         var tenantId = TenantOf(request);
-        var people = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId)
-            .OrderBy(u => u.DisplayName).ThenBy(u => u.Id)
-            .Select(u => new PersonRow(u.Id, u.DisplayName, u.Email, u.Status, u.IdentityProviderSubject != null))
-            .ToListAsync(ct);
+        // Names and addresses from the directory (one query, in name order), then state and link without any people column; a person
+        // added between the two reads is left out of this answer.
+        var all = await people.AllAsync(db, ct);
+        var states = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId)
+            .Select(u => new { u.Id, u.Status, Linked = u.IdentityProviderSubject != null })
+            .ToDictionaryAsync(u => u.Id, ct);
         var book = await PeopleBookAsync(db, tenantId, null, ct);
-        return TypedResults.Ok(people.Select(p => ProjectPerson(p, request.UserId, book)).ToList());
+        return TypedResults.Ok(all.Where(p => states.ContainsKey(p.Id))
+            .Select(p => ProjectPerson(new PersonRow(p.Id, p.DisplayName, p.Email, states[p.Id].Status, states[p.Id].Linked), request.UserId, book))
+            .ToList());
     }
 
     private static async Task<IResult> PeopleOptionsAsync(RequestTenantContext request, PlatformDbContext db, CancellationToken ct)
@@ -129,7 +135,8 @@ public static partial class AdminEndpoints
     {
         var user = new SqlParameter("@UserId", SqlDbType.UniqueIdentifier) { Value = (object?)userId ?? DBNull.Value };
         var rows = await db.Database.SqlQueryRaw<InvitationRow>("EXEC platform.usp_ListInvitations @UserId = @UserId", user).ToListAsync(ct);
-        // At most one open invitation per user (usp_CreateInvite revokes the earlier ones); the latest wins should that ever change.
+        // At most one open invitation per user (identity.usp_CreateInviteV2, like usp_CreateInvite before it, revokes the earlier ones); the latest
+        // wins should that ever change.
         return rows.GroupBy(r => r.UserId).ToDictionary(g => g.Key, g => DateTime.SpecifyKind(g.Max(r => r.ExpiresAt), DateTimeKind.Utc));
     }
 

@@ -6,6 +6,7 @@ using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Seed;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Data.Web;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Migrator;
@@ -16,6 +17,9 @@ namespace DealerPlatform.Migrator;
 /// Run it after <see cref="DatabaseMigrator"/> (the reference data comes from a migration). Idempotent: if the demo tenant
 /// exists nothing is written, and everything is written in one transaction so a failed run leaves nothing behind.
 /// RLS applies to the admin login too, so every write runs with the demo tenant in SESSION_CONTEXT.
+/// People data encryption: the demo people are written encrypted, with their fingerprints (no plain copy since Task 7), through
+/// <paramref name="people"/>; the demo dealership's data key and fingerprint key are created on their own connections and stay if the seed
+/// fails (its id is fixed, so the next run uses them).
 /// </summary>
 public static class DevSeed
 {
@@ -25,8 +29,9 @@ public static class DevSeed
 
     private sealed record DemoTenant(Guid? TenantId, Guid? UserId) : ITenantContext;
 
-    public static async Task RunAsync(string adminConnectionString, CancellationToken ct = default)
+    public static async Task RunAsync(string adminConnectionString, MigratorPeople people, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(people);
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(adminConnectionString).Options;
         await using var db = new PlatformDbContext(options, new DemoTenant(DemoTenantId, null));
 
@@ -54,7 +59,7 @@ public static class DevSeed
         db.AddRange(north, south);
         await db.SaveChangesAsync(ct);
 
-        await SeedUsersAsync(db, t, north, south, ct);
+        await SeedUsersAsync(db, people.Writer, t, north, south, ct);
         var ledger = await SeedLedgerAsync(db, t, company, ct);
         await SeedInventoryAsync(db, t, north, south, ct);
         await SeedCustomersAsync(db, t, north, ct);
@@ -76,16 +81,12 @@ public static class DevSeed
         await tx.CommitAsync(ct);
     }
 
-    private static async Task SeedUsersAsync(PlatformDbContext db, Guid t, Rooftop north, Rooftop south, CancellationToken ct)
+    private static async Task SeedUsersAsync(PlatformDbContext db, PeopleWriter writer, Guid t, Rooftop north, Rooftop south, CancellationToken ct)
     {
         var roles = await db.Set<Role>().Where(r => r.TemplateCode != null).ToDictionaryAsync(r => r.TemplateCode!, ct);
         foreach (var template in ReferenceData.RoleTemplates)
         {
-            var user = new User
-            {
-                TenantId = t, Email = template.Code.ToLowerInvariant() + "@demo.example.test", DisplayName = "Demo " + template.Name,
-                Status = UserStatus.Active,
-            };
+            var user = await writer.NewAsync(t, template.Code.ToLowerInvariant() + "@demo.example.test", "Demo " + template.Name, UserStatus.Active, ct);
             db.Add(user);
             await db.SaveChangesAsync(ct);
             db.Add(new UserRooftopRole { TenantId = t, UserId = user.Id, RooftopId = north.Id, RoleId = roles[template.Code].Id });

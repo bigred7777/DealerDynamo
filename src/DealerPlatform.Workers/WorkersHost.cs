@@ -9,6 +9,7 @@ using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using DealerPlatform.Workers.Handlers;
 using DealerPlatform.Workers.Scheduling;
@@ -100,6 +101,9 @@ public static class WorkersHost
         services.TryAddSingleton(sp => new DataKeyStore(
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
+        services.AddPeopleDirectory();
+        // People data encryption Task 7: refuse to start on a database before rollout step (c).
+        services.AddHostedService<PeopleSchemaStartupCheck>();
 
         // The settings catalog, entitlements and effective values (Plan 4 Task 6: the sending gate reads EffectiveSettings). Needs the
         // ITenantSettingsCache and the Func<Guid, PlatformDbContext> registered above.

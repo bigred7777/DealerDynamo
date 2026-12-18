@@ -187,6 +187,15 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         return await db.Set<User>().AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId);
     }
 
+    /// <summary>The person's name and address as the application reads them (the people directory; the plain columns are not read).</summary>
+    private async Task<DealerPlatform.Security.People.Person?> PersonOfAsync(Guid tenantId, Guid userId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await TestPeople.Directory(Sql).PersonOfAsync(db, userId, default);
+    }
+
+    private async Task<string?> NameOfAsync(Guid tenantId, Guid userId) => (await PersonOfAsync(tenantId, userId))?.DisplayName;
+
     private async Task<int> UserCountAsync(Guid tenantId)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
@@ -257,8 +266,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         Assert.Equal([Store(d.Annex, d.Roles["Technician"]), Store(d.Main, d.Roles["Salesperson"], d.Roles["BdcAgent"])], Stores(person));
 
         var stored = await UserAsync(d.TenantId, id);
+        var read = await PersonOfAsync(d.TenantId, id);
         Assert.Equal((address, "Ivy Example", UserStatus.Invited, (string?)null, admin.UserId),
-            (stored!.Email, stored.DisplayName, stored.Status, stored.IdentityProviderSubject, stored.CreatedBy));
+            (read!.Email, read.DisplayName, stored!.Status, stored.IdentityProviderSubject, stored.CreatedBy));
         var email = await _api.Emails.WaitForAsync(AccountEmailKind.Invite, address);
         var token = TokenOf(email.Link);
         Assert.Equal(43, token.Length);
@@ -612,7 +622,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.Contains(field, (await ExpectAsync(HttpStatusCode.BadRequest, UpdateAsync(admin.Client, sam.UserId, body), "validation-failed")).ErrorFields);
 
         Assert.Equal(before, await AssignmentsAsync(d.TenantId, sam.UserId));
-        Assert.Equal("Sam Sales", (await UserAsync(d.TenantId, sam.UserId))!.DisplayName);
+        Assert.Equal("Sam Sales", (await NameOfAsync(d.TenantId, sam.UserId)));
         Assert.Empty(await PeopleActionsAsync(d.TenantId));
     }
 
@@ -706,7 +716,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.Equal(users, await UserCountAsync(d.TenantId));
             Assert.Equal(audit, (await AuditAsync(d.TenantId)).Count);
             Assert.Equal(sent, _api.Emails.Sent.Count);
-            Assert.Equal(("Sam Sales", UserStatus.Active), ((await UserAsync(d.TenantId, sam.UserId))!.DisplayName, (await UserAsync(d.TenantId, keeper.UserId))!.Status));
+            Assert.Equal(("Sam Sales", UserStatus.Active), ((await NameOfAsync(d.TenantId, sam.UserId)), (await UserAsync(d.TenantId, keeper.UserId))!.Status));
             Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, joe.UserId))!.Status);
         }
     }
@@ -1172,7 +1182,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
 
         Assert.Equal(users, await UserCountAsync(d.TenantId));
         Assert.Equal(sent, _api.Emails.Sent.Count);
-        Assert.Equal(("Sam Sales", UserStatus.Active), ((await UserAsync(d.TenantId, sam.UserId))!.DisplayName, (await UserAsync(d.TenantId, sam.UserId))!.Status));
+        Assert.Equal(("Sam Sales", UserStatus.Active), ((await NameOfAsync(d.TenantId, sam.UserId)), (await UserAsync(d.TenantId, sam.UserId))!.Status));
         Assert.Equal(["People:Invited"], await PeopleActionsAsync(d.TenantId));
     }
 
@@ -1187,9 +1197,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         // Null services: a handler that touched any of them would throw instead of answering.
         foreach (var call in new Func<Task<IResult>>[]
                  {
-                     () => AdminEndpoints.InvitePersonAsync(new AdminEndpoints.InvitePersonRequest("a@example.com", "A", true, null), context, request, null!, null!, null!, default),
-                     () => AdminEndpoints.UpdatePersonAsync(id, new AdminEndpoints.UpdatePersonRequest("A", true, null), request, null!, null!, default),
-                     () => AdminEndpoints.SendInvitationAsync(id, context, request, null!, null!, null!, default),
+                     () => AdminEndpoints.InvitePersonAsync(new AdminEndpoints.InvitePersonRequest("a@example.com", "A", true, null), context, request, null!, null!, null!, null!, null!, null!, default),
+                     () => AdminEndpoints.UpdatePersonAsync(id, new AdminEndpoints.UpdatePersonRequest("A", true, null), request, null!, null!, null!, null!, null!, default),
+                     () => AdminEndpoints.SendInvitationAsync(id, context, request, null!, null!, null!, null!, default),
                      () => AdminEndpoints.DeactivatePersonAsync(id, request, null!, null!, default),
                      () => AdminEndpoints.ReactivatePersonAsync(id, request, null!, null!, default),
                  })
@@ -1441,7 +1451,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         var d = await DealershipAsync();
         var admin = await AdministratorAsync(d);
         var local = "quill.privacy" + Guid.NewGuid().ToString("N")[..8];
-        var address = local + "@example.com";
+        // A mail domain of its own (people data encryption Task 3: no part of an address in any text, the domain included).
+        var domain = "mail-" + Guid.NewGuid().ToString("N")[..10] + ".example.com";
+        var address = local + "@" + domain;
         const string name = "Quill Privacy";
         var answers = new List<Answer>();
         async Task<Answer> Keep(HttpStatusCode expected, Task<Answer> call, string? type = null)
@@ -1492,11 +1504,24 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             var text = texts[i];
             // The messages name what was found and where, never the value.
             Assert.False(text.Contains(local, StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the address's local part.");
+            Assert.False(text.Contains(domain, StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the address's mail domain.");
             Assert.False(text.Contains("Quill", StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the name.");
             Assert.False(tokens.Any(t => text.Contains(t, StringComparison.Ordinal)), $"Text {i} of {texts.Count} holds a token.");
             // A link's query (EF's command log names the @RawToken parameter, with its value hidden, which is not a link).
             Assert.False(System.Text.RegularExpressions.Regex.IsMatch(text, "[?&]token=", System.Text.RegularExpressions.RegexOptions.IgnoreCase),
                 $"Text {i} of {texts.Count} holds a link with a token.");
+        }
+
+        // Every change-log row of the run (entity rows included): no part of the address, no name, no token.
+        var rows = await AuditAsync(d.TenantId);
+        Assert.Contains(rows, r => r.EntityType == "User" && r.EntityId == id && r.Action == "Insert");
+        foreach (var row in rows)
+        {
+            var json = (row.BeforeJson ?? "") + (row.AfterJson ?? "");
+            Assert.False(json.Contains(local, StringComparison.OrdinalIgnoreCase), $"The {row.Action} row of {row.EntityType} holds the address's local part.");
+            Assert.False(json.Contains(domain, StringComparison.OrdinalIgnoreCase), $"The {row.Action} row of {row.EntityType} holds the mail domain.");
+            Assert.False(json.Contains("Quill", StringComparison.OrdinalIgnoreCase), $"The {row.Action} row of {row.EntityType} holds the name.");
+            Assert.False(tokens.Any(t => json.Contains(t, StringComparison.Ordinal)), $"The {row.Action} row of {row.EntityType} holds a token.");
         }
     }
 

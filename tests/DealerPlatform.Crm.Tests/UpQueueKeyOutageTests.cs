@@ -1,0 +1,94 @@
+using System.Net;
+using System.Net.Http.Json;
+using DealerPlatform.Crm.Tests.Infrastructure;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DealerPlatform.Crm.Tests;
+
+/// <summary>
+/// People data encryption, final review C M4 and M8: a change of the up queue reads the names its answer shows before it commits, so while the
+/// key-encryption key cannot be reached (past the key cache) the change is refused (503) and nothing is committed, instead of committing and
+/// then answering 503; the queue read answers 503 too. Once the key is back the same change succeeds. Made-up example.com values.
+/// </summary>
+[Collection("platform")]
+public sealed class UpQueueKeyOutageTests : IAsyncLifetime
+{
+    private static readonly string[] Sales = ["lead.read", "lead.write"];
+
+    private readonly PlatformFixture _platform;
+    private readonly SwitchableKek _kek = new(TestPeople.KekProvider());
+    private readonly ApiFactory _api;
+
+    public UpQueueKeyOutageTests(PlatformFixture platform)
+    {
+        _platform = platform;
+        _api = new ApiFactory(platform) { ConfigureServices = services => services.AddSingleton<IKeyEncryptionKeyProvider>(_kek) };
+    }
+
+    private SqlServerFixture Sql => _platform.Sql;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync() => await _api.DisposeAsync();
+
+    /// <summary>A key-encryption key that can be made unreachable and back.</summary>
+    private sealed class SwitchableKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider
+    {
+        public volatile bool Unavailable;
+
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) =>
+            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Wrap(dek, context);
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context) =>
+            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Unwrap(kekId, wrapped, context);
+    }
+
+    /// <summary>Re-encrypts the person under a new data key of the dealership that the API host has never unwrapped (so nothing is cached).</summary>
+    private async Task ReencryptUnderAFreshKeyAsync(Guid tenantId, Guid userId, string email, string name)
+    {
+        using var store = new DataKeyStore(t => TenantScope.Create(Sql, t), TestPeople.KekProvider());
+        await store.RotateAsync(tenantId, default);
+        var batch = await new AesGcmFieldEncryptor(store).EncryptManyAsync(tenantId, userId,
+            [new FieldPlaintext(Purposes.PersonEmail, email), new FieldPlaintext(Purposes.PersonDisplayName, name)], default);
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await Db.ExecAsync(conn, "UPDATE platform.[User] SET EmailEncrypted = @e, DisplayNameEncrypted = @n, EncryptionKeyId = @k WHERE Id = @id",
+            ("@e", batch.Ciphertexts[0]), ("@n", batch.Ciphertexts[1]), ("@k", batch.KeyId), ("@id", userId));
+    }
+
+    private async Task<int> MembersAsync(Guid tenantId, Guid rooftopId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await db.Set<UpQueue>().CountAsync(q => q.RooftopId == rooftopId);
+    }
+
+    [Fact]
+    public async Task A_queue_change_during_a_key_encryption_key_outage_is_refused_before_it_commits()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "UpQueueKek");
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time, displayName: "Sal Seller");
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Sales, a);
+        await ReencryptUnderAFreshKeyAsync(tenantId, user.UserId, user.Email, "Sal Seller");
+        _kek.Unavailable = true;
+
+        var join = await user.Client.PostAsJsonAsync($"/api/showroom/{a}/up-queue/join", new { });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, join.StatusCode);
+        Assert.Equal(0, await MembersAsync(tenantId, a)); // nothing committed: a retry is not "already in the queue"
+
+        _kek.Unavailable = false;
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
+        var again = await user.Client.PostAsJsonAsync($"/api/showroom/{a}/up-queue/join", new { });
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal(1, await MembersAsync(tenantId, a));
+        Assert.Contains("Sal Seller", await again.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        // The read answers 503 too while the key cannot be reached (the queue's names need it).
+        await ReencryptUnderAFreshKeyAsync(tenantId, user.UserId, user.Email, "Sal Seller");
+        _kek.Unavailable = true;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await user.Client.GetAsync($"/api/showroom/{a}/up-queue")).StatusCode);
+    }
+}

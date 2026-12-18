@@ -10915,26 +10915,20 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("DisplayName")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
-
                     b.Property<byte[]>("DisplayNameEncrypted")
+                        .IsRequired()
                         .HasColumnType("varbinary(max)");
 
-                    b.Property<string>("Email")
-                        .IsRequired()
-                        .HasMaxLength(320)
-                        .HasColumnType("nvarchar(320)");
-
                     b.Property<byte[]>("EmailEncrypted")
+                        .IsRequired()
                         .HasColumnType("varbinary(max)");
 
                     b.Property<byte[]>("EmailFingerprint")
+                        .IsRequired()
                         .HasColumnType("binary(32)");
 
                     b.Property<string>("EncryptionKeyId")
+                        .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
@@ -10971,13 +10965,9 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
-                    b.HasIndex("TenantId", "Email")
-                        .IsUnique();
-
                     b.HasIndex("TenantId", "EmailFingerprint")
                         .IsUnique()
-                        .HasDatabaseName("UX_User_Tenant_EmailFingerprint")
-                        .HasFilter("[EmailFingerprint] IS NOT NULL");
+                        .HasDatabaseName("UX_User_Tenant_EmailFingerprint");
 
                     b.ToTable("User", "platform", t =>
                         {

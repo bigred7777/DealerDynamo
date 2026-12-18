@@ -183,7 +183,7 @@ test("staff invite a new administrator for a dealer whose only administrator is 
   others.push(formerContext);
   const formerPage = await formerContext.newPage();
   const former = await acceptInvitation(formerPage, dealer);
-  deactivateByRawSetup(dealer.id, dealer.adminEmail);
+  deactivateByRawSetup(dealer.id, dealer.adminUserId);
 
   // The only administrator cannot get in (with or without an authenticator set up first, the end is the same refusal).
   await formerPage.goto("/sign-in");

@@ -5,6 +5,7 @@ using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.People;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.AspNetCore.Identity;
@@ -495,7 +496,10 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         var nia = answer.Body.GetProperty("userId").GetGuid();
 
         var user = await UserAsync(d.TenantId, nia);
-        Assert.Equal((address, "Nia New", UserStatus.Invited, (string?)null), (user!.Email, user.DisplayName, user.Status, user.IdentityProviderSubject));
+        Person? read;
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+            read = await TestPeople.Directory(Sql).PersonOfAsync(db, nia, default);
+        Assert.Equal((address, "Nia New", UserStatus.Invited, (string?)null), (read!.Email, read.DisplayName, user!.Status, user.IdentityProviderSubject));
         Assert.Equal(Expected((d.Main, d.Roles["GroupAdmin"]), (d.Annex, d.Roles["GroupAdmin"])), await AssignmentsAsync(d.TenantId, nia));
         Assert.Equal(1, EmailsTo(address));
         Assert.Equal(0, NoticesTo(address));
@@ -769,7 +773,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
                 await Task.Delay(50);
             }
         }
-        await ExecAsync("UPDATE platform.[User] SET DisplayName = DisplayName WHERE TenantId = @t AND Id = @u", ("@t", d.TenantId), ("@u", sam.UserId));
+        await ExecAsync("UPDATE platform.[User] SET Status = Status WHERE TenantId = @t AND Id = @u", ("@t", d.TenantId), ("@u", sam.UserId));
         await tx.CommitAsync();
         Assert.True(await NoticeSentAsync(reset));
         Assert.Equal(["People:TwoFactorReset", "Ops:ResetTwoFactor"], await ActionsAsync(d.TenantId));
@@ -1130,7 +1134,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
             else
                 Assert.Equal(id, refused.GetProperty("personId").GetGuid());
             await using var db = TenantScope.Create(Sql, d.TenantId);
-            Assert.Equal(1, await db.Set<User>().CountAsync(u => u.Email == address || u.Email == address.ToUpperInvariant()));
+            Assert.Equal(1, (await TestPeople.Directory(Sql).AllAsync(db, default)).Count(p => string.Equals(p.Email, address, StringComparison.OrdinalIgnoreCase)));
             Assert.Equal(1, EmailsTo(address));
         }
     }

@@ -52,7 +52,7 @@ public sealed class LeadRouterTests(PlatformFixture platform)
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             foreach (var id in ids)
-                db.Add(new User { Id = id, TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = "Rep", Status = UserStatus.Active });
+                db.Add(await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", "Rep", UserStatus.Active, id));
             await db.SaveChangesAsync();
         }
 

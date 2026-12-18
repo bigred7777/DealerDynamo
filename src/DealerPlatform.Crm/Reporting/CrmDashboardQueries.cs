@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.People;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Reporting;
@@ -57,7 +58,7 @@ public sealed record SalespersonStats(Guid UserId, string DisplayName, int Leads
 /// Percentages are <c>100 × numerator / denominator</c>, 0 when the denominator is 0; minutes and percentages are rounded to one decimal,
 /// half away from zero. Scoped.
 /// </summary>
-public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock clock, ITenantSettingsCache settings)
+public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock clock, ITenantSettingsCache settings, PeopleDirectory directory)
 {
     /// <summary>Longest range, counted inclusive.</summary>
     public const int MaxRangeDays = 366;
@@ -164,10 +165,9 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
         }
 
         var userIds = people.Keys.ToList();
-        var names = userIds.Count == 0
-            ? new Dictionary<Guid, string>()
-            : await db.Set<User>().AsNoTracking().Where(u => userIds.Contains(u.Id))
-                .Select(u => new { u.Id, u.DisplayName }).ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
+        // Names through the people directory (one read; the order below is unchanged: only the source of the names moved). An unreachable
+        // key-encryption key (past the key cache) answers 503 through the global handler; accepted.
+        var names = userIds.Count == 0 ? new Dictionary<Guid, string>() : await directory.NamesOfAsync(db, userIds, ct);
         var bySalesperson = people
             .Select(kv => new SalespersonStats(kv.Key, names.GetValueOrDefault(kv.Key, ""), kv.Value.Leads, kv.Value.Calls, kv.Value.Emails,
                 kv.Value.Texts, kv.Value.AppointmentsSet, kv.Value.Sold))

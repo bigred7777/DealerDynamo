@@ -54,15 +54,11 @@ public static class TestSignIn
         await RefreshAntiforgeryAsync(client);
     }
 
-    /// <summary>A platform.User awaiting an invite, inserted as dp_app in its tenant.</summary>
+    /// <summary>A platform.User awaiting an invite, stored encrypted (<see cref="TestPeople"/>), inserted as dp_app in its tenant.</summary>
     public static async Task<(Guid UserId, string Email)> CreateInvitedUserAsync(SqlServerFixture sql, Guid tenantId, string? email = null, string displayName = "Test User")
     {
         email ??= NewEmail();
-        await using var db = TenantScope.Create(sql, tenantId);
-        var user = new User { TenantId = tenantId, Email = email, DisplayName = displayName, Status = UserStatus.Invited };
-        db.Add(user);
-        await db.SaveChangesAsync();
-        return (user.Id, email);
+        return (await TestPeople.AddAsync(sql, tenantId, email, displayName, UserStatus.Invited), email);
     }
 
     public static async Task<string> InviteAsync(SqlServerFixture sql, Guid tenantId, Guid userId)

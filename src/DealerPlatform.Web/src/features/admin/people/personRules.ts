@@ -4,7 +4,7 @@
  * rule is wider than can be written here (the framework's own address parser), the server has the last word and its message is shown.
  */
 
-/** The longest name, after trimming (`platform.User.DisplayName`). */
+/** The longest name, after trimming (the server's `AdminEndpoints.MaxDisplayNameLength`). */
 export const maxNameLength = 100;
 /** The most UTF-8 bytes of an address, after trimming: what a sign-in account can hold. */
 export const maxEmailBytes = 254;

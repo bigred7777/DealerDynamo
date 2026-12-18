@@ -4,16 +4,15 @@
 -- an 'Ops:CreateTenant' AuditLog row, in one transaction), with these differences:
 -- * The caller supplies both ids (@TenantId, @AdminUserId): it encrypts the admin's address and name under the new dealership's data key,
 --   bound to the admin's User id, before calling. A @TenantId that already exists fails on the primary key.
--- * The admin User gets the encrypted values, the key id and the fingerprint. Until Task 7 it also gets the plain @AdminEmail and
---   @AdminDisplayName, which are then required (blank or NULL is 50063); Task 7 ignores them, Task 8 removes them.
--- * The invite comes from identity.usp_CreateInviteV2 (address and fingerprint).
+-- * The admin User gets the encrypted values, the key id and the fingerprint only (people data encryption Task 8 removed the plain columns,
+--   and the plain @AdminEmail and @AdminDisplayName parameters that Task 7 had left accepted and ignored).
+-- * The invite comes from identity.usp_CreateInviteV2 (the fingerprint).
 -- Privileged: EXECUTE for dp_platform only (inline below), never listed in security.ProcAccess. Must be called WITHOUT a tenant in
 -- SESSION_CONTEXT; it pins @TenantId there read-only, so the caller must dispose the connection afterwards. Ownership chaining lets it
 -- write the tables and call the nested procedures. The audit row carries the operator's account id and IP if set in SESSION_CONTEXT,
 -- never the admin's address or name.
 -- Errors: 50060 a tenant is already set in SESSION_CONTEXT; 50061 unknown plan; 50062 unknown time zone; 50063 a required value is
--- missing or blank (name, rooftop name, dealer code, either id, either ciphertext, the key id, the fingerprint, and in this body the plain
--- address and name); 50066 the GroupAdmin role template is missing. Errors of the nested procedures propagate unchanged.
+-- missing or blank (name, rooftop name, dealer code, either id, either ciphertext, the key id, the fingerprint); 50066 the GroupAdmin role template is missing. Errors of the nested procedures propagate unchanged.
 CREATE OR ALTER PROCEDURE platform.usp_CreateTenantV2
     @TenantId                  UNIQUEIDENTIFIER,
     @AdminUserId               UNIQUEIDENTIFIER,
@@ -26,9 +25,7 @@ CREATE OR ALTER PROCEDURE platform.usp_CreateTenantV2
     @AdminDisplayNameEncrypted VARBINARY(MAX),
     @AdminEncryptionKeyId      NVARCHAR(100),
     @AdminEmailFingerprint     BINARY(32),
-    @InviteToken               VARBINARY(32) OUTPUT,
-    @AdminEmail                NVARCHAR(320) = NULL,
-    @AdminDisplayName          NVARCHAR(100) = NULL
+    @InviteToken               VARBINARY(32) OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -45,8 +42,7 @@ BEGIN
        OR @AdminEmailEncrypted IS NULL OR DATALENGTH(@AdminEmailEncrypted) = 0
        OR @AdminDisplayNameEncrypted IS NULL OR DATALENGTH(@AdminDisplayNameEncrypted) = 0
        OR NULLIF(LTRIM(RTRIM(@AdminEncryptionKeyId)), N'') IS NULL OR @AdminEmailFingerprint IS NULL
-       OR NULLIF(LTRIM(RTRIM(@AdminEmail)), N'') IS NULL OR NULLIF(LTRIM(RTRIM(@AdminDisplayName)), N'') IS NULL
-        THROW 50063, N'platform.usp_CreateTenantV2: name, rooftop name, dealer code, both ids, the encrypted admin values, key id, fingerprint, admin email and admin display name are required.', 1;
+        THROW 50063, N'platform.usp_CreateTenantV2: name, rooftop name, dealer code, both ids, the encrypted admin values, key id and fingerprint are required.', 1;
 
     DECLARE @PlanId UNIQUEIDENTIFIER = (SELECT Id FROM platform.[Plan] WHERE Code = @PlanCode);
     DECLARE @Modules TABLE (Module NVARCHAR(32) NOT NULL PRIMARY KEY);
@@ -92,9 +88,9 @@ BEGIN
 
     EXEC platform.usp_ProvisionTenantRoles;
 
-    INSERT platform.[User] (Id, TenantId, Email, DisplayName, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, Status,
+    INSERT platform.[User] (Id, TenantId, EmailEncrypted, DisplayNameEncrypted, EncryptionKeyId, EmailFingerprint, Status,
                             IdentityProviderSubject, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
-    VALUES (@UserId, @Id, LTRIM(RTRIM(@AdminEmail)), LTRIM(RTRIM(@AdminDisplayName)), @AdminEmailEncrypted, @AdminDisplayNameEncrypted,
+    VALUES (@UserId, @Id, @AdminEmailEncrypted, @AdminDisplayNameEncrypted,
             @AdminEncryptionKeyId, @AdminEmailFingerprint, N'Invited', NULL, @Now, @Now, NULL, NULL);
 
     INSERT platform.UserRooftopRole (Id, TenantId, UserId, RooftopId, RoleId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)

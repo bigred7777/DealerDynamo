@@ -193,7 +193,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         CrmTestData.Sender(new FakeSettings(), time ?? new FixedTime(Noon), sms, new NoEmail(), stopper: stopper);
 
     private static MessageService Service(MessageSender sender) =>
-        new(new FakeSettings(), sender, CrmTestData.Tokens(), new FixedTime(Noon), NullLogger<MessageService>.Instance);
+        new(new FakeSettings(), sender, CrmTestData.Tokens(), CrmTestData.NoPeople, new FixedTime(Noon), NullLogger<MessageService>.Instance);
 
     /// <summary>Delivers <c>crm.message.queued</c> as ConsumerHost does: one transaction on the host's context, handler, save, commit.</summary>
     private async Task HandleQueuedAsync(Guid tenantId, Guid messageId, MessageService service)

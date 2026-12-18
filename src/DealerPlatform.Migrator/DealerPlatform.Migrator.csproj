@@ -9,6 +9,10 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <!-- MigratorCli.RunAsync's compose seam (a host without ICU) is internal: only the migrator tests use it. -->
+    <InternalsVisibleTo Include="DealerPlatform.Data.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Data/DealerPlatform.Data.csproj" />
     <ProjectReference Include="../DealerPlatform.Identity/DealerPlatform.Identity.csproj" />
   </ItemGroup>

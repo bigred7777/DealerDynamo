@@ -519,7 +519,7 @@ public sealed class ProviderFlowTests(PlatformFixture platform) : IAsyncLifetime
         var userId = Guid.NewGuid();
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
-            db.Add(new User { Id = userId, TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = "Rep", Status = UserStatus.Active });
+            db.Add(await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", "Rep", UserStatus.Active, userId));
             var template = new MessageTemplate { TenantId = tenantId, Name = "Auto " + marker, Channel = ContactChannel.Sms, Body = "Hi {{customer.firstName}} " + marker };
             db.Add(template);
             var process = new SalesProcess { TenantId = tenantId, Name = "E2E " + marker[..14] };
