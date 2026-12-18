@@ -20,8 +20,9 @@ namespace DealerPlatform.Data.Migrations
     /// up to 3 s per attempt is possible; the timeout bounds it, it does not prevent it); (5) and (6) <c>platform.User</c>, then
     /// <c>platform.AuditLog</c>, each rebuilt by a command of its own (Task 8 review m4), online where the engine allows it. Every step can
     /// run again, so a run interrupted anywhere is finished by the next one; a run that fails starts the migration over (EF Core records it
-    /// only at its end), the rebuilds included. The migrator applies this migration only in a run that starts with rollout step (c) applied
-    /// in full, after verifying every person (or when there are no people).
+    /// only at its end), the rebuilds included. On a database with people the migrator applies this migration only when the operator passed
+    /// <c>--remove-plain-people</c> and the run starts with rollout step (c) applied in full and a completed earlier run recorded, after
+    /// verifying every person (final review, 18 Dec 2026); without people, in any run.
     /// </para>
     /// Down restores empty columns with their defaults (schema only; the values are gone for good).
     /// </summary>

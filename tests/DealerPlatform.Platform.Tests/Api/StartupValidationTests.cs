@@ -281,7 +281,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     /// <summary>
     /// People data encryption Task 7 (ruling Q8): the API and the Workers refuse to start on a database before rollout step (c) (the fingerprint
     /// still nullable, or the plain address without its default), naming the migrator and no value; the Test environment skips the check. Task 7
-    /// review I1: also before the account half of step (c) and its procedures; Task 8: a database without the plain columns (step (d)) starts.
+    /// review I1: also before the account half of step (c) and its procedures; Task 8: a database without the plain columns (step (d)) starts;
+    /// final review: only with the completion marker of a migrator run.
     /// </summary>
     [Fact]
     public async Task Hosts_refuse_to_start_on_a_database_before_people_data_encryption_step_c()
@@ -333,6 +334,16 @@ public sealed class StartupValidationTests(PlatformFixture platform)
                 THROW 50162, N'superseded.', 1;
             END
             """);
+        // Final review (Task 9 review I1): and the completion marker of a migrator run that exited 0 with step (c) applied in full. No marker
+        // table, or no marker row (a run that died after its repeatable 108, in a later repeatable, the policy rebuild or the grants): refused.
+        var noMarker = await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        Assert.Contains("no migrator run has completed since", noMarker.Message, StringComparison.Ordinal);
+        await Db.ExecAsync(before.ConnectionString, "CREATE TABLE platform.MigratorMarker (Name nvarchar(100) NOT NULL PRIMARY KEY, RecordedAt datetime2(3) NOT NULL);");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        await Db.ExecAsync(before.ConnectionString, "INSERT platform.MigratorMarker (Name, RecordedAt) VALUES (N'SomethingElse', SYSUTCDATETIME());");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Check(before.ConnectionString, "Production").StartAsync(default));
+        await Db.ExecAsync(before.ConnectionString,
+            $"INSERT platform.MigratorMarker (Name, RecordedAt) VALUES (N'{DealerPlatform.Security.People.PeopleSchemaStartupCheck.CompletedRunMarker}', SYSUTCDATETIME());");
         await Check(before.ConnectionString, "Production").StartAsync(default);
 
         // Task 8 (ruling Q4): rollout step (d), the plain columns gone: starts.

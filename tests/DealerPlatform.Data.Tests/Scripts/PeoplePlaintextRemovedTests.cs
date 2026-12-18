@@ -277,7 +277,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         await using (var accounts = Accounts(db))
             Assert.Equal(invitations, await accounts.Invites.CountAsync()); // the model reads the table without the column
 
-        var verify = await MigratorWithStepDAsync(db, "--verify-people");
+        var verify = await MigratorAsDeployedAsync(db, TestPeople.MigratorEnvironment(), "--verify-people");
         Assert.True(verify.Exit == 0, verify.Output + verify.Error);
         Assert.Contains("Rollout step (d) is applied: the plain columns are gone.", verify.Output, StringComparison.Ordinal);
         Assert.False(await PeopleBackfill.IsNeededAsync(db.ConnectionString, default));
@@ -408,8 +408,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         var first = await MigratorWithStepDAsync(db);
 
         Assert.True(first.Exit == 0, first.Output + first.Error);
-        Assert.Contains("People data encryption step (d) (the plain name and address columns removed) was not applied: this run applied step (c).",
-            first.Output, StringComparison.Ordinal);
+        Assert.Contains(DatabaseMigrator.HeldBackLine(switchGiven: true, stepCCompleteAtStart: false), first.Output, StringComparison.Ordinal);
         Assert.Contains("Database migrated.", first.Output, StringComparison.Ordinal);
         Assert.Equal(0, await AllowsNullAsync(db));
         Assert.True(await PlainColumnExistsAsync(db));
@@ -443,7 +442,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
 
         var noSettings = await MigratorWithStepDAsync(db, name => name == "DOTNET_ENVIRONMENT" ? "Production" : null);
         var (noIcuOutput, noIcuError) = (new StringWriter(), new StringWriter());
-        var noIcuExit = await MigratorCli.RunAsync([db.ConnectionString], TestPeople.MigratorEnvironment(), noIcuOutput, noIcuError, default, compose: text => text);
+        var noIcuExit = await MigratorCli.RunAsync([db.ConnectionString, DatabaseMigrator.RemovePlainPeopleSwitch], TestPeople.MigratorEnvironment(), noIcuOutput, noIcuError, default, compose: text => text);
         var noIcu = (Exit: noIcuExit, Output: noIcuOutput.ToString(), Error: noIcuError.ToString());
 
         foreach (var run in new[] { noSettings, noIcu })
@@ -495,21 +494,34 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         Assert.NotEqual(Guid.Empty, avery);
     }
 
-    /// <summary>Ruling Q3: a database collation other than the recorded one is printed but does not block step (d).</summary>
+    /// <summary>
+    /// Ruling Q3, final review (ruling Q7): a database collation other than the recorded one is a warning only: it neither fails the verification
+    /// nor blocks step (d), before step (c) or after it. Everything else the verification finds does both, people of a dealership missing from
+    /// platform.Tenant included (final review B M1).
+    /// </summary>
     [Fact]
     public void The_step_d_gate_ignores_the_collation_and_nothing_else()
     {
         var ready = new PeopleBackfill.Verification { DatabaseCollation = "Latin1_General_100_CI_AS", EmailCollation = "(not compared)", StepCApplied = true };
         Assert.True(ready.StepDReady);
-        Assert.False(ready.Clean);
+        Assert.True(ready.Clean);
+        Assert.True(ready.CollationDiffers);
+        var beforeStepC = new PeopleBackfill.Verification { DatabaseCollation = PeopleBackfill.ExpectedCollation, EmailCollation = "Latin1_General_100_CS_AS" };
+        Assert.True(beforeStepC.Clean);
+        Assert.True(beforeStepC.CollationDiffers);
+        Assert.False(new PeopleBackfill.Verification { DatabaseCollation = PeopleBackfill.ExpectedCollation, EmailCollation = PeopleBackfill.ExpectedCollation }.CollationDiffers);
         var one = new[] { new PeopleBackfill.Collision(Guid.NewGuid(), Guid.NewGuid()) };
         foreach (var notReady in new[]
                  {
                      ready with { Unconverted = one }, ready with { HalfConverted = one }, ready with { Unreadable = one },
                      ready with { FingerprintMismatch = one }, ready with { Collisions = one }, ready with { Unconvertible = one },
                      ready with { KeysDoNotUnwrap = [Guid.NewGuid()] }, ready with { ColumnsMissing = true },
+                     ready with { OutsideEveryDealership = 1 },
                  })
+        {
             Assert.False(notReady.StepDReady);
+            Assert.False(notReady.Clean);
+        }
     }
 
     /// <summary>Ruling Q1: the drop refuses (50163) unless the account migration whose 012 compares the plain addresses has run.</summary>
@@ -571,7 +583,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         var first = await MigratorWithStepDAsync(db);
 
         Assert.True(first.Exit == 0, first.Output + first.Error);
-        Assert.Contains("was not applied: this run applied step (c).", first.Output, StringComparison.Ordinal);
+        Assert.Contains(DatabaseMigrator.HeldBackLine(switchGiven: true, stepCCompleteAtStart: false), first.Output, StringComparison.Ordinal);
         Assert.Contains("Invitations: ", first.Output, StringComparison.Ordinal); // the account half ran in this run
         Assert.DoesNotContain("People audit rewrite", first.Output, StringComparison.Ordinal);
         Assert.True(await PlainColumnExistsAsync(db));
@@ -613,7 +625,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         var first = await MigratorWithStepDAsync(db);
 
         Assert.True(first.Exit == 0, first.Output + first.Error);
-        Assert.Contains("was not applied: this run applied step (c).", first.Output, StringComparison.Ordinal);
+        Assert.Contains(DatabaseMigrator.HeldBackLine(switchGiven: true, stepCCompleteAtStart: false), first.Output, StringComparison.Ordinal);
         Assert.True(await PlainColumnExistsAsync(db));
         Assert.Equal(50162, await SupersededProbeAsync(db)); // the run's repeatables are in place again
 

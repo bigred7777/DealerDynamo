@@ -7,16 +7,18 @@ namespace DealerPlatform.Security.People;
 
 /// <summary>
 /// People data encryption Task 7 (ruling Q8 of 17 Dec 2026): the API and the Workers refuse to start on a database where rollout step (c) is
-/// not applied (<see cref="StepCProblemAsync"/>). This build never writes the plain <c>Email</c> and <c>DisplayName</c> and reads every person's
-/// encrypted columns as required: before step (c) every invitation would fail (the plain columns have no default yet) and every list holding
-/// a person not converted yet would fail. The message names the migrator, never a person or a value. The Test environment skips the check
-/// (test hosts may point at a database that is not there); everywhere else it runs, Development included.
+/// not applied in full (<see cref="StepCProblemAsync"/>). This build never writes the plain <c>Email</c> and <c>DisplayName</c> and reads every
+/// person's encrypted columns as required, so it needs the required encrypted columns and the superseded procedures refusing (a person not
+/// converted could not be listed, and an older procedure would write a person without them). The message names the migrator, never a person
+/// or a value. The Test environment skips the check (test hosts may point at a database that is not there); everywhere else it runs,
+/// Development included.
 /// <para>
-/// Task 7 review I1: the check also proves that the migrator finished the run that applied step (c), not only its platform half: the
-/// superseded <c>[identity].usp_CreateInvite</c> answers 50162, which it does only once the repeatables were re-applied, and the migrator
-/// re-applies them only after the account migrations (the invitation half of step (c)) succeeded. The probe runs inside a transaction that
-/// is rolled back, with a random person id, so even an older body changes nothing. Task 8 (ruling Q4): a database at rollout step (d), where
-/// the plain columns are gone, is accepted too.
+/// Task 7 review I1: the superseded <c>[identity].usp_CreateInvite</c> must answer 50162, which it does only once the repeatables of the run
+/// were re-applied. The probe runs inside a transaction that is rolled back, with a random person id, so even an older body changes nothing.
+/// Task 8 (ruling Q4): a database at rollout step (d), where the plain columns are gone, is accepted too. Final review (ruling of 18 Dec 2026,
+/// Task 9 review I1): the probe proves only that one repeatable ran, so the check also requires the completion marker
+/// (<see cref="CompletedRunMarker"/> in <c>platform.MigratorMarker</c>), which the migrator writes as the very last action of a run that
+/// exits 0 with step (c) applied in full: a run that died in its later repeatables, its policy rebuild or its grants leaves none.
 /// </para>
 /// </summary>
 public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContext> contexts, IHostEnvironment environment,
@@ -38,7 +40,8 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
     /// <summary>
     /// Why this build cannot run on <paramref name="db"/>'s database, or null when it can: <c>platform.User.EmailFingerprint</c> must be NOT NULL,
     /// the plain <c>Email</c> must have its default <c>DF_User_Email</c> or be gone (step (d)), and the superseded
-    /// <c>[identity].usp_CreateInvite</c> must refuse with 50162 (the repeatables of a finished step (c) run).
+    /// <c>[identity].usp_CreateInvite</c> must refuse with 50162 (the repeatables of a step (c) run), and the completion marker must be recorded
+    /// (<see cref="CompletedRunMarker"/>).
     /// </summary>
     public static async Task<string?> StepCProblemAsync(PlatformDbContext db, CancellationToken ct)
     {
@@ -52,14 +55,32 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
         {
             // Not composable (a batch with TRY and a transaction): read as a list, never composed.
             var answers = await db.Database.SqlQueryRaw<int>(SupersededProcedureProbe).ToListAsync(ct);
-            if (answers is [SupersededProcedureError])
+            if (answers is [SupersededProcedureError] && await db.Database.SqlQueryRaw<int>(CompletedRunMarkerProbe).ToListAsync(ct) is [1])
                 return null;
         }
 
         return "The database is not at rollout step (c) of people data encryption (migration PeopleEncryptedRequired, the account migration "
-               + "IdentityInviteFingerprintRequired or the procedures of that run are not applied): this build keeps people's names and addresses "
-               + "only in the encrypted columns. Run the migrator for this build first.";
+               + "IdentityInviteFingerprintRequired or the procedures of that run are not applied, or no migrator run has completed since): this "
+               + "build keeps people's names and addresses only in the encrypted columns. Run the migrator for this build first.";
     }
+
+    /// <summary>
+    /// The name of the row in <c>platform.MigratorMarker</c> that the migrator writes as the very last action of a run that exits 0 with rollout
+    /// step (c) applied in full (after every repeatable, the policy rebuild and the grants). Rollout step (d) needs it at the start of a run.
+    /// </summary>
+    public const string CompletedRunMarker = "PeopleStepCRunCompleted";
+
+    /// <summary>
+    /// Read only: one row, 1 when the completion marker is recorded, 0 otherwise (also when <c>platform.MigratorMarker</c> does not exist yet).
+    /// Not composable: read as a list. Shared with the migrator.
+    /// </summary>
+    public const string CompletedRunMarkerProbe = """
+        SET NOCOUNT ON;
+        IF OBJECT_ID(N'platform.MigratorMarker', N'U') IS NULL
+            SELECT 0 AS [Value];
+        ELSE
+            SELECT CAST(COUNT(*) AS int) AS [Value] FROM platform.MigratorMarker WHERE Name = N'PeopleStepCRunCompleted';
+        """;
 
     /// <summary>
     /// The probe of the superseded <c>[identity].usp_CreateInvite</c>: executed with a random person id inside a transaction that is rolled

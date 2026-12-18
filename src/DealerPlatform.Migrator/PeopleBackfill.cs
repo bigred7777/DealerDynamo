@@ -62,7 +62,12 @@ public static class PeopleBackfill
     /// <summary>How many times a batch is tried when the lock is busy or the batch is a deadlock victim, before the dealership is skipped.</summary>
     public const int BatchAttempts = 3;
 
-    /// <summary>The collation the recorded address rules hold under (<c>AddressIndexVectors</c>); <c>--verify-people</c> reports any other.</summary>
+    /// <summary>
+    /// The collation the recorded address rules hold under (<c>AddressIndexVectors</c>); <c>--verify-people</c> warns about any other. Final review
+    /// (ruling Q7): a warning only, at every step. Nothing the backfill or the verification decides depends on it (normalisation, comparison and
+    /// grouping are done in C#, ordinal); the one comparison in SQL, <c>012</c>'s <c>Invite.Email = User.Email</c> at step (c), can at worst
+    /// delete an unused invitation as "address changed" under a collation that tells the two spellings apart (the person can be sent it again).
+    /// </summary>
     public const string ExpectedCollation = "SQL_Latin1_General_CP1_CI_AS";
 
     /// <summary>A person of a dealership the backfill reports (ids only).</summary>
@@ -128,22 +133,29 @@ public static class PeopleBackfill
         public bool StepDApplied { get; init; }
 
         /// <summary>
-        /// Task 8 (rulings Q2, Q3): whether rollout step (d) may remove the plain columns: every person converted, readable, with a matching
-        /// fingerprint and no collision, every dealership's keys unwrap. The database collation is not part of it (nothing after step (c)
-        /// depends on it).
+        /// Final review B M1: people of a dealership missing from <c>platform.Tenant</c>. Row-level security hides them from every session, so
+        /// the backfill, guard 011 and this verification cannot see them; counted from the table's total (<c>sys.dm_db_partition_stats</c>)
+        /// against the people of every listed dealership. Not clean while above 0.
         /// </summary>
-        public bool StepDReady =>
-            !ColumnsMissing
-            && Unconverted.Count == 0 && HalfConverted.Count == 0 && NameDrift.Count == 0 && AddressDrift.Count == 0
-            && Unreadable.Count == 0 && FingerprintMismatch.Count == 0 && Collisions.Count == 0 && Unconvertible.Count == 0
-            && KeysDoNotUnwrap.Count == 0;
+        public int OutsideEveryDealership { get; init; }
 
+        /// <summary>Whether the database collation (and before step (c) the address column's) is not the expected one: a warning only.</summary>
+        public bool CollationDiffers =>
+            DatabaseCollation != ExpectedCollation || (!StepCApplied && !ColumnsMissing && EmailCollation != ExpectedCollation);
+
+        /// <summary>
+        /// Task 8 (rulings Q2, Q3): whether rollout step (d) may remove the plain columns: every person converted, readable, with a matching
+        /// fingerprint and no collision, every dealership's keys unwrap, no person outside every dealership. The collation is not part of it.
+        /// Final review: the same as <see cref="Clean"/>.
+        /// </summary>
+        public bool StepDReady => Clean;
+
+        /// <summary>The verification found nothing (final review, ruling Q7: a collation other than the expected one is a warning, not a failure).</summary>
         public bool Clean =>
             !ColumnsMissing
-            && DatabaseCollation == ExpectedCollation && (StepCApplied || EmailCollation == ExpectedCollation)
             && Unconverted.Count == 0 && HalfConverted.Count == 0 && NameDrift.Count == 0 && AddressDrift.Count == 0
             && Unreadable.Count == 0 && FingerprintMismatch.Count == 0 && Collisions.Count == 0 && Unconvertible.Count == 0
-            && KeysDoNotUnwrap.Count == 0;
+            && KeysDoNotUnwrap.Count == 0 && OutsideEveryDealership == 0;
     }
 
     /// <summary>
@@ -161,6 +173,14 @@ public static class PeopleBackfill
 
     /// <summary>The key-encryption key (or Unicode normalisation) cannot be used and people need converting: nothing was changed (exit code 4).</summary>
     public sealed class KeyUnusableException(string message) : InvalidOperationException(message);
+
+    /// <summary>
+    /// Final review B I2: rollout step (c) is to come and people exist, but the key-encryption key (or Unicode normalisation) cannot be used, so the
+    /// drift pass (which repairs converted people an older build renamed in the plain column only) cannot run: nothing was changed (exit code 4).
+    /// </summary>
+    public sealed class StepCKeyUnusableException(string problem) : InvalidOperationException(
+        "Refusing to migrate: rollout step (c) of people data encryption makes the encrypted columns the only truth, and the run that applies it "
+        + $"first checks every converted person against the plain columns, which needs the key-encryption key, but {problem} Nothing was changed.");
 
     /// <summary>
     /// People data encryption Task 7: the backfill left people unconverted while rollout step (c) (<c>PeopleEncryptedRequired</c>) is still to
@@ -546,6 +566,24 @@ public static class PeopleBackfill
                     return;
             }
 
+            // Task 6 review m2 (final review): every data key the converted rows name (retired ones included) is unwrapped now, outside the
+            // lock, so the drift check under the lock finds it cached rather than holding the lock across a key-vault round trip. A key that
+            // does not work is left to the batch (its rows are rewritten from the plain values); an unreachable key-encryption key stops the
+            // run, as anywhere else.
+            var keyIds = await QueryAsync(conn, null,
+                "SELECT DISTINCT EncryptionKeyId FROM platform.[User] WHERE TenantId = @t AND EncryptionKeyId IS NOT NULL AND EncryptionKeyId <> N''", ct,
+                r => r.GetString(0), ("@t", tenantId));
+            foreach (var keyId in keyIds)
+            {
+                try
+                {
+                    await people.DataKeys.UseKeyAsync(tenantId, keyId, static (_, _) => 0, ct);
+                }
+                catch (CryptographicException)
+                {
+                }
+            }
+
             var toConvert = everyone.Where(p => p.State != RowState.Converted && !excluded.Contains(p.Id)).ToList();
             if (toConvert.Count > 0)
             {
@@ -851,6 +889,8 @@ public static class PeopleBackfill
             ? $"Collation: database {databaseCollation} (expected {ExpectedCollation})."
             : $"Collation: database {databaseCollation}, addresses {emailCollation} (expected {ExpectedCollation}).");
 
+        // Final review B M1: the people total is read before and after the visit (rows added or removed while counting must not count).
+        var peopleBefore = await TotalRowsAsync(conn, "platform.[User]", ct);
         var tenants = await TenantsAsync(adminConnectionString, ct);
         if (!await HasEncryptedColumnsAsync(conn, ct))
         {
@@ -979,6 +1019,7 @@ public static class PeopleBackfill
 
         var dataKeysAfter = await TotalRowsAsync(conn, "platform.TenantDataKey", ct);
         var fingerprintKeysAfter = await TotalRowsAsync(conn, "platform.TenantFingerprintKey", ct);
+        var peopleAfter = await TotalRowsAsync(conn, "platform.[User]", ct);
         var report = new Verification
         {
             DatabaseCollation = databaseCollation,
@@ -999,6 +1040,8 @@ public static class PeopleBackfill
             KeysDoNotUnwrap = keysDoNotUnwrap,
             OrphanedDataKeys = Math.Max(0, Math.Max(dataKeysBefore, dataKeysAfter) - visibleDataKeys),
             OrphanedFingerprintKeys = Math.Max(0, Math.Max(fingerprintKeysBefore, fingerprintKeysAfter) - visibleFingerprintKeys),
+            // A person present at both counts and in no listed dealership is counted; one added or removed while counting is not.
+            OutsideEveryDealership = Math.Max(0, Math.Min(peopleBefore, peopleAfter) - total),
         };
         await WriteVerificationAsync(output, report, plainIsTruth, dataKeysBefore != dataKeysAfter || fingerprintKeysBefore != fingerprintKeysAfter);
         return report;
@@ -1028,6 +1071,11 @@ public static class PeopleBackfill
         await output.WriteLineAsync(
             $"Key rows whose dealership does not exist (accepted, not deleted; row-level security hides their ids): {v.OrphanedDataKeys} data keys, {v.OrphanedFingerprintKeys} fingerprint keys"
             + (keysChanged ? " (keys were created while counting: approximate)." : "."));
+        if (v.OutsideEveryDealership > 0)
+            await output.WriteLineAsync(
+                $"People of no dealership in platform.Tenant (row-level security hides them from every session, so nothing here checked them): {v.OutsideEveryDealership}.");
+        if (v.CollationDiffers)
+            await output.WriteLineAsync($"Warning: the collation is not {ExpectedCollation}. Nothing here depends on it; it is reported only.");
         await output.WriteLineAsync(v.Clean ? "People verification: clean." : "People verification: FAILED.");
     }
 

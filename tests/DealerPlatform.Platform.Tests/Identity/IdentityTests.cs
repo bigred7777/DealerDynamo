@@ -620,8 +620,12 @@ public class IdentityTests(PlatformFixture platform)
             Assert.Empty(await Db.QueryAsync(database.ConnectionString, "EXEC platform.usp_ResolveIdentity @Subject = @s", ("@s", created.Id.ToString("D"))));
         }
 
-        // The same address cannot be created twice.
-        Assert.Equal(3, await MigratorCli.RunAsync([database.ConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), new StringWriter(), new StringWriter()));
+        // The same address cannot be created twice; the refusal names no address, and the database was migrated in full first.
+        var (againOut, againErr) = (new StringWriter(), new StringWriter());
+        Assert.Equal(3, await MigratorCli.RunAsync([database.ConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), againOut, againErr));
+        Assert.Contains("DuplicateUserName.", againErr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("The database was migrated in full.", againErr.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(email, againOut + againErr.ToString(), StringComparison.OrdinalIgnoreCase);
 
         // An operator account (made here without the migrator, on the shared database) can never be linked to a tenant user.
         var operatorEmail = NewEmail();

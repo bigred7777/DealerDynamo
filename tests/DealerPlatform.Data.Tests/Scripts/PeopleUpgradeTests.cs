@@ -168,8 +168,15 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         return (exit, output.ToString(), error.ToString());
     }
 
-    /// <summary>The migrator exactly as deployed (no test seam): rollout step (d) included.</summary>
-    internal static async Task<(int Exit, string Output, string Error)> MigratorWithStepDAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches)
+    /// <summary>
+    /// The migrator exactly as deployed (no test seam) with the operator's <c>--remove-plain-people</c>: rollout step (d) included when the run
+    /// starts with a completed step (c) run recorded. <see cref="MigratorAsDeployedAsync"/> runs it without the switch.
+    /// </summary>
+    internal static async Task<(int Exit, string Output, string Error)> MigratorWithStepDAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches) =>
+        await MigratorAsDeployedAsync(db, environment, [DatabaseMigrator.RemovePlainPeopleSwitch, .. switches]);
+
+    /// <summary>The migrator exactly as deployed (no test seam), with exactly <paramref name="switches"/>.</summary>
+    internal static async Task<(int Exit, string Output, string Error)> MigratorAsDeployedAsync(ScratchDatabase db, Func<string, string?> environment, params string[] switches)
     {
         var (output, error) = (new StringWriter(), new StringWriter());
         var exit = await MigratorCli.RunAsync([db.ConnectionString, .. switches], environment, output, error);
@@ -631,8 +638,12 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         Assert.Empty(await PendingAsync(db));
     }
 
+    /// <summary>
+    /// Final review B I2: everyone converted but step (c) still to come, and a converted person renamed in the plain column only (an older
+    /// build): a run whose key settings cannot be used refuses (exit 4) instead of skipping the drift pass, and applies nothing of step (c).
+    /// </summary>
     [Fact]
-    public async Task Key_settings_that_cannot_be_used_with_nobody_to_convert_skip_the_drift_check()
+    public async Task Key_settings_that_cannot_be_used_refuse_step_c_while_people_exist()
     {
         await using var db = await DatabaseAsync();
         await using var people = People(db);
@@ -640,12 +651,37 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         var id = await ConvertedAsync(db, people, tenantId, "avery.sample@example.com", "Avery Sample");
         await ExecAsTenantAsync(db, tenantId, "UPDATE platform.[User] SET DisplayName = N'Avery Renamed' WHERE Id = @id", ("@id", id));
         var before = await PersonAsync(db, tenantId, id);
+        var pending = await PendingAsync(db);
+
+        var (exit, output, error) = await MigratorAsync(db, name => name == "DOTNET_ENVIRONMENT" ? "Production" : null);
+
+        Assert.True(exit == 4, output + error);
+        Assert.Contains("Refusing to migrate: rollout step (c) of people data encryption makes the encrypted columns the only truth", error, StringComparison.Ordinal);
+        Assert.Contains("Nothing was changed.", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("drift check skipped", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("Database migrated.", output, StringComparison.Ordinal);
+        Assert.Equal(pending, await PendingAsync(db));
+        Assert.Equal(before.Version, (await PersonAsync(db, tenantId, id)).Version);
+        AssertNoPersonalData(output + error);
+
+        // With the key, the same run repairs the drifted name before step (c).
+        var keyed = await MigratorAsync(db);
+        Assert.True(keyed.Exit == 0, keyed.Output + keyed.Error);
+        await AssertConvertedAsync(people, db, tenantId);
+    }
+
+    /// <summary>With no person at all, key settings that cannot be used only skip the drift check (one line) and the run goes on.</summary>
+    [Fact]
+    public async Task Key_settings_that_cannot_be_used_with_nobody_at_all_skip_the_drift_check()
+    {
+        await using var db = await DatabaseAsync();
+        await TenantAsync(db);
 
         var (exit, output, error) = await MigratorAsync(db, name => name == "DOTNET_ENVIRONMENT" ? "Production" : null);
 
         Assert.True(exit == 0, output + error);
         Assert.Single(output.Split('\n'), l => l.Contains("drift check skipped", StringComparison.Ordinal));
-        Assert.Equal(before.Version, (await PersonAsync(db, tenantId, id)).Version);
+        Assert.Empty(await PendingAsync(db)); // no person: step (d) is not at stake
     }
 
     // ---------------------------------------------------------------- verify

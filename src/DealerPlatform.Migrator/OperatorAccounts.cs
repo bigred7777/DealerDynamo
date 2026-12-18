@@ -73,7 +73,10 @@ public static class OperatorAccounts
             return new Result(false, [$"The key-encryption key cannot be used right now: {unavailable.Message}"]);
         }
 
-        return new Result(result.Succeeded, result.Errors.Select(e => e.Description).ToList());
+        // Final review: the descriptions of these four quote the address; their codes say the same without it.
+        return new Result(result.Succeeded, result.Errors
+            .Select(e => e.Code is "DuplicateUserName" or "DuplicateEmail" or "InvalidUserName" or "InvalidEmail" ? $"{e.Code}." : e.Description)
+            .ToList());
     }
 
     private static KeyEncryptionUnavailableException? Unavailable(Exception? e)

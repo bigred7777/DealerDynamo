@@ -17,7 +17,7 @@ namespace DealerPlatform.Migrator;
 /// Run it after <see cref="DatabaseMigrator"/> (the reference data comes from a migration). Idempotent: if the demo tenant
 /// exists nothing is written, and everything is written in one transaction so a failed run leaves nothing behind.
 /// RLS applies to the admin login too, so every write runs with the demo tenant in SESSION_CONTEXT.
-/// People data encryption Task 3: the demo people are written both ways (plain and encrypted, with their fingerprints) through
+/// People data encryption: the demo people are written encrypted, with their fingerprints (no plain copy since Task 7), through
 /// <paramref name="people"/>; the demo dealership's data key and fingerprint key are created on their own connections and stay if the seed
 /// fails (its id is fixed, so the next run uses them).
 /// </summary>

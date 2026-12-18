@@ -28,6 +28,7 @@ public class MigratorCliTests
     [Theory]
     [InlineData("--seed-dev")]
     [InlineData("--create-operator")]
+    [InlineData("--remove-plain-people")]
     public async Task Verify_people_runs_alone(string other)
     {
         var err = new StringWriter();
@@ -50,6 +51,27 @@ public class MigratorCliTests
             CancellationToken.None, compose: s => s));
         Assert.Contains("Unicode normalisation", noIcu.ToString(), StringComparison.Ordinal);
     }
+
+    /// <summary>Final review B M6: the migrations' statement timeout is a setting (default 7200 s, 0 for none); anything else is a usage error.</summary>
+    [Theory]
+    [InlineData("-5")]
+    [InlineData("1.5")]
+    [InlineData("two hours")]
+    [InlineData("99999999999")]
+    public async Task An_unusable_statement_timeout_is_refused_before_anything_touches_the_database(string value)
+    {
+        var err = new StringWriter();
+        Assert.Equal(1, await MigratorCli.RunAsync([Unreachable], name => name == DatabaseMigrator.CommandTimeoutVariable ? value : null, TextWriter.Null, err));
+        Assert.Contains("DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS must be a whole number of seconds", err.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, 7200)]
+    [InlineData("", 7200)]
+    [InlineData("0", 0)]
+    [InlineData("14400", 14400)]
+    public void The_statement_timeout_defaults_to_7200_seconds(string? value, int expected) =>
+        Assert.Equal(expected, DatabaseMigrator.CommandTimeoutSeconds(name => name == DatabaseMigrator.CommandTimeoutVariable ? value : null));
 
     [Fact]
     public async Task Missing_connection_string_prints_usage()

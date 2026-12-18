@@ -6,8 +6,10 @@ using DealerPlatform.Security.People;
 namespace DealerPlatform.Migrator;
 
 /// <summary>
-/// Command line: <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; [--seed-dev] [--create-operator &lt;email&gt;]</c>, or
-/// <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; --verify-people</c> (read only, alone).
+/// Command line: <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; [--remove-plain-people] [--seed-dev] [--create-operator &lt;email&gt;]</c>,
+/// or <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; --verify-people</c> (read only, alone). Every form but <c>--verify-people</c>
+/// migrates first, under the same rules (<see cref="DatabaseMigrator"/>): rollout step (d) on a database with people needs
+/// <c>--remove-plain-people</c> and a completed earlier run, whatever else the command does.
 /// <para>
 /// Output names ids, counts and exception type names only. An exception out of the migration is reported by its type (and SQL error number)
 /// and stack trace, never by its message: a SQL Server message can quote a duplicate key value (an address, a fingerprint).
@@ -26,16 +28,20 @@ public static class MigratorCli
     private const string SeedDev = "--seed-dev";
     private const string CreateOperator = "--create-operator";
     private const string VerifyPeople = "--verify-people";
+    private const string RemovePlainPeople = DatabaseMigrator.RemovePlainPeopleSwitch;
 
     /// <summary>
     /// Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed,
-    /// 4 people need converting (or <c>--verify-people</c> was asked, or rollout step (d) is due) and the key-encryption key, the existing dealership keys or Unicode
-    /// normalisation cannot be used: nothing was changed, 5 the people backfill is incomplete (collisions, addresses without a fingerprint,
+    /// 4 people need converting (or rollout step (c) is to come on a database with people, or <c>--verify-people</c> was asked, or rollout step
+    /// (d) is due) and the key-encryption key, the existing dealership keys or Unicode normalisation cannot be used: nothing was changed (a wrong
+    /// key-encryption key is exit 4 only for the backfill's pre-flight; the verification lists the dealerships instead, exit 5), 5 the people backfill is incomplete (collisions, addresses without a fingerprint,
     /// skipped dealerships, the key-encryption key lost mid-run: run again; while rollout step (c) is pending the run then stops right after
     /// the backfill, see <see cref="PeopleBackfill.StepCRefusedException"/>; or, before anything changed, invitations step (c) could never
     /// resolve were found, see <see cref="PeopleBackfill.InvitationsUnresolvableException"/>; or rollout step (d) is due and the people
-    /// verification before it is not clean, nothing changed) or <c>--verify-people</c> found a problem, 6 the migration failed
-    /// (the exception's type is printed).
+    /// verification before it is not clean, nothing changed) or <c>--verify-people</c> found a problem, 6 the migration failed, or the dev
+    /// seed or the operator account creation after a complete migration threw (the exception's type is printed, never its message). Exit 3
+    /// after a full migration too, when the operator account could not be created. The completion marker is recorded only on exit 0, as the
+    /// very last action.
     /// </summary>
     public static Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
         CancellationToken ct = default) =>
@@ -62,11 +68,12 @@ public static class MigratorCli
     {
         var seedDev = args.Contains(SeedDev);
         var verify = args.Contains(VerifyPeople);
+        var removePlainPeople = args.Contains(RemovePlainPeople);
         string? operatorEmail = null;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] == SeedDev || args[i] == VerifyPeople)
+            if (args[i] == SeedDev || args[i] == VerifyPeople || args[i] == RemovePlainPeople)
                 continue;
             if (args[i] == CreateOperator)
             {
@@ -86,19 +93,25 @@ public static class MigratorCli
         var connectionString = positional.Count > 0 ? positional[0] : getEnvironmentVariable(ConnectionVariable);
         if (string.IsNullOrWhiteSpace(connectionString))
         {
-            await error.WriteLineAsync($"Usage: DealerPlatform.Migrator <admin-connection-string> [{SeedDev}] [{CreateOperator} <email>] | {VerifyPeople} (or set {ConnectionVariable})");
+            await error.WriteLineAsync($"Usage: DealerPlatform.Migrator <admin-connection-string> [{RemovePlainPeople}] [{SeedDev}] [{CreateOperator} <email>] | {VerifyPeople} (or set {ConnectionVariable})");
             return 1;
         }
 
         if (verify)
         {
-            if (seedDev || operatorEmail is not null || positional.Count > 1)
+            if (seedDev || removePlainPeople || operatorEmail is not null || positional.Count > 1)
             {
                 await error.WriteLineAsync($"Usage: {VerifyPeople} reads only and runs alone: DealerPlatform.Migrator <admin-connection-string> {VerifyPeople}");
                 return 1;
             }
 
             return await VerifyAsync(connectionString, getEnvironmentVariable, output, error, compose, wrapKek, ct);
+        }
+
+        if (DatabaseMigrator.CommandTimeoutSeconds(getEnvironmentVariable) is not { } commandTimeoutSeconds)
+        {
+            await error.WriteLineAsync($"Usage: {DatabaseMigrator.CommandTimeoutVariable} must be a whole number of seconds (0: no limit). Nothing was changed.");
+            return 1;
         }
 
         // Checked before anything touches the database.
@@ -135,12 +148,23 @@ public static class MigratorCli
         PeopleBackfill.Result? backfill;
         try
         {
-            backfill = await DatabaseMigrator.MigrateAsync(connectionString, getEnvironmentVariable, output, ct, compose, wrapKek, holdStepD);
+            backfill = await DatabaseMigrator.MigrateAsync(connectionString, getEnvironmentVariable, output, ct, compose, wrapKek, holdStepD,
+                removePlainPeople, commandTimeoutSeconds);
         }
         catch (PeopleBackfill.KeyUnusableException e)
         {
             await error.WriteLineAsync($"Refusing to migrate: people need converting to the encrypted columns, but {e.Message} Nothing was changed.");
             return 4;
+        }
+        catch (PeopleBackfill.StepCKeyUnusableException e)
+        {
+            await error.WriteLineAsync(e.Message);
+            return 4;
+        }
+        catch (DatabaseMigrator.MigrationTargetBelowAppliedException e)
+        {
+            await error.WriteLineAsync(e.Message);
+            return 6;
         }
         catch (PeopleBackfill.StepDKeyUnusableException e)
         {
@@ -169,29 +193,41 @@ public static class MigratorCli
         }
 
         await output.WriteLineAsync("Database migrated.");
-        if (seedDev)
+        // Final review B M5: what follows a complete migration is reported like the migration: by type, never by message (exit 6).
+        try
         {
-            await using (var people = MigratorPeople.Create(connectionString, getEnvironmentVariable))
-                await DevSeed.RunAsync(connectionString, people, ct);
-            await output.WriteLineAsync("Dev data seeded.");
-        }
-
-        if (operatorEmail is not null)
-        {
-            var created = await OperatorAccounts.CreateAsync(connectionString, operatorEmail, operatorPassword!, getEnvironmentVariable, ct);
-            if (!created.Succeeded)
+            if (seedDev)
             {
-                await error.WriteLineAsync($"Operator account was not created: {string.Join(" ", created.Errors)}");
-                return 3;
+                await using (var people = MigratorPeople.Create(connectionString, getEnvironmentVariable))
+                    await DevSeed.RunAsync(connectionString, people, ct);
+                await output.WriteLineAsync("Dev data seeded.");
             }
 
-            await output.WriteLineAsync("Operator account created.");
-        }
+            if (operatorEmail is not null)
+            {
+                var created = await OperatorAccounts.CreateAsync(connectionString, operatorEmail, operatorPassword!, getEnvironmentVariable, ct);
+                if (!created.Succeeded)
+                {
+                    await error.WriteLineAsync($"Operator account was not created: {string.Join(" ", created.Errors)} The database was migrated in full.");
+                    return 3;
+                }
 
-        if (backfill is { Complete: false })
+                await output.WriteLineAsync("Operator account created.");
+            }
+
+            if (backfill is { Complete: false })
+            {
+                await error.WriteLineAsync("The people backfill is incomplete (see above): run the migrator again once the problems are resolved.");
+                return 5;
+            }
+
+            // Final review (Task 9 review I1, B I3): the very last action of a run that exits 0, with step (c) applied in full.
+            await DatabaseMigrator.RecordCompletedRunAsync(connectionString, ct);
+        }
+        catch (Exception e)
         {
-            await error.WriteLineAsync("The people backfill is incomplete (see above): run the migrator again once the problems are resolved.");
-            return 5;
+            await error.WriteLineAsync($"Failed after the database was migrated in full: {Describe(e)}");
+            return 6;
         }
 
         return 0;
