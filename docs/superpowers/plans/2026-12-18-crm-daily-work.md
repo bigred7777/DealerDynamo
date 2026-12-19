@@ -289,6 +289,26 @@ Every web task that adds or changes a screen ends with two steps:
 - [ ] **Step 6: Full suites once:** Crm.Tests, then Platform.Tests.
 - [ ] **Step 7: Commit** `feat(crm): My day query`.
 
+### Task 6A: A hand-entered lead that routing assigns to nobody goes to the person who entered it (design 6.11)
+
+Added 19 Dec 2026 after the owner's decision. It replaces "Decisions made while planning" item 24: the end-to-end test (Task 17) may have
+the salesperson enter their own lead and find it on My day.
+
+**Files:**
+- Modify: `src/DealerPlatform.Crm/Pipeline/LeadService.cs` (`CreateManualAsync`), `src/DealerPlatform.Crm/Intake/LeadProcessor.cs` (the routing step) and whatever carries the entering person between them (for example `IntakeOptions`); `src/DealerPlatform.Api/Endpoints/Crm/LeadEndpoints.cs` only if the entering user's id is not already passed down.
+- Test: `tests/DealerPlatform.Crm.Tests` beside the existing manual-lead tests (find them by `CreateManualAsync`).
+
+**Interfaces:**
+- Consumes: the manual-entry path as it is (`LeadService.CreateManualAsync`, `LeadProcessor.ProcessAsync`, `router.RouteAsync` giving `AssignedUserId` and `BdcUserId`), and the existing eligibility rule used by `POST /api/leads/{id}/assign` ("active and holds lead.write at the lead's rooftop").
+- Produces: no new route, record or operation id. Behaviour only: for a lead entered by hand by a signed-in person, when routing returns no `AssignedUserId`, the lead's `AssignedUserId` and its new opportunity's `SalespersonId` are that person, if they pass the eligibility rule; the `crm.lead.assigned` event is emitted as for any assignment made at creation (follow what a routed lead does today: no second event, no missing event). `BdcUserId` is never set by this rule. A linked Duplicate lead is not affected.
+
+- [ ] **Step 1: Write the failing tests:** `A_hand_entered_lead_nobody_is_routed_to_goes_to_the_person_who_entered_it` (lead and opportunity carry the person; the same events as a routed lead); `A_hand_entered_lead_that_routing_assigns_keeps_the_routed_person`; `A_hand_entered_lead_stays_unassigned_when_the_person_cannot_hold_leads_at_that_store` (no `lead.write` there, or inactive); `A_lead_from_another_source_that_routing_assigns_to_nobody_stays_unassigned` (ADF or web form intake); `A_hand_entered_duplicate_is_not_assigned_by_this_rule`.
+- [ ] **Step 2: Run** the new tests. Expected: FAIL.
+- [ ] **Step 3: Implement** the rule in the routing step, reading eligibility from the same code the assign operation uses.
+- [ ] **Step 4: Run the tests.** Expected: PASS. Kill check: remove the rule, the first test fails.
+- [ ] **Step 5: Full suite once:** Crm.Tests.
+- [ ] **Step 6: Commit** `feat(crm): a hand-entered lead nobody is routed to goes to the person who entered it`.
+
 ### Task 7: Web: CRM area shell, landing, store selector, My day (design 5.1, screen 1)
 
 **Files:**

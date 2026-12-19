@@ -156,7 +156,8 @@ read again. A new lead assigned to me and a reply from one of my customers also 
 
 ## 6. Server work this project includes
 
-Read-side additions and documentation only. No change to how leads are processed, messages are sent or consent is decided.
+Read-side additions and documentation, plus the two small behaviour changes named in items 7 and 11. Nothing else about how leads are
+processed, messages are sent or consent is decided changes.
 
 1. **CRM operations in the OpenAPI document** with operation ids and declared problem answers, for every operation these screens use.
 2. **`/api/me`**: per store, the person's permission codes and the store's time zone.
@@ -181,6 +182,11 @@ Read-side additions and documentation only. No change to how leads are processed
    templates stays with `crm.configure`.
 10. **Customer page data**: confirm that vehicles, deals and repair orders send their enumerations as names like the rest of the API, and
     fix it if they do not.
+
+11. **A hand-entered lead that routing assigns to nobody goes to the person who entered it** (owner's decision, 19 Dec 2026). When
+    someone enters a lead by hand (screen 4) and the store's routing rules name no salesperson, the lead and its opportunity are assigned
+    to that person, provided they are active and hold `lead.write` at the lead's store. Leads from every other source are untouched, and
+    a lead that routing does assign is untouched. This is the one change to lead processing in this project.
 
 ## 7. Permissions on screen
 
