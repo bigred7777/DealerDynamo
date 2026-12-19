@@ -3692,6 +3692,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The key that protects people's names cannot be reached right now (a salesperson field in the message needs the sender's name); try again shortly (problem type service-unavailable). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description An error, as RFC 9457 problem details. */
             default: {
                 headers: {

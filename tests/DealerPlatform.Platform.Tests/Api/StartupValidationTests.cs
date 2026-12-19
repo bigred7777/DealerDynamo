@@ -414,4 +414,24 @@ public sealed class StartupValidationTests(PlatformFixture platform)
 
         Assert.Contains("'RabbitMq:Uri'", e.Message, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Task 1 review M3: the people schema check steps aside only for the build-time OpenAPI generator, recognised by its entry assembly's exact
+    /// name. Any other assembly, a name that differs only by letter case, and a missing entry assembly (some native hosts) run the check.
+    /// </summary>
+    [Fact]
+    public void The_people_schema_check_steps_aside_only_for_the_openapi_generator()
+    {
+        static System.Reflection.Assembly Named(string name) =>
+            System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(new System.Reflection.AssemblyName(name), System.Reflection.Emit.AssemblyBuilderAccess.Run);
+
+        Assert.True(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(Named("GetDocument.Insider")));
+        Assert.False(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(Named("getdocument.insider")));
+        Assert.False(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(Named("GetDocument.Insider.Fake")));
+        Assert.False(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(null));
+        Assert.False(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(typeof(ApiEntryPoint).Assembly));
+        Assert.False(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(typeof(WorkersHost).Assembly));
+        // This test process is not the generator, so the check runs here.
+        Assert.False(DealerPlatform.Security.People.PeopleSchemaStartupCheck.IsOpenApiDocumentGenerator(System.Reflection.Assembly.GetEntryAssembly()));
+    }
 }

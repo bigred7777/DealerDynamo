@@ -35,7 +35,10 @@ public static class MessageEndpoints
             .WithProblem(StatusCodes.Status409Conflict,
                 "Not queued: the rooftop has no sender address for the channel (problem type no-sender-address); a text outside the allowed hours "
                 + "(problem type quiet-hours, with notBefore: the earliest time it may be sent, UTC); or the recipient's consent refuses it (the type's "
-                + "slug is the consent reason, also in reason: sms-no-optin, sms-requires-written-consent, email-opted-out, quiet-hours-no-common-window).");
+                + "slug is the consent reason, also in reason: sms-no-optin, sms-requires-written-consent, email-opted-out, quiet-hours-no-common-window).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable,
+                "The key that protects people's names cannot be reached right now (a salesperson field in the message needs the sender's name); "
+                + "try again shortly (problem type service-unavailable).");
         return app;
     }
 

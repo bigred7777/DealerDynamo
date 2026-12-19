@@ -605,7 +605,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         new("GET", "/api/appointments/{id}", "getAppointment", 200, "AppointmentItem", false, [200], []),
         new("PATCH", "/api/appointments/{id}", "updateAppointment", 204, null, true, [204], [409]),
         new("POST", "/api/appointments/{id}/status", "changeAppointmentStatus", 204, null, true, [204], [409]),
-        new("POST", "/api/customers/{id}/messages", "sendCustomerMessage", 202, "MessageQueuedResponse", false, [], [409]),
+        new("POST", "/api/customers/{id}/messages", "sendCustomerMessage", 202, "MessageQueuedResponse", false, [], [409, 503]),
         new("GET", "/api/crm/dashboard", "getCrmDashboard", 200, "CrmDashboard", false, [], [404, 503]),
     ];
 
@@ -621,6 +621,18 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         Assert.Equal(CrmOperations.Select(o => o.Label).Order(StringComparer.Ordinal),
             crm.Select(o => $"{o.Method.ToUpperInvariant()} {o.Path} {o.Id}").Order(StringComparer.Ordinal));
+
+        // Task 1 review M1: every route marked Documented(), under any prefix, is one of these operations (a showroom, campaign or intake route
+        // marked by mistake fails here, not only in the snapshot diff).
+        var marked = new List<string>();
+        foreach (var endpoint in _api.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
+        {
+            if (endpoint.Metadata.GetMetadata<DocumentedOperationMetadata>() is null)
+                continue;
+            var path = "/" + ConstraintPattern().Replace(endpoint.RoutePattern.RawText!.Trim('/'), "{$1}");
+            marked.AddRange((endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHttpMethodMetadata>()?.HttpMethods ?? []).Select(m => $"{m} {path}"));
+        }
+        Assert.Equal(CrmOperations.Select(o => $"{o.Method} {o.Path}").Order(StringComparer.Ordinal), marked.Order(StringComparer.Ordinal));
 
         // Sensitive data, reprocessing, enrolment, templates, possible revocations and the opt-out button are not for these screens.
         var paths = root.GetProperty("paths").EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
@@ -667,6 +679,19 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
             foreach (var problem in expected.Problems)
                 Assert.True(op.Responses.Any(r => r.Status == problem.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                     $"{expected.Id} does not declare {problem}");
+
+            // Task 1 review M4: and nothing else: the error statuses are exactly the conventions (OpenApiSetup) plus the listed problems.
+            var conventions = new SortedSet<int> { 401, 403 };
+            if (expected.Method != "GET" || op.Body.TryGetProperty("parameters", out var parameters)
+                && parameters.EnumerateArray().Any(p => p.GetProperty("in").GetString() == "query"))
+                conventions.Add(400);
+            if (expected.Path.Contains('{', StringComparison.Ordinal))
+                conventions.Add(404);
+            if (expected.IfMatch)
+                conventions.UnionWith([412, 428]);
+            Assert.Equal(conventions.Union(expected.Problems).Order(),
+                op.Responses.Where(r => r.Status != "default" && !r.Status.StartsWith('2'))
+                    .Select(r => int.Parse(r.Status, System.Globalization.CultureInfo.InvariantCulture)).Order());
         }
     }
 
