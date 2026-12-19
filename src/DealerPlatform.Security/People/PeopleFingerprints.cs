@@ -170,7 +170,8 @@ public sealed class PeopleFingerprints : IDisposable
     }
 
     /// <summary>
-    /// Inserts the dealership's key; null when the unique index says another caller created it first. Final review A m3: the rule "never a new
+    /// Inserts the dealership's key; null when another caller created it first (the unique index refuses the insert, or the key row and a
+    /// person fingerprinted with it appeared after this caller read "no key"). Final review A m3: the rule "never a new
     /// fingerprint key for a dealership whose people have fingerprints" is kept here, in the creator, not only in the lookup that callers are
     /// expected to make first: a second key would make every existing address look free. Before rollout step (c) a dealership may have people
     /// without fingerprints (the backfill then creates the first key), so the test is "a person with a fingerprint", in plain SQL (the model
@@ -188,7 +189,14 @@ public sealed class PeopleFingerprints : IDisposable
                     $"SELECT CASE WHEN EXISTS (SELECT 1 FROM platform.[User] WHERE TenantId = {tenantId} AND EmailFingerprint IS NOT NULL) THEN 1 ELSE 0 END AS [Value]")
                 .SingleAsync(ct);
             if (fingerprinted == 1)
+            {
+                // A person's fingerprint is computed from a committed key, so a fingerprinted person means a key row was committed before
+                // them. If this caller read "no key" before another caller created it (two people added at once to a dealership with no
+                // key), that row is visible now: read it back, as after a lost insert. Read in this order (people, then key) on purpose.
+                if (await db.Set<TenantFingerprintKey>().AsNoTracking().AnyAsync(k => k.TenantId == tenantId, ct))
+                    return null;
                 throw new CryptographicException("The dealership's fingerprint key is missing.");
+            }
             var now = _clock.GetUtcNow().UtcDateTime;
             var keyId = $"fpk-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
             var wrapped = _kek.Wrap(key, KeyContext(tenantId, keyId));
