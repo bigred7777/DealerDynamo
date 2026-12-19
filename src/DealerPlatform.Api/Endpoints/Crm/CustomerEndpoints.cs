@@ -83,17 +83,38 @@ public static class CustomerEndpoints
     public static IEndpointRouteBuilder MapCustomerEndpoints(this IEndpointRouteBuilder app)
     {
         var customers = app.MapGroup("/api/customers");
-        customers.MapPost("", CreateAsync).RequirePermission("customer.write");
-        customers.MapGet("", SearchAsync).RequirePermission("customer.read");
-        customers.MapGet("/{id:guid}", GetAsync).RequirePermission("customer.read");
-        customers.MapPatch("/{id:guid}", PatchAsync).RequirePermission("customer.write");
-        customers.MapPost("/{id:guid}/emails", AddEmailAsync).RequirePermission("customer.write");
-        customers.MapPost("/{id:guid}/phones", AddPhoneAsync).RequirePermission("customer.write");
-        customers.MapDelete("/{id:guid}/emails/{pointId:guid}", DeleteEmailAsync).RequirePermission("customer.write");
-        customers.MapDelete("/{id:guid}/phones/{pointId:guid}", DeletePhoneAsync).RequirePermission("customer.write");
-        customers.MapDelete("/{id:guid}/emails/{pointId:guid}/undeliverable", ClearUndeliverableAsync).RequirePermission("customer.write");
+        // CRM daily work Task 1: the operations the screens use are documented one by one (sensitive data is not).
+        customers.MapPost("", CreateAsync).RequirePermission("customer.write")
+            .Documented().WithName("createCustomer").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The primaryRooftopId is outside your customer.write rooftops (problem type not-found).")
+            .WithProblem(StatusCodes.Status409Conflict, "The customer conflicts with a concurrent change (problem type conflict).");
+        customers.MapGet("", SearchAsync).RequirePermission("customer.read")
+            .Documented().WithName("searchCustomers").WithTags(OpenApiSetup.CrmTag).Produces<PagedResult<CustomerListItem>>();
+        customers.MapGet("/{id:guid}", GetAsync).RequirePermission("customer.read")
+            .Documented().WithName("getCustomer").WithTags(OpenApiSetup.CrmTag).Produces<Customer360>().WithETag(StatusCodes.Status200OK);
+        // The body is a JSON merge patch read as raw JSON (absent and null differ): documented as an open object.
+        customers.MapPatch("/{id:guid}", PatchAsync).RequirePermission("customer.write")
+            .Documented().WithName("updateCustomer").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
+        customers.MapPost("/{id:guid}/emails", AddEmailAsync).RequirePermission("customer.write")
+            .Documented().WithName("addCustomerEmail").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status409Conflict, "The customer already has this email address, or it was changed at the same time (problem type conflict).");
+        customers.MapPost("/{id:guid}/phones", AddPhoneAsync).RequirePermission("customer.write")
+            .Documented().WithName("addCustomerPhone").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status409Conflict, "The customer already has this phone number, or it was changed at the same time (problem type conflict).");
+        customers.MapDelete("/{id:guid}/emails/{pointId:guid}", DeleteEmailAsync).RequirePermission("customer.write")
+            .Documented().WithName("removeCustomerEmail").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The email address was changed at the same time (problem type conflict).");
+        customers.MapDelete("/{id:guid}/phones/{pointId:guid}", DeletePhoneAsync).RequirePermission("customer.write")
+            .Documented().WithName("removeCustomerPhone").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The phone number was changed at the same time (problem type conflict).");
+        customers.MapDelete("/{id:guid}/emails/{pointId:guid}/undeliverable", ClearUndeliverableAsync).RequirePermission("customer.write")
+            .Documented().WithName("clearEmailUndeliverable").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The email address was changed at the same time (problem type conflict).");
         // Consent is append-only: no update or delete route (and no UPDATE/DELETE grant for dp_app).
-        customers.MapPost("/{id:guid}/consents", AddConsentAsync).RequirePermission("customer.write");
+        customers.MapPost("/{id:guid}/consents", AddConsentAsync).RequirePermission("customer.write")
+            .Documented().WithName("recordConsent").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status409Conflict, "An OptIn on a contact point the customer opted out of: only the customer can opt back in (problem type opted-out).");
         customers.MapPut("/{id:guid}/sensitive", PutSensitiveAsync).RequirePermission("customer.write");
         customers.MapGet("/{id:guid}/sensitive", GetSensitiveAsync).RequirePermission("customer.sensitive.read");
         return app;

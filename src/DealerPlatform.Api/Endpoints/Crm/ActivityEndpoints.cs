@@ -43,8 +43,11 @@ public static class ActivityEndpoints
     public static IEndpointRouteBuilder MapActivityEndpoints(this IEndpointRouteBuilder app)
     {
         // The exact permission depends on the links in the body, so the route passes on either and the handler checks the one it needs.
-        app.MapPost("/api/activities", CreateAsync).RequireAnyPermission("lead.write", "customer.write");
-        app.MapGet("/api/customers/{id:guid}/timeline", TimelineAsync).RequirePermission("customer.read");
+        app.MapPost("/api/activities", CreateAsync).RequireAnyPermission("lead.write", "customer.write")
+            .Documented().WithName("logActivity").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The customer, lead or opportunity was not found, or is outside your rooftops (problem type not-found).");
+        app.MapGet("/api/customers/{id:guid}/timeline", TimelineAsync).RequirePermission("customer.read")
+            .Documented().WithName("getCustomerTimeline").WithTags(OpenApiSetup.CrmTag).Produces<TimelineResponse>();
         return app;
     }
 

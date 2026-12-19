@@ -62,11 +62,22 @@ public static class LeadEndpoints
     public static IEndpointRouteBuilder MapLeadEndpoints(this IEndpointRouteBuilder app)
     {
         var leads = app.MapGroup("/api/leads");
-        leads.MapGet("", ListAsync).RequirePermission("lead.read");
-        leads.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read");
-        leads.MapPost("", CreateAsync).RequirePermission("lead.write");
-        leads.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign");
-        leads.MapPost("/{id:guid}/status", StatusAsync).RequirePermission("lead.write");
+        // CRM daily work Task 1: the operations the screens use are documented one by one (reprocessing is not).
+        leads.MapGet("", ListAsync).RequirePermission("lead.read")
+            .Documented().WithName("listLeads").WithTags(OpenApiSetup.CrmTag).Produces<PagedResult<LeadListItem>>()
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftopId filter names a rooftop outside your lead.read rooftops (problem type not-found).");
+        leads.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read")
+            .Documented().WithName("getLead").WithTags(OpenApiSetup.CrmTag).Produces<LeadDetail>().WithETag(StatusCodes.Status200OK);
+        leads.MapPost("", CreateAsync).RequirePermission("lead.write")
+            .Documented().WithName("createLead").WithTags(OpenApiSetup.CrmTag).Produces<ManualLeadResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).");
+        leads.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign")
+            .Documented().WithName("assignLead").WithTags(OpenApiSetup.CrmTag).Produces<AssignResponse>()
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status200OK);
+        leads.MapPost("/{id:guid}/status", StatusAsync).RequirePermission("lead.write")
+            .Documented().WithName("changeLeadStatus").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The move is not allowed from the lead's current status (problem type invalid-transition).");
         leads.MapPost("/raw/{rawId:guid}/reprocess", ReprocessAsync).RequirePermission("crm.configure");
         return app;
     }

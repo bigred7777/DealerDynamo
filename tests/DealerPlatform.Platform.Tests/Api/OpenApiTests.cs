@@ -13,7 +13,8 @@ namespace DealerPlatform.Platform.Tests.Api;
 
 /// <summary>
 /// Plan 5 Task 12: the OpenAPI document of the console and admin API (<c>GET /openapi/v1.json</c>), which the admin console's typed client is
-/// generated from. Served anonymously in Development and Test only; documents exactly the allow-listed prefixes (<see cref="OpenApiSetup.DocumentedPrefixes"/>),
+/// generated from. Served anonymously in Development and Test only; documents exactly the allow-listed prefixes (<see cref="OpenApiSetup.DocumentedPrefixes"/>)
+/// and the operations marked <c>Documented()</c> (CRM daily work Task 1: the CRM operations the screens use),
 /// each operation with a unique camelCase operation id (its endpoint name), typed request and success schemas, the shared problem schema for
 /// errors, and the API's header conventions (antiforgery, If-Match/ETag, impersonation). The Platform test host maps every route of the API
 /// (the CRM and admin routes included), so every assertion lives here.
@@ -185,24 +186,32 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         var (_, root) = await DocumentAsync();
         var documented = Operations(root).Select(o => (o.Method.ToUpperInvariant(), o.Path)).ToHashSet();
 
-        foreach (var (_, path) in documented)
-            Assert.True(OpenApiSetup.DocumentedPrefixes.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal)), $"{path} is not allow-listed");
-
-        // Every route of the app under an allow-listed prefix is documented, with every method it answers; nothing else is (the CRM routes,
-        // for example, come in a later plan).
+        // Every route of the app under an allow-listed prefix is documented, with every method it answers, and so is every route marked
+        // Documented() (CRM daily work Task 1: the CRM operations the screens use, one by one); nothing else is.
         var expected = new HashSet<(string, string)>();
+        var marked = new HashSet<(string, string)>();
         foreach (var endpoint in _api.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
         {
             var path = "/" + ConstraintPattern().Replace(endpoint.RoutePattern.RawText!.Trim('/'), "{$1}");
             var methods = endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHttpMethodMetadata>()?.HttpMethods ?? [];
+            var documentedOperation = endpoint.Metadata.GetMetadata<DocumentedOperationMetadata>() is not null;
             foreach (var method in methods)
-                if (OpenApiSetup.IsDocumented(path))
+            {
+                if (OpenApiSetup.IsDocumented(path) || documentedOperation)
                     expected.Add((method, path));
+                if (documentedOperation)
+                    marked.Add((method, path));
+            }
         }
         Assert.NotEmpty(expected);
+        Assert.NotEmpty(marked);
         Assert.Empty(expected.Except(documented));
         Assert.Empty(documented.Except(expected));
-        Assert.DoesNotContain(documented, d => d.Path.StartsWith("/api/leads", StringComparison.Ordinal) || d.Path.StartsWith("/api/customers", StringComparison.Ordinal));
+        foreach (var (method, path) in documented)
+            Assert.True(OpenApiSetup.DocumentedPrefixes.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal)) || marked.Contains((method, path)),
+                $"{method} {path} is neither allow-listed nor marked Documented()");
+        Assert.DoesNotContain(documented, d => d.Path == "/api/leads/raw/{rawId}/reprocess");
+        Assert.DoesNotContain(documented, d => d.Path == "/api/customers/{id}/sensitive");
     }
 
     [Theory]
@@ -239,11 +248,14 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
             Assert.True(successes.Count > 0, $"{label} declares no success response");
             foreach (var (status, response) in successes)
             {
-                if (status is "204" or "202")
+                if (status == "204")
                 {
                     Assert.False(response.TryGetProperty("content", out _), $"{label} {status} declares a body");
                     continue;
                 }
+                // CRM daily work Task 1: a 202 may carry a body (sendCustomerMessage answers {messageId, conversationId}); when it does, it is typed.
+                if (status == "202" && !response.TryGetProperty("content", out _))
+                    continue;
                 Assert.True(response.TryGetProperty("content", out var content), $"{label} {status} has no content");
                 var json = content.EnumerateObject().ToList();
                 Assert.True(json is [{ Name: "application/json" }], $"{label} {status}: {string.Join(", ", json.Select(j => j.Name))}");
@@ -256,7 +268,12 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
             {
                 var content = body.GetProperty("content").EnumerateObject().ToList();
                 Assert.True(content is [{ Name: "application/json" }], $"{label} request: {string.Join(", ", content.Select(c => c.Name))}");
-                Assert.True(content[0].Value.TryGetProperty("schema", out var schema) && schema.TryGetProperty("$ref", out _), $"{label}: request schema is not a named type");
+                Assert.True(content[0].Value.TryGetProperty("schema", out var schema), $"{label}: request has no schema");
+                // CRM daily work Task 1: the customer merge patch is read as raw JSON (absent and null differ), so its body is an open object.
+                if (op.Id == "updateCustomer")
+                    AssertOpenObject(schema, label);
+                else
+                    Assert.True(schema.TryGetProperty("$ref", out _), $"{label}: request schema is not a named type");
             }
         }
 
@@ -536,6 +553,248 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         Assert.NotNull(endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>());
         Assert.NotNull(endpoint.Metadata.GetMetadata<DealerPlatform.Api.Auth.SkipTenantResolutionMetadata>());
+    }
+
+    // ---------------------------------------------------------------- CRM (CRM daily work Task 1)
+
+    /// <summary>
+    /// One CRM operation the screens use: its route, operation id, its one success status and body schema (null: no body), whether it requires
+    /// If-Match, the statuses whose response carries an ETag, and the problem statuses it declares beyond the conventions.
+    /// </summary>
+    private sealed record CrmOperation(string Method, string Path, string Id, int Success, string? Schema, bool IfMatch, int[] ETag, int[] Problems)
+    {
+        public string Label => $"{Method} {Path} {Id}";
+    }
+
+    /// <summary>The route prefixes of the CRM API, documented or not.</summary>
+    private static readonly string[] CrmPrefixes = ["/api/leads", "/api/opportunities", "/api/customers", "/api/activities", "/api/tasks", "/api/appointments", "/api/crm"];
+
+    /// <summary>
+    /// Every CRM operation the document describes, and nothing else under <see cref="CrmPrefixes"/>. A task that documents another CRM operation
+    /// (<c>Documented()</c>) adds it here.
+    /// </summary>
+    private static readonly CrmOperation[] CrmOperations =
+    [
+        new("GET", "/api/leads", "listLeads", 200, "PagedResultOfLeadListItem", false, [], [404]),
+        new("GET", "/api/leads/{id}", "getLead", 200, "LeadDetail", false, [200], []),
+        new("POST", "/api/leads", "createLead", 201, "LeadManualLeadResponse", false, [], [404]),
+        new("POST", "/api/leads/{id}/assign", "assignLead", 200, "LeadAssignResponse", true, [200], []),
+        new("POST", "/api/leads/{id}/status", "changeLeadStatus", 204, null, true, [204], [409]),
+        new("GET", "/api/opportunities/{id}", "getOpportunity", 200, "OpportunityDetail", false, [200], []),
+        new("POST", "/api/opportunities/{id}/stage", "changeOpportunityStage", 204, null, true, [204], [409]),
+        new("GET", "/api/customers", "searchCustomers", 200, "PagedResultOfCustomerListItem", false, [], []),
+        new("POST", "/api/customers", "createCustomer", 201, "CustomerCreatedResponse", false, [], [404, 409]),
+        new("GET", "/api/customers/{id}", "getCustomer", 200, "Customer360", false, [200], []),
+        new("PATCH", "/api/customers/{id}", "updateCustomer", 204, null, true, [204], []),
+        new("POST", "/api/customers/{id}/emails", "addCustomerEmail", 201, "CustomerCreatedResponse", false, [], [409]),
+        new("POST", "/api/customers/{id}/phones", "addCustomerPhone", 201, "CustomerCreatedResponse", false, [], [409]),
+        new("DELETE", "/api/customers/{id}/emails/{pointId}", "removeCustomerEmail", 204, null, false, [], [409]),
+        new("DELETE", "/api/customers/{id}/phones/{pointId}", "removeCustomerPhone", 204, null, false, [], [409]),
+        new("DELETE", "/api/customers/{id}/emails/{pointId}/undeliverable", "clearEmailUndeliverable", 204, null, false, [], [409]),
+        new("POST", "/api/customers/{id}/consents", "recordConsent", 201, "CustomerCreatedResponse", false, [], [409]),
+        new("POST", "/api/activities", "logActivity", 201, "ActivityCreatedResponse", false, [], [404]),
+        new("GET", "/api/customers/{id}/timeline", "getCustomerTimeline", 200, "ActivityTimelineResponse", false, [], []),
+        new("GET", "/api/tasks", "listTasks", 200, "PagedResultOfTaskItem", false, [], []),
+        new("GET", "/api/tasks/{id}", "getTask", 200, "TaskItem", false, [200], []),
+        new("POST", "/api/tasks", "createTask", 201, "ActivityCreatedResponse", false, [201], [404]),
+        new("POST", "/api/tasks/{id}/complete", "completeTask", 204, null, true, [204], [409]),
+        new("POST", "/api/tasks/{id}/cancel", "cancelTask", 204, null, true, [204], [409]),
+        new("POST", "/api/tasks/{id}/assign", "assignTask", 204, null, true, [204], [409]),
+        new("POST", "/api/appointments", "createAppointment", 201, "AppointmentCreateResponse", false, [201], [404, 409]),
+        new("GET", "/api/appointments", "listAppointments", 200, "PagedResultOfAppointmentItem", false, [], [404]),
+        new("GET", "/api/appointments/{id}", "getAppointment", 200, "AppointmentItem", false, [200], []),
+        new("PATCH", "/api/appointments/{id}", "updateAppointment", 204, null, true, [204], [409]),
+        new("POST", "/api/appointments/{id}/status", "changeAppointmentStatus", 204, null, true, [204], [409]),
+        new("POST", "/api/customers/{id}/messages", "sendCustomerMessage", 202, "MessageQueuedResponse", false, [], [409]),
+        new("GET", "/api/crm/dashboard", "getCrmDashboard", 200, "CrmDashboard", false, [], [404, 503]),
+    ];
+
+    private static bool IsCrmPath(string path) => CrmPrefixes.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal));
+
+    private static List<Operation> CrmDocumented(JsonElement root) => Operations(root).Where(o => IsCrmPath(o.Path)).ToList();
+
+    [Fact]
+    public async Task Crm_operations_the_screens_use_are_documented_and_nothing_else()
+    {
+        var (_, root) = await DocumentAsync();
+        var crm = CrmDocumented(root);
+
+        Assert.Equal(CrmOperations.Select(o => o.Label).Order(StringComparer.Ordinal),
+            crm.Select(o => $"{o.Method.ToUpperInvariant()} {o.Path} {o.Id}").Order(StringComparer.Ordinal));
+
+        // Sensitive data, reprocessing, enrolment, templates, possible revocations and the opt-out button are not for these screens.
+        var paths = root.GetProperty("paths").EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var absent in new[]
+                 {
+                     "/api/customers/{id}/sensitive", "/api/leads/raw/{rawId}/reprocess", "/api/leads/{id}/enroll", "/api/crm/templates",
+                     "/api/crm/possible-revocations", "/api/customers/{id}/opt-out", "/api/opportunities",
+                 })
+            Assert.DoesNotContain(absent, paths);
+
+        foreach (var op in crm)
+            Assert.True(op.Body.TryGetProperty("tags", out var tags) && tags.EnumerateArray().Select(t => t.GetString()).SequenceEqual(["Crm"]),
+                $"{op.Id} is not tagged Crm");
+    }
+
+    [Fact]
+    public async Task Crm_operations_declare_their_success_concurrency_and_conflicts()
+    {
+        var (_, root) = await DocumentAsync();
+
+        foreach (var expected in CrmOperations)
+        {
+            var op = Op(root, expected.Id);
+            var successes = op.Responses.Where(r => r.Status.StartsWith('2')).ToList();
+            Assert.Equal([expected.Success.ToString(System.Globalization.CultureInfo.InvariantCulture)], successes.Select(s => s.Status));
+            var success = successes[0].Response;
+            if (expected.Schema is null)
+                Assert.False(success.TryGetProperty("content", out _), $"{expected.Id} declares a body");
+            else
+                Assert.Equal("#/components/schemas/" + expected.Schema,
+                    success.GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
+
+            var ifMatch = op.Parameter("If-Match", "header");
+            if (expected.IfMatch)
+                Assert.True(ifMatch is { } p && Required(p), $"{expected.Id} does not require If-Match");
+            else
+                Assert.Null(ifMatch);
+
+            foreach (var (status, response) in op.Responses)
+                Assert.True(expected.ETag.Select(s => s.ToString(System.Globalization.CultureInfo.InvariantCulture)).Contains(status)
+                            == (response.TryGetProperty("headers", out var headers) && headers.TryGetProperty("ETag", out _)),
+                    $"{expected.Id} {status}: ETag declared or missing");
+
+            foreach (var problem in expected.Problems)
+                Assert.True(op.Responses.Any(r => r.Status == problem.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                    $"{expected.Id} does not declare {problem}");
+        }
+    }
+
+    [Fact]
+    public async Task Crm_schema_ids_are_prefixed_by_their_endpoint_class()
+    {
+        var (_, root) = await DocumentAsync();
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+
+        // The CRM endpoint classes reuse StatusRequest, ConsentRequest and CreatedResponse: each is prefixed by its class's stem.
+        foreach (var id in new[]
+                 {
+                     "LeadStatusRequest", "AppointmentStatusRequest", "CustomerCreatedResponse", "ActivityCreatedResponse", "LeadConsentRequest",
+                     "CustomerConsentRequest", "CustomerConsentView", "CustomerLeadView", "CustomerOpportunityView", "ActivityTimelineResponse",
+                     // Names that already start with their stem, and types outside the endpoint classes, keep their names.
+                     "LeadListItem", "LeadDetail", "TaskItem", "AppointmentItem", "Customer360", "CustomerListItem", "OpportunityDetail",
+                     "TimelineItem", "CustomerVehicleView", "CrmDashboard",
+                     // A closed generic page is named by its item type, never prefixed.
+                     "PagedResultOfLeadListItem", "PagedResultOfCustomerListItem", "PagedResultOfTaskItem", "PagedResultOfAppointmentItem",
+                 })
+            Assert.True(schemas.TryGetProperty(id, out _), $"no schema '{id}'");
+        foreach (var bare in new[] { "StatusRequest", "CreatedResponse", "ConsentRequest", "CustomerCustomer360", "LeadLeadListItem", "RevocationCreatedResponse" })
+            Assert.False(schemas.TryGetProperty(bare, out _), $"schema '{bare}' exists");
+        Assert.DoesNotContain(schemas.EnumerateObject(), s => s.Name.StartsWith("LeadPagedResult", StringComparison.Ordinal)
+                                                             || s.Name.StartsWith("CustomerPagedResult", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Send_message_documents_its_refusals()
+    {
+        var (_, root) = await DocumentAsync();
+
+        var send = Op(root, "sendCustomerMessage");
+        var conflict = send.Responses.Single(r => r.Status == "409").Response;
+        Assert.Equal("#/components/schemas/Problem",
+            conflict.GetProperty("content").GetProperty("application/problem+json").GetProperty("schema").GetProperty("$ref").GetString());
+        foreach (var slug in new[] { "no-sender-address", "quiet-hours", "notBefore", "reason" })
+            Assert.Contains(slug, conflict.GetProperty("description").GetString(), StringComparison.Ordinal);
+
+        var problem = root.GetProperty("components").GetProperty("schemas").GetProperty("Problem").GetProperty("properties");
+        Assert.Equal("string", problem.GetProperty("notBefore").GetProperty("type").GetString());
+        Assert.Equal("date-time", problem.GetProperty("notBefore").GetProperty("format").GetString());
+        Assert.Equal("string", problem.GetProperty("reason").GetProperty("type").GetString());
+        Assert.Equal("DealerDynamo console, admin and CRM API", root.GetProperty("info").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task No_crm_operation_documents_the_impersonation_headers()
+    {
+        var (_, root) = await DocumentAsync();
+
+        var crm = CrmDocumented(root);
+        Assert.NotEmpty(crm);
+        foreach (var op in crm)
+        {
+            Assert.Null(op.Parameter("X-Impersonate-Tenant", "header"));
+            Assert.Null(op.Parameter("X-Impersonation-Session", "header"));
+        }
+    }
+
+    [Fact]
+    public async Task Crm_status_like_members_list_their_values()
+    {
+        var (_, root) = await DocumentAsync();
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+        List<string?> Values(string schema, string member) =>
+            schemas.GetProperty(schema).GetProperty("properties").GetProperty(member).GetProperty("enum").EnumerateArray()
+                .Select(v => v.ValueKind == JsonValueKind.Null ? null : v.GetString()).ToList();
+
+        // Answers list the whole enumeration; requests list what the handler accepts (a nullable member also lists null).
+        Assert.Equal(["New", "Working", "Converted", "Duplicate", "Bad", "Lost"], Values("LeadListItem", "status"));
+        Assert.Equal(["Sales", "Service", "Parts", "Finance"], Values("LeadDetail", "type"));
+        Assert.Equal(["Created", "Duplicate", "AlreadyProcessed"], Values("LeadManualLeadResponse", "outcome"));
+        Assert.Equal(["Internet", "Phone", "WalkIn", "Referral", "Event", "Service", "Marketing", null], Values("LeadManualLeadRequest", "category"));
+        Assert.Equal(["Low", "Normal", "High"], Values("TaskItem", "priority"));
+        Assert.Equal(["Open", "Completed", "Cancelled"], Values("TaskItem", "status"));
+        Assert.Equal(["Call", "Email", "Sms", "Note", "Visit", null], Values("ActivityRequest", "kind"));
+        Assert.Equal(["Call", "Email", "Sms", "Note", "Visit", "TaskCompleted", null], Values("TimelineItem", "kind"));
+        Assert.Equal(["Activity", "Message"], Values("TimelineItem", "type"));
+        Assert.Equal(["Queued", "Sent", "Delivered", "Failed", "Received", "Sending", null], Values("TimelineItem", "deliveryStatus"));
+        Assert.Equal(["Sms", "Email", null], Values("MessageSendRequest", "channel"));
+        Assert.Equal(["Call", "Sms", "Email", null], Values("Customer360", "preferredContactMethod"));
+        Assert.Equal(["Prospect", "Customer", "Lost"], Values("Customer360", "lifecycleStage"));
+        Assert.Equal(["Written", "Verbal", "InboundInitiated"], Values("CustomerConsentView", "basis"));
+        Assert.Equal(["Owner", "Driver", "Previous"], Values("CustomerVehicleView", "relationship"));
+        Assert.Equal(["Quote", "Pending", "Contracted", "Booked", "Unwound"], Values("CustomerDealView", "status"));
+        Assert.Equal(["Buyer", "CoBuyer", "Guarantor"], Values("CustomerDealView", "role"));
+        Assert.Equal(["Open", "WorkInProgress", "WaitingParts", "Ready", "Closed", "Void"], Values("CustomerRepairOrderView", "status"));
+        Assert.Equal(["Scheduled", "Confirmed", "Showed", "NoShow", "Cancelled"], Values("AppointmentItem", "status"));
+        Assert.Equal(["New", "Contacted", "AppointmentSet", "Showed", "Demo", "WriteUp", "Sold", "Lost", null], Values("OpportunityStageRequest", "stage"));
+
+        // Every string member of the customer page's vehicle, deal and repair-order rows that carries a fixed set lists it.
+        foreach (var (schema, member) in new[]
+                 {
+                     ("CustomerVehicleView", "relationship"), ("CustomerDealView", "type"), ("CustomerDealView", "status"), ("CustomerDealView", "role"),
+                     ("CustomerRepairOrderView", "status"),
+                 })
+            Assert.Equal("string", schemas.GetProperty(schema).GetProperty("properties").GetProperty(member).GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task Crm_dashboard_requires_its_rooftop_and_dates()
+    {
+        var (_, root) = await DocumentAsync();
+
+        foreach (var name in new[] { "rooftopId", "from", "to" })
+            Assert.True(Op(root, "getCrmDashboard").Parameter(name, "query") is { } parameter && Required(parameter), $"{name} is not required");
+        Assert.False(Op(root, "listLeads").Parameter("rooftopId", "query") is { } optional && Required(optional));
+    }
+
+    [Fact]
+    public async Task Update_customer_takes_an_open_object()
+    {
+        var (_, root) = await DocumentAsync();
+
+        var body = Op(root, "updateCustomer").Body.GetProperty("requestBody");
+        Assert.True(body.GetProperty("required").GetBoolean());
+        AssertOpenObject(body.GetProperty("content").GetProperty("application/json").GetProperty("schema"), "updateCustomer");
+    }
+
+    /// <summary>An object schema with no declared members that allows any member (the customer merge patch).</summary>
+    private static void AssertOpenObject(JsonElement schema, string label)
+    {
+        Assert.Equal("object", schema.GetProperty("type").GetString());
+        Assert.False(schema.TryGetProperty("properties", out _), $"{label}: the open object declares members");
+        Assert.True(schema.TryGetProperty("additionalProperties", out var additional) && additional.ValueKind == JsonValueKind.Object
+                                                                                         && !additional.EnumerateObject().Any(),
+            $"{label}: additionalProperties is not an unconstrained schema: {schema}");
     }
 
     /// <summary>A parameter's <c>required</c> (omitted when false).</summary>

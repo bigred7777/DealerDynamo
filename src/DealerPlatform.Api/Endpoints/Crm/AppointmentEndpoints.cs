@@ -41,11 +41,26 @@ public static class AppointmentEndpoints
     public static IEndpointRouteBuilder MapAppointmentEndpoints(this IEndpointRouteBuilder app)
     {
         var appointments = app.MapGroup("/api/appointments");
-        appointments.MapPost("", CreateAsync).RequirePermission(AppointmentService.WritePermission);
-        appointments.MapGet("", ListAsync).RequirePermission("lead.read");
-        appointments.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read");
-        appointments.MapPatch("/{id:guid}", PatchAsync).RequirePermission(AppointmentService.WritePermission);
-        appointments.MapPost("/{id:guid}/status", StatusAsync).RequirePermission(AppointmentService.WritePermission);
+        // CRM daily work Task 1: documented for the screens.
+        const string overlap = "The person has another appointment at that time (problem type overlap)";
+        appointments.MapPost("", CreateAsync).RequirePermission(AppointmentService.WritePermission)
+            .Documented().WithName("createAppointment").WithTags(OpenApiSetup.CrmTag).Produces<CreateResponse>(StatusCodes.Status201Created)
+            .WithETag(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your appointment.write rooftops, or the customer was not found (problem type not-found).")
+            .WithProblem(StatusCodes.Status409Conflict, overlap + ".");
+        appointments.MapGet("", ListAsync).RequirePermission("lead.read")
+            .Documented().WithName("listAppointments").WithTags(OpenApiSetup.CrmTag).Produces<LeadEndpoints.PagedResult<AppointmentItem>>()
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftopId filter names a rooftop outside your lead.read rooftops (problem type not-found).");
+        appointments.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read")
+            .Documented().WithName("getAppointment").WithTags(OpenApiSetup.CrmTag).Produces<AppointmentItem>().WithETag(StatusCodes.Status200OK);
+        appointments.MapPatch("/{id:guid}", PatchAsync).RequirePermission(AppointmentService.WritePermission)
+            .Documented().WithName("updateAppointment").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, overlap + ", or the appointment is Cancelled, Showed or NoShow (problem type invalid-status).");
+        appointments.MapPost("/{id:guid}/status", StatusAsync).RequirePermission(AppointmentService.WritePermission)
+            .Documented().WithName("changeAppointmentStatus").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The move is not allowed from the appointment's current status (problem type invalid-transition).");
         return app;
     }
 

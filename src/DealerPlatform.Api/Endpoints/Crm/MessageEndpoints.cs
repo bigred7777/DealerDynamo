@@ -30,7 +30,12 @@ public static class MessageEndpoints
 
     public static IEndpointRouteBuilder MapMessageEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/customers/{id:guid}/messages", SendAsync).RequirePermission("lead.write");
+        app.MapPost("/api/customers/{id:guid}/messages", SendAsync).RequirePermission("lead.write")
+            .Documented().WithName("sendCustomerMessage").WithTags(OpenApiSetup.CrmTag).Produces<QueuedResponse>(StatusCodes.Status202Accepted)
+            .WithProblem(StatusCodes.Status409Conflict,
+                "Not queued: the rooftop has no sender address for the channel (problem type no-sender-address); a text outside the allowed hours "
+                + "(problem type quiet-hours, with notBefore: the earliest time it may be sent, UTC); or the recipient's consent refuses it (the type's "
+                + "slug is the consent reason, also in reason: sms-no-optin, sms-requires-written-consent, email-opted-out, quiet-hours-no-common-window).");
         return app;
     }
 

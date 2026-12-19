@@ -43,12 +43,25 @@ public static class TaskEndpoints
     public static IEndpointRouteBuilder MapTaskEndpoints(this IEndpointRouteBuilder app)
     {
         var tasks = app.MapGroup("/api/tasks");
-        tasks.MapGet("", ListAsync).RequirePermission("lead.read");
-        tasks.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read");
-        tasks.MapPost("", CreateAsync).RequirePermission("lead.write");
-        tasks.MapPost("/{id:guid}/complete", CompleteAsync).RequirePermission("lead.write");
-        tasks.MapPost("/{id:guid}/cancel", CancelAsync).RequirePermission("lead.write");
-        tasks.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign");
+        // CRM daily work Task 1: documented for the screens.
+        const string notOpen = "The task is not Open (problem type invalid-transition).";
+        tasks.MapGet("", ListAsync).RequirePermission("lead.read")
+            .Documented().WithName("listTasks").WithTags(OpenApiSetup.CrmTag).Produces<LeadEndpoints.PagedResult<TaskItem>>();
+        tasks.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read")
+            .Documented().WithName("getTask").WithTags(OpenApiSetup.CrmTag).Produces<TaskItem>().WithETag(StatusCodes.Status200OK);
+        tasks.MapPost("", CreateAsync).RequirePermission("lead.write")
+            .Documented().WithName("createTask").WithTags(OpenApiSetup.CrmTag).Produces<ActivityEndpoints.CreatedResponse>(StatusCodes.Status201Created)
+            .WithETag(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The customer, lead or opportunity was not found, or is outside your rooftops (problem type not-found).");
+        tasks.MapPost("/{id:guid}/complete", CompleteAsync).RequirePermission("lead.write")
+            .Documented().WithName("completeTask").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent).WithProblem(StatusCodes.Status409Conflict, notOpen);
+        tasks.MapPost("/{id:guid}/cancel", CancelAsync).RequirePermission("lead.write")
+            .Documented().WithName("cancelTask").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent).WithProblem(StatusCodes.Status409Conflict, notOpen);
+        tasks.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign")
+            .Documented().WithName("assignTask").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent).WithProblem(StatusCodes.Status409Conflict, notOpen);
         return app;
     }
 
