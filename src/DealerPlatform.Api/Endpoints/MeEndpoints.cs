@@ -73,8 +73,9 @@ public static partial class MeEndpoints
             .ToListAsync(ct);
 
         // Read here, uncached, like the rest of the response (the permission cache is left to the permission filters: filling it from /api/me
-        // would pin a just-signed-in user's permissions for its lifetime). The same join as PermissionCache, so the screens see what the
-        // permission filters enforce.
+        // would pin a just-signed-in user's permissions for its lifetime). The same join as PermissionCache, so the screens see the rows the
+        // permission filters enforce; the filters read those rows through a cache of up to 60 seconds, so for up to a minute after a role
+        // change a control shown here can still be refused, and the screen shows the standard answer for that (design 7).
         var grants = await (
                 from assignment in db.Set<UserRooftopRole>().AsNoTracking()
                 join grant in db.Set<RolePermission>() on assignment.RoleId equals grant.RoleId

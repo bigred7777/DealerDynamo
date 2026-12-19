@@ -161,6 +161,9 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         var manager = ReferenceData.RoleTemplates.Single(r => r.Code == "SalesManager").Permissions;
         await GrantRoleAsync(t, user.UserId, storeA, "Salesperson", salesperson);
         await GrantRoleAsync(t, user.UserId, storeB, "Sales Manager", manager);
+        // Task 2 review m1: another person of the dealership is a Sales Manager at store A; the signed-in person's codes there stay theirs.
+        var colleague = await TestPeople.AddAsync(Sql, t, TestSignIn.NewEmail(), "Casey Placeholder");
+        await GrantRoleAsync(t, colleague, storeA, "Sales Manager at A", manager);
 
         var stores = (await JsonAsync(await user.Client.GetAsync("/api/me"))).GetProperty("rooftops").EnumerateArray()
             .ToDictionary(s => s.GetProperty("rooftopId").GetGuid());
@@ -194,6 +197,27 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         // Roles that grant nothing: no permission codes.
         Assert.Empty(Codes(stores[storeA], "permissions"));
         Assert.Empty(Codes(stores[storeB], "permissions"));
+    }
+
+    /// <summary>
+    /// Task 2 review m2: a store's own value wins even when the server cannot convert it, so a store with an unknown zone answers "" although
+    /// the dealership's zone is valid (no fall-back for an unknown value; the dealership's zone applies only to a store with no value).
+    /// </summary>
+    [Fact]
+    public async Task Me_answers_an_empty_time_zone_for_a_store_whose_own_value_is_unknown()
+    {
+        var (t, storeA) = await TenantAsync();
+        var storeB = await AddRooftopAsync(t, "Example North Store");
+        await SetSettingAsync(t, null, SettingKeys.TimeZone, "Eastern Standard Time");
+        await SetSettingAsync(t, storeB, SettingKeys.TimeZone, "Mars Standard Time");
+        var user = await SignInAsync(t);
+        await AssignRoleAsync(t, user.UserId, storeA, "Sales");
+        await AssignRoleAsync(t, user.UserId, storeB, "Desk");
+
+        var stores = (await JsonAsync(await user.Client.GetAsync("/api/me"))).GetProperty("rooftops").EnumerateArray()
+            .ToDictionary(s => s.GetProperty("rooftopId").GetGuid());
+        Assert.Equal("America/New_York", stores[storeA].GetProperty("timeZone").GetString());
+        Assert.Equal("", stores[storeB].GetProperty("timeZone").GetString());
     }
 
     [Fact]
