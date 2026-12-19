@@ -1,5 +1,7 @@
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Scheduling;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -22,6 +24,8 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <item><c>POST /api/appointments/{id}/status {status}</c> (<c>appointment.write</c>, <c>If-Match</c>: 428 / 412) → 204 with the new ETag; 409
 /// <c>invalid-transition</c> outside the table (<see cref="AppointmentService.IsAllowedTransition"/>).</item>
 /// </list>
+/// Rows name the customer and the person the appointment is with (CRM daily work Task 3): one customer query and one
+/// <see cref="ICrmPeopleNames"/> read per answer (<see cref="ItemsAsync"/>, which My day reuses with names it read once for all its rows).
 /// </summary>
 public static class AppointmentEndpoints
 {
@@ -36,7 +40,7 @@ public static class AppointmentEndpoints
 
     public sealed record AppointmentItem(
         Guid Id, Guid RooftopId, Guid CustomerId, string Type, DateTime ScheduledStart, DateTime ScheduledEnd, Guid? UserId, string Status,
-        string? Notes, DateTime? ReminderDueAt, DateTime? ReminderSentAt, string RowVersion);
+        string? Notes, DateTime? ReminderDueAt, DateTime? ReminderSentAt, string RowVersion, string? CustomerDisplayName, string? UserDisplayName);
 
     public static IEndpointRouteBuilder MapAppointmentEndpoints(this IEndpointRouteBuilder app)
     {
@@ -97,7 +101,7 @@ public static class AppointmentEndpoints
 
     private static async Task<IResult> ListAsync(
         Guid? rooftopId, Guid? userId, DateTime? from, DateTime? to, int? page, int? pageSize, PlatformDbContext db, IRooftopScope scope,
-        CancellationToken ct)
+        ICrmPeopleNames people, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var p = page ?? 1;
@@ -129,16 +133,18 @@ public static class AppointmentEndpoints
 
         var total = await query.CountAsync(ct);
         var rows = await query.OrderBy(a => a.ScheduledStart).ThenBy(a => a.Id).Skip((p - 1) * size).Take(size).ToListAsync(ct);
-        return TypedResults.Ok(new LeadEndpoints.PagedResult<AppointmentItem>([.. rows.Select(Item)], p, size, total));
+        return TypedResults.Ok(new LeadEndpoints.PagedResult<AppointmentItem>(await ItemsAsync(db, people, rows, ct), p, size, total));
     }
 
-    private static async Task<IResult> GetAsync(Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
+    private static async Task<IResult> GetAsync(
+        Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var a = await db.Set<Appointment>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
         if (a is null || !scope.AllowedRooftops("lead.read").Contains(a.RooftopId))
             return PipelineHttp.NotFound("The appointment was not found.");
+        var item = (await ItemsAsync(db, people, [a], ct))[0];
         IfMatch.SetETag(response, a.RowVersion);
-        return TypedResults.Ok(Item(a));
+        return TypedResults.Ok(item);
     }
 
     private static async Task<IResult> PatchAsync(
@@ -165,9 +171,26 @@ public static class AppointmentEndpoints
         return Answer(result, response);
     }
 
-    private static AppointmentItem Item(Appointment a) =>
-        new(a.Id, a.RooftopId, a.CustomerId, a.Type.ToString(), a.ScheduledStart, a.ScheduledEnd, a.UserId, a.Status.ToString(), a.Notes,
-            a.ReminderDueAt, a.ReminderSentAt, Convert.ToBase64String(a.RowVersion));
+    /// <summary>The people <paramref name="rows"/> name (whom each appointment is with), for one <see cref="ICrmPeopleNames"/> read by the caller.</summary>
+    internal static IEnumerable<Guid> PersonIds(IReadOnlyList<Appointment> rows) =>
+        rows.Where(a => a.UserId is not null).Select(a => a.UserId!.Value).Distinct();
+
+    /// <summary>
+    /// The rows of <paramref name="rows"/> with <paramref name="names"/> already read (they must cover <see cref="PersonIds"/>), so an answer
+    /// combining several kinds of rows reads the people directory once. Makes one customer query (none for no rows).
+    /// </summary>
+    internal static async Task<IReadOnlyList<AppointmentItem>> ItemsAsync(
+        PlatformDbContext db, IReadOnlyDictionary<Guid, string> names, IReadOnlyList<Appointment> rows, CancellationToken ct)
+    {
+        var customers = await CustomerNames.OfAsync(db, [.. rows.Select(a => a.CustomerId)], ct);
+        return [.. rows.Select(a => new AppointmentItem(a.Id, a.RooftopId, a.CustomerId, a.Type.ToString(), a.ScheduledStart, a.ScheduledEnd, a.UserId,
+            a.Status.ToString(), a.Notes, a.ReminderDueAt, a.ReminderSentAt, Convert.ToBase64String(a.RowVersion),
+            customers.GetValueOrDefault(a.CustomerId), LeadEndpoints.NameOf(names, a.UserId)))];
+    }
+
+    private static async Task<IReadOnlyList<AppointmentItem>> ItemsAsync(
+        PlatformDbContext db, ICrmPeopleNames people, IReadOnlyList<Appointment> rows, CancellationToken ct) =>
+        await ItemsAsync(db, await people.NamesAsync(db, [.. PersonIds(rows)], ct), rows, ct);
 
     private static IResult Answer(AppointmentResult result, HttpResponse response)
     {

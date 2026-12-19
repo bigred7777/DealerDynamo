@@ -18,7 +18,8 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// consent. Customers are tenant-wide (any rooftop's <c>customer.read</c> sees them); the 360's rooftop-owned sections are limited to
 /// the rooftops where the user holds that section's permission: leads, opportunities and their activities <c>lead.read</c>, deals
 /// <c>deal.read</c>, repair orders <c>ro.read</c>. A primary rooftop outside the user's <c>customer.write</c> rooftops is 404.
-/// Request and response bodies never reach the logs (PII).
+/// Request and response bodies never reach the logs (PII). The 360's lead and opportunity rows name their salesperson (CRM daily work Task 3):
+/// one <see cref="ICrmPeopleNames"/> read for both, "Name unavailable" while the key that protects names cannot be reached.
 /// <para>
 /// Sensitive data (<c>/api/customers/{id}/sensitive</c>, <see cref="SensitiveDataService"/>): PUT (<c>customer.write</c>) merges into
 /// the record (absent keeps, null clears) and answers 204 without echoing anything; GET (<c>customer.sensitive.read</c>) decrypts
@@ -66,9 +67,11 @@ public static class CustomerEndpoints
 
     public sealed record PhoneView(Guid Id, string Number, string Label, bool IsPrimary, IReadOnlyList<ConsentView> Consents);
 
-    public sealed record LeadView(Guid Id, Guid RooftopId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId, Guid? DuplicateOfLeadId);
+    public sealed record LeadView(
+        Guid Id, Guid RooftopId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId, Guid? DuplicateOfLeadId, string? AssignedUserDisplayName);
 
-    public sealed record OpportunityView(Guid Id, Guid RooftopId, Guid? LeadId, string Stage, Guid? SalespersonId, DateOnly? ExpectedCloseDate, Guid? DealId);
+    public sealed record OpportunityView(
+        Guid Id, Guid RooftopId, Guid? LeadId, string Stage, Guid? SalespersonId, DateOnly? ExpectedCloseDate, Guid? DealId, string? SalespersonDisplayName);
 
     public sealed record ActivityView(Guid Id, string Kind, string? Direction, string? Outcome, string? Body, Guid? LeadId, Guid? OpportunityId, Guid? UserId, DateTime OccurredAt);
 
@@ -196,7 +199,7 @@ public static class CustomerEndpoints
     /// latest consents, vehicles, leads, opportunities, deals, repair orders and the last <see cref="ActivityLimit"/> activities.
     /// </summary>
     private static async Task<IResult> GetAsync(
-        Guid id, HttpResponse response, PlatformDbContext db, CrmReadQueries reads, IRooftopScope scope, CancellationToken ct)
+        Guid id, HttpResponse response, PlatformDbContext db, CrmReadQueries reads, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var customer = await db.Set<Customer>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (customer is null)
@@ -225,13 +228,16 @@ public static class CustomerEndpoints
         var leads = await db.Set<Lead>().AsNoTracking()
             .Where(l => l.CustomerId == id && leadRooftops.Contains(l.RooftopId))
             .OrderByDescending(l => l.ReceivedAt).ThenBy(l => l.Id)
-            .Select(l => new LeadView(l.Id, l.RooftopId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt, l.AssignedUserId, l.DuplicateOfLeadId))
+            .Select(l => new { l.Id, l.RooftopId, l.Type, l.Status, l.ReceivedAt, l.AssignedUserId, l.DuplicateOfLeadId })
             .ToListAsync(ct);
         var opportunities = await db.Set<Opportunity>().AsNoTracking()
             .Where(o => o.CustomerId == id && leadRooftops.Contains(o.RooftopId))
             .OrderByDescending(o => o.CreatedAt).ThenBy(o => o.Id)
-            .Select(o => new OpportunityView(o.Id, o.RooftopId, o.LeadId, o.Stage.ToString(), o.SalespersonId, o.ExpectedCloseDate, o.DealId))
+            .Select(o => new { o.Id, o.RooftopId, o.LeadId, o.Stage, o.SalespersonId, o.ExpectedCloseDate, o.DealId })
             .ToListAsync(ct);
+        // The people the lead and opportunity rows name (only rows at the caller's lead.read stores), in one read (CRM daily work Task 3).
+        var names = await people.NamesAsync(db,
+            [.. leads.Select(l => l.AssignedUserId).Concat(opportunities.Select(o => o.SalespersonId)).OfType<Guid>()], ct);
 
         // Activities on the customer or on its leads/opportunities; one tied to a lead or opportunity at a rooftop outside the
         // user's lead.read scope is hidden like the lead itself.
@@ -265,7 +271,12 @@ public static class CustomerEndpoints
             [.. emails.Select(e => new EmailView(e.Id, e.Address, e.Label.ToString(), e.IsPrimary, ConsentsFor(e.Address, ContactChannel.Email),
                 e.UndeliverableAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null, e.UndeliverableReason))],
             [.. phones.Select(x => new PhoneView(x.Id, x.Number, x.Label.ToString(), x.IsPrimary, ConsentsFor(x.Number, ContactChannel.Sms, ContactChannel.Call)))],
-            vehicles, leads, opportunities, deals, repairOrders,
+            vehicles,
+            [.. leads.Select(l => new LeadView(l.Id, l.RooftopId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt, l.AssignedUserId, l.DuplicateOfLeadId,
+                LeadEndpoints.NameOf(names, l.AssignedUserId)))],
+            [.. opportunities.Select(o => new OpportunityView(o.Id, o.RooftopId, o.LeadId, o.Stage.ToString(), o.SalespersonId, o.ExpectedCloseDate, o.DealId,
+                LeadEndpoints.NameOf(names, o.SalespersonId)))],
+            deals, repairOrders,
             [.. activities.Select(a => new ActivityView(a.Id, a.Kind.ToString(), a.Direction?.ToString(), a.Outcome, a.Body, a.LeadId, a.OpportunityId, a.UserId, a.OccurredAt))]));
     }
 

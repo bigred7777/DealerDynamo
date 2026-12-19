@@ -1,6 +1,8 @@
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using TaskStatus = DealerPlatform.Data.Crm.TaskStatus;
@@ -25,13 +27,15 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// related lead's (or opportunity's) rooftop (<c>LeadRouter.IsEligibleAsync</c>); a task with no such rooftop accepts a target eligible at
 /// any rooftop where the caller holds <c>lead.assign</c> (400 otherwise).</item>
 /// </list>
+/// Rows name the customer and the assignee (CRM daily work Task 3): one customer query and one <see cref="ICrmPeopleNames"/> read per answer
+/// (<see cref="ItemsAsync"/>, which My day reuses with names it read once for all its rows).
 /// Titles and outcomes are customer data and never reach the logs.
 /// </summary>
 public static class TaskEndpoints
 {
     public sealed record TaskItem(
         Guid Id, string Title, string Type, string Priority, string Status, DateTime? DueAt, DateTime? CompletedAt, Guid? AssignedUserId, Guid? CustomerId,
-        Guid? LeadId, Guid? OpportunityId, string RowVersion);
+        Guid? LeadId, Guid? OpportunityId, string RowVersion, string? CustomerDisplayName, string? AssignedUserDisplayName);
 
     public sealed record TaskRequest(
         string? Title, string? Type, string? Priority, DateTime? DueAt, Guid? AssignedUserId, Guid? CustomerId, Guid? LeadId, Guid? OpportunityId);
@@ -68,13 +72,30 @@ public static class TaskEndpoints
     private static TaskActor Actor(PlatformDbContext db, IRooftopScope scope) =>
         new(db.Tenant.UserId ?? Guid.Empty, scope.AllowedRooftops("lead.read"), scope.AllowedRooftops("lead.write"), scope.AllowedRooftops("lead.assign"));
 
-    private static TaskItem Item(CrmTask t) =>
-        new(t.Id, t.Title, t.Type.ToString(), t.Priority.ToString(), t.Status.ToString(), t.DueAt, t.CompletedAt, t.AssignedUserId, t.CustomerId, t.LeadId,
-            t.OpportunityId, Convert.ToBase64String(t.RowVersion));
+    /// <summary>The people <paramref name="tasks"/> name (their assignees), for one <see cref="ICrmPeopleNames"/> read by the caller.</summary>
+    internal static IEnumerable<Guid> PersonIds(IReadOnlyList<CrmTask> tasks) =>
+        tasks.Where(t => t.AssignedUserId is not null).Select(t => t.AssignedUserId!.Value).Distinct();
+
+    /// <summary>
+    /// The rows of <paramref name="tasks"/> with <paramref name="names"/> already read (they must cover <see cref="PersonIds"/>), so an answer
+    /// combining several kinds of rows reads the people directory once. Makes one customer query (none when no task has a customer).
+    /// </summary>
+    internal static async Task<IReadOnlyList<TaskItem>> ItemsAsync(
+        PlatformDbContext db, IReadOnlyDictionary<Guid, string> names, IReadOnlyList<CrmTask> tasks, CancellationToken ct)
+    {
+        var customers = await CustomerNames.OfAsync(db, [.. tasks.Where(t => t.CustomerId is not null).Select(t => t.CustomerId!.Value)], ct);
+        return [.. tasks.Select(t => new TaskItem(t.Id, t.Title, t.Type.ToString(), t.Priority.ToString(), t.Status.ToString(), t.DueAt, t.CompletedAt,
+            t.AssignedUserId, t.CustomerId, t.LeadId, t.OpportunityId, Convert.ToBase64String(t.RowVersion),
+            t.CustomerId is { } c ? customers.GetValueOrDefault(c) : null, LeadEndpoints.NameOf(names, t.AssignedUserId)))];
+    }
+
+    private static async Task<IReadOnlyList<TaskItem>> ItemsAsync(
+        PlatformDbContext db, ICrmPeopleNames people, IReadOnlyList<CrmTask> tasks, CancellationToken ct) =>
+        await ItemsAsync(db, await people.NamesAsync(db, [.. PersonIds(tasks)], ct), tasks, ct);
 
     private static async Task<IResult> ListAsync(
         string? assignedTo, string? status, DateTime? dueBefore, int? page, int? pageSize, TaskService tasks, PlatformDbContext db, IRooftopScope scope,
-        CancellationToken ct)
+        ICrmPeopleNames people, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var p = page ?? 1;
@@ -102,16 +123,18 @@ public static class TaskEndpoints
             return Forbidden();
 
         var (items, total) = await tasks.ListAsync(Actor(db, scope), assignee, statusFilter, dueBefore is { } d ? ActivityEndpoints.Utc(d) : null, p, size, ct);
-        return TypedResults.Ok(new LeadEndpoints.PagedResult<TaskItem>([.. items.Select(Item)], p, size, total));
+        return TypedResults.Ok(new LeadEndpoints.PagedResult<TaskItem>(await ItemsAsync(db, people, items, ct), p, size, total));
     }
 
-    private static async Task<IResult> GetAsync(Guid id, HttpResponse response, TaskService tasks, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
+    private static async Task<IResult> GetAsync(
+        Guid id, HttpResponse response, TaskService tasks, PlatformDbContext db, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var task = await tasks.GetAsync(id, Actor(db, scope), ct);
         if (task is null)
             return PipelineHttp.NotFound("The task was not found.");
+        var item = (await ItemsAsync(db, people, [task], ct))[0];
         IfMatch.SetETag(response, task.RowVersion);
-        return TypedResults.Ok(Item(task));
+        return TypedResults.Ok(item);
     }
 
     private static async Task<IResult> CreateAsync(TaskRequest body, HttpResponse response, TaskService tasks, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)

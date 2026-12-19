@@ -2135,6 +2135,8 @@ export interface components {
             /** Format: date-time */
             reminderSentAt: null | string;
             rowVersion: string;
+            customerDisplayName: null | string;
+            userDisplayName: null | string;
         };
         AppointmentPatchRequest: {
             /** Format: date-time */
@@ -2379,6 +2381,7 @@ export interface components {
             assignedUserId: null | string;
             /** Format: uuid */
             duplicateOfLeadId: null | string;
+            assignedUserDisplayName: null | string;
         };
         CustomerListItem: {
             /** Format: uuid */
@@ -2409,6 +2412,7 @@ export interface components {
             expectedCloseDate: null | string;
             /** Format: uuid */
             dealId: null | string;
+            salespersonDisplayName: null | string;
         };
         CustomerPhoneRequest: {
             number?: null | string;
@@ -2527,6 +2531,9 @@ export interface components {
             rowVersion: string;
             /** Format: date-time */
             releasedAt: null | string;
+            customerDisplayName: null | string;
+            leadSourceName: string;
+            assignedUserDisplayName: null | string;
         };
         LeadListItem: {
             /** Format: uuid */
@@ -2553,6 +2560,9 @@ export interface components {
             duplicateOfLeadId: null | string;
             /** Format: date-time */
             releasedAt: null | string;
+            customerDisplayName: null | string;
+            leadSourceName: string;
+            assignedUserDisplayName: null | string;
         };
         LeadManualLeadRequest: {
             /** Format: uuid */
@@ -3373,6 +3383,8 @@ export interface components {
             /** Format: uuid */
             opportunityId: null | string;
             rowVersion: string;
+            customerDisplayName: null | string;
+            assignedUserDisplayName: null | string;
         };
         TaskRequest: {
             title?: null | string;
@@ -3419,6 +3431,7 @@ export interface components {
             subject: null | string;
             /** @enum {null|string} */
             deliveryStatus: "Queued" | "Sent" | "Delivered" | "Failed" | "Received" | "Sending" | null;
+            userDisplayName: null | string;
         };
         TwoFactorRequest: {
             code?: null | string;

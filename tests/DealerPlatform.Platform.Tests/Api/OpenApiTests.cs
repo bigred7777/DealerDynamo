@@ -812,6 +812,35 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         AssertOpenObject(body.GetProperty("content").GetProperty("application/json").GetProperty("schema"), "updateCustomer");
     }
 
+    /// <summary>
+    /// CRM daily work Task 3: list and detail rows carry names, so the screens never read one per row. Each name is a required member: a
+    /// string for a lead's source, a nullable string for every other (no person, no customer name, or a person not of the dealership).
+    /// </summary>
+    [Fact]
+    public async Task Crm_rows_document_their_names()
+    {
+        var (_, root) = await DocumentAsync();
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+        (string Schema, string Member, bool Nullable)[] names =
+        [
+            ("LeadListItem", "customerDisplayName", true), ("LeadListItem", "leadSourceName", false), ("LeadListItem", "assignedUserDisplayName", true),
+            ("LeadDetail", "customerDisplayName", true), ("LeadDetail", "leadSourceName", false), ("LeadDetail", "assignedUserDisplayName", true),
+            ("TaskItem", "customerDisplayName", true), ("TaskItem", "assignedUserDisplayName", true),
+            ("AppointmentItem", "customerDisplayName", true), ("AppointmentItem", "userDisplayName", true),
+            ("TimelineItem", "userDisplayName", true),
+            ("CustomerLeadView", "assignedUserDisplayName", true), ("CustomerOpportunityView", "salespersonDisplayName", true),
+        ];
+        foreach (var (schemaId, member, nullable) in names)
+        {
+            var schema = schemas.GetProperty(schemaId);
+            Assert.True(schema.GetProperty("properties").TryGetProperty(member, out var property), $"{schemaId}.{member} is not documented");
+            Assert.Contains(member, schema.GetProperty("required").EnumerateArray().Select(r => r.GetString()));
+            var type = property.GetProperty("type");
+            string[] types = type.ValueKind == JsonValueKind.Array ? [.. type.EnumerateArray().Select(t => t.GetString()!)] : [type.GetString()!];
+            Assert.Equal(nullable ? ["null", "string"] : ["string"], types.Order(StringComparer.Ordinal));
+        }
+    }
+
     /// <summary>An object schema with no declared members that allows any member (the customer merge patch).</summary>
     private static void AssertOpenObject(JsonElement schema, string label)
     {

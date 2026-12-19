@@ -1,5 +1,6 @@
 using System.Globalization;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using Microsoft.EntityFrameworkCore;
@@ -11,10 +12,15 @@ public sealed record ActivityInput(
     ActivityKind Kind, Direction? Direction, string? Outcome, int? DurationSeconds, string? Body, Guid? CustomerId, Guid? LeadId,
     Guid? OpportunityId, DateTime? OccurredAt);
 
-/// <summary>One row of a customer's timeline: an <see cref="Activity"/> or a <see cref="Message"/> (<paramref name="Type"/>).</summary>
+/// <summary>
+/// One row of a customer's timeline: an <see cref="Activity"/> or a <see cref="Message"/> (<paramref name="Type"/>).
+/// <paramref name="UserId"/> and <paramref name="UserDisplayName"/> name who logged an activity, or who wrote a message to the customer: only
+/// a person's own message (outbound, <see cref="MessagePurpose.Conversational"/>) names them; automated, reminder, campaign and transactional
+/// messages and the customer's replies name nobody, even when a person was signed in when they were queued.
+/// </summary>
 public sealed record TimelineItem(
     string Type, Guid Id, DateTime At, string? Kind, string? Direction, string? Outcome, int? DurationSeconds, string? Body, Guid? UserId,
-    Guid? LeadId, Guid? OpportunityId, Guid? ConversationId, string? Channel, string? Subject, string? DeliveryStatus);
+    Guid? LeadId, Guid? OpportunityId, Guid? ConversationId, string? Channel, string? Subject, string? DeliveryStatus, string? UserDisplayName);
 
 /// <param name="Items">Newest first.</param>
 /// <param name="NextBefore">The cursor for the next (older) page, null on the last page.</param>
@@ -61,7 +67,7 @@ public readonly record struct TimelineCursor(DateTime At, Guid? Id)
 /// are tenant-wide; Task 3 ruling). A <see cref="Message"/> belongs to its conversation's rooftop (null: tenant-wide).
 /// </para>
 /// </summary>
-public sealed class ActivityService(PlatformDbContext db, LeadService leads, TimeProvider time)
+public sealed class ActivityService(PlatformDbContext db, LeadService leads, TimeProvider time, ICrmPeopleNames people)
 {
     public const int MaxBodyLength = 10_000;
     public const int MaxOutcomeLength = 200;
@@ -182,10 +188,12 @@ public sealed class ActivityService(PlatformDbContext db, LeadService leads, Tim
             Type = "Activity", Id = a.Id, At = a.OccurredAt, ActivityKind = a.Kind, Direction = a.Direction, Outcome = a.Outcome,
             DurationSeconds = a.DurationSeconds, Body = a.Body, UserId = a.UserId, LeadId = a.LeadId, OpportunityId = a.OpportunityId,
         });
+        // CRM daily work Task 3: a person's own message names them (the audit stamp of the request that queued it); no other message does.
         var messageRows = messages.Select(x => new Row
         {
             Type = "Message", Id = x.m.Id, At = x.m.SentAt, Direction = x.m.Direction, Body = x.m.Body, ConversationId = x.m.ConversationId,
             Channel = x.Channel, Subject = x.m.Subject, DeliveryStatus = x.m.DeliveryStatus,
+            UserId = x.m.Direction == Direction.Outbound && x.m.Purpose == MessagePurpose.Conversational ? x.m.CreatedBy : null,
         });
 
         var rows = new List<Row>();
@@ -194,9 +202,13 @@ public sealed class ActivityService(PlatformDbContext db, LeadService leads, Tim
 
         var ordered = rows.OrderByDescending(r => r.At).ThenByDescending(r => r.Id).Take(take + 1).ToList();
         var hasMore = ordered.Count > take;
-        var items = ordered.Take(take).Select(r => new TimelineItem(
+        var page = ordered.Take(take).ToList();
+        // Who logged or wrote each row: one people-directory read for the page (CRM daily work Task 3).
+        var names = await people.NamesAsync(db, [.. page.Where(r => r.UserId is not null).Select(r => r.UserId!.Value)], ct);
+        var items = page.Select(r => new TimelineItem(
             r.Type, r.Id, DateTime.SpecifyKind(r.At, DateTimeKind.Utc), r.ActivityKind?.ToString(), r.Direction?.ToString(), r.Outcome, r.DurationSeconds, r.Body,
-            r.UserId, r.LeadId, r.OpportunityId, r.ConversationId, r.Channel?.ToString(), r.Subject, r.DeliveryStatus?.ToString())).ToList();
+            r.UserId, r.LeadId, r.OpportunityId, r.ConversationId, r.Channel?.ToString(), r.Subject, r.DeliveryStatus?.ToString(),
+            r.UserId is { } u && names.TryGetValue(u, out var name) ? name : null)).ToList();
         return new TimelinePage(items, hasMore ? new TimelineCursor(items[^1].At, items[^1].Id).ToString() : null);
     }
 

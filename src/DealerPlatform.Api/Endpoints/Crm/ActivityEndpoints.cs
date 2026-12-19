@@ -16,7 +16,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <c>Call</c>, <c>Email</c> or <c>Sms</c> on a lead records the lead's first response at <c>occurredAt</c> in the same transaction (once;
 /// it cancels the SLA job). That bumps the lead's <c>RowVersion</c>: a client holding the lead's ETag gets 412 on its next change to the
 /// lead and must re-read it. That is expected.</item>
-/// <item><c>GET /api/customers/{id}/timeline?before=&amp;take=</c> (<c>customer.read</c>): <c>Activity</c> and <c>Message</c> rows merged,
+/// <item><c>GET /api/customers/{id}/timeline?before=&amp;take=</c> (<c>customer.read</c>): <c>Activity</c> and <c>Message</c> rows merged, each naming who logged or wrote it (<c>userDisplayName</c>, one people-directory read per page; a message only when a person wrote it),
 /// newest first; <c>take</c> 1..100 (default 50). Answer <c>{items, nextBefore}</c> (<c>nextBefore</c> null on the last page).
 /// <para><b>Cursor.</b> <c>before</c> is either a bare ISO-8601 timestamp (strictly older rows) or the composite
 /// <c>{timestamp}_{id}</c> that <c>nextBefore</c> always is: rows are ordered by (time, id) descending, so two rows at the same instant

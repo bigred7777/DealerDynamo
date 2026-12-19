@@ -14566,7 +14566,9 @@
           "notes",
           "reminderDueAt",
           "reminderSentAt",
-          "rowVersion"
+          "rowVersion",
+          "customerDisplayName",
+          "userDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -14637,6 +14639,18 @@
           },
           "rowVersion": {
             "type": "string"
+          },
+          "customerDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "userDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -15594,7 +15608,8 @@
           "status",
           "receivedAt",
           "assignedUserId",
-          "duplicateOfLeadId"
+          "duplicateOfLeadId",
+          "assignedUserDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -15643,6 +15658,12 @@
               "string"
             ],
             "format": "uuid"
+          },
+          "assignedUserDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -15721,7 +15742,8 @@
           "stage",
           "salespersonId",
           "expectedCloseDate",
-          "dealId"
+          "dealId",
+          "salespersonDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -15773,6 +15795,12 @@
               "string"
             ],
             "format": "uuid"
+          },
+          "salespersonDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -16115,7 +16143,10 @@
           "desiredModel",
           "tradeInDescription",
           "rowVersion",
-          "releasedAt"
+          "releasedAt",
+          "customerDisplayName",
+          "leadSourceName",
+          "assignedUserDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -16228,6 +16259,21 @@
               "string"
             ],
             "format": "date-time"
+          },
+          "customerDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "leadSourceName": {
+            "type": "string"
+          },
+          "assignedUserDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -16244,7 +16290,10 @@
           "bdcUserId",
           "firstResponseAt",
           "duplicateOfLeadId",
-          "releasedAt"
+          "releasedAt",
+          "customerDisplayName",
+          "leadSourceName",
+          "assignedUserDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -16322,6 +16371,21 @@
               "string"
             ],
             "format": "date-time"
+          },
+          "customerDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "leadSourceName": {
+            "type": "string"
+          },
+          "assignedUserDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -19467,7 +19531,9 @@
           "customerId",
           "leadId",
           "opportunityId",
-          "rowVersion"
+          "rowVersion",
+          "customerDisplayName",
+          "assignedUserDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -19548,6 +19614,18 @@
           },
           "rowVersion": {
             "type": "string"
+          },
+          "customerDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "assignedUserDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -19639,7 +19717,8 @@
           "conversationId",
           "channel",
           "subject",
-          "deliveryStatus"
+          "deliveryStatus",
+          "userDisplayName"
         ],
         "type": "object",
         "properties": {
@@ -19759,6 +19838,12 @@
               "Sending",
               null
             ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "userDisplayName": {
             "type": [
               "null",
               "string"
