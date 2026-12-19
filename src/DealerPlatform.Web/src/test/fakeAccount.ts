@@ -20,6 +20,11 @@ export interface FakeAccountOptions {
   accountId?: string;
   /** A dealership user who is their dealer's administrator (`isTenantAdmin`). Default false. Change it later through `state.admin`. */
   admin?: boolean;
+  /**
+   * The stores `/api/me` lists (each with its roles, permission codes and IANA time zone), in place of `fakeMe.rooftops`. CRM tests give
+   * Salesperson stores this way; `fakeMe` itself holds no permission.
+   */
+  stores?: MeResponse["rooftops"];
 }
 
 export const fakeEmail = { staff: "staff.person@example.com", dealerUser: "dealer.person@example.com" } as const;
@@ -37,7 +42,8 @@ export const fakeMe: MeResponse = {
   userId: "00000000-0000-4000-8000-0000000000b1",
   email: fakeEmail.dealerUser,
   displayName: "Dana Example",
-  rooftops: [{ rooftopId: "00000000-0000-4000-8000-0000000000c1", name: "Example Motors", roles: ["Sales"] }],
+  // No permission at its one store, so the chat and administration tests keep their meaning (no CRM menu link); store time Eastern.
+  rooftops: [{ rooftopId: "00000000-0000-4000-8000-0000000000c1", name: "Example Motors", roles: ["Sales"], permissions: [], timeZone: "America/New_York" }],
   isTenantAdmin: false,
 };
 
@@ -71,10 +77,14 @@ function field(body: unknown, name: string): unknown {
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>)[name] : undefined;
 }
 
-export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId, admin = false }: FakeAccountOptions): FakeAccountServer {
+export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId, admin = false, stores }: FakeAccountOptions): FakeAccountServer {
   const state = { session, enrolled, locked: false, codeLocked: false, admin, refused: false };
   const operatorId = accountId ?? fakeOperatorId;
-  const me: MeResponse = accountId === undefined ? fakeMe : { ...fakeMe, userId: accountId };
+  const me: MeResponse = {
+    ...fakeMe,
+    ...(accountId === undefined ? {} : { userId: accountId }),
+    ...(stores === undefined ? {} : { rooftops: stores }),
+  };
   const requests: RecordedRequest[] = [];
   const record = async (request: Request): Promise<unknown> => {
     const body = request.method === "GET" ? undefined : await bodyOf(request);

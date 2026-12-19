@@ -16645,7 +16645,9 @@
         "required": [
           "rooftopId",
           "name",
-          "roles"
+          "roles",
+          "permissions",
+          "timeZone"
         ],
         "type": "object",
         "properties": {
@@ -16661,6 +16663,15 @@
             "items": {
               "type": "string"
             }
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeZone": {
+            "type": "string"
           }
         }
       },

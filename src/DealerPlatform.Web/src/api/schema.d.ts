@@ -2626,6 +2626,8 @@ export interface components {
             rooftopId: string;
             name: string;
             roles: string[];
+            permissions: string[];
+            timeZone: string;
         };
         MessageQueuedResponse: {
             /** Format: uuid */
