@@ -612,6 +612,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         new("GET", "/api/crm/assignable-people", "listAssignablePeople", 200, "AssignablePerson[]", false, [], [404]),
         new("GET", "/api/crm/lead-sources", "listLeadSources", 200, "LeadSourceOption[]", false, [], []),
         new("GET", "/api/crm/sending-templates", "listSendingTemplates", 200, "SendingTemplate[]", false, [], [404]),
+        // CRM daily work Task 6: My day.
+        new("GET", "/api/crm/my-day", "getMyDay", 200, "MyDay", false, [], [404]),
     ];
 
     private static bool IsCrmPath(string path) => CrmPrefixes.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal));
@@ -722,8 +724,10 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      // Names that already start with their stem, and types outside the endpoint classes, keep their names.
                      "LeadListItem", "LeadDetail", "TaskItem", "AppointmentItem", "Customer360", "CustomerListItem", "OpportunityDetail",
                      "TimelineItem", "CustomerVehicleView", "CrmDashboard", "AssignablePerson", "LeadSourceOption", "SendingTemplate",
+                     "MyDay", "MyDayLead", "MyDayReply",
                      // A closed generic page is named by its item type, never prefixed.
                      "PagedResultOfLeadListItem", "PagedResultOfCustomerListItem", "PagedResultOfTaskItem", "PagedResultOfAppointmentItem",
+                     "MyDayListOfMyDayLead", "MyDayListOfMyDayReply", "MyDayListOfTaskItem", "MyDayListOfAppointmentItem",
                  })
             Assert.True(schemas.TryGetProperty(id, out _), $"no schema '{id}'");
         foreach (var bare in new[] { "StatusRequest", "CreatedResponse", "ConsentRequest", "CustomerCustomer360", "LeadLeadListItem", "RevocationCreatedResponse" })
@@ -798,6 +802,9 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         // CRM daily work Task 4: the look-ups.
         Assert.Equal(["Internet", "Phone", "WalkIn", "Referral", "Event", "Service", "Marketing"], Values("LeadSourceOption", "category"));
         Assert.Equal(["Sms", "Email"], Values("SendingTemplate", "channel"));
+        // CRM daily work Task 6: My day.
+        Assert.Equal(["Sales", "Service", "Parts", "Finance"], Values("MyDayLead", "type"));
+        Assert.Equal(["Sms", "Email"], Values("MyDayReply", "channel"));
 
         // Every string member of the customer page's vehicle, deal and repair-order rows that carries a fixed set lists it.
         foreach (var (schema, member) in new[]
@@ -828,6 +835,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         var (_, root) = await DocumentAsync();
 
         Assert.True(Op(root, "listAssignablePeople").Parameter("rooftopId", "query") is { } people && Required(people));
+        Assert.True(Op(root, "getMyDay").Parameter("rooftopId", "query") is { } myDay && Required(myDay));
         foreach (var name in new[] { "rooftopId", "channel" })
             Assert.True(Op(root, "listSendingTemplates").Parameter(name, "query") is { } parameter && Required(parameter), $"{name} is not required");
         Assert.False(Op(root, "listLeadSources").Body.TryGetProperty("parameters", out var sourceParameters)
@@ -876,6 +884,34 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
             string[] types = type.ValueKind == JsonValueKind.Array ? [.. type.EnumerateArray().Select(t => t.GetString()!)] : [type.GetString()!];
             Assert.Equal(nullable ? ["null", "string"] : ["string"], types.Order(StringComparer.Ordinal));
         }
+    }
+
+    /// <summary>
+    /// CRM daily work Task 6: My day says which lists may be null and why (no store time zone; no lead.assign), and what a reply's lead is, so
+    /// the screen can show a note rather than an empty list.
+    /// </summary>
+    [Fact]
+    public async Task My_day_documents_what_may_be_null()
+    {
+        var (_, root) = await DocumentAsync();
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+        var myDay = schemas.GetProperty("MyDay");
+        var properties = myDay.GetProperty("properties");
+        Assert.Equal(["appointments", "newLeads", "tasks", "today", "unowned", "waiting"],
+            myDay.GetProperty("required").EnumerateArray().Select(r => r.GetString()).Order(StringComparer.Ordinal));
+        bool Nullable(JsonElement p) =>
+            (p.TryGetProperty("oneOf", out var oneOf) && oneOf.EnumerateArray().Any(o => o.TryGetProperty("type", out var t) && t.GetString() == "null"))
+            || (p.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.Array && type.EnumerateArray().Any(t => t.GetString() == "null"));
+        foreach (var member in new[] { "today", "tasks", "appointments", "unowned" })
+            Assert.True(Nullable(properties.GetProperty(member)), $"MyDay.{member} is not nullable");
+        foreach (var member in new[] { "newLeads", "waiting" })
+            Assert.False(Nullable(properties.GetProperty(member)), $"MyDay.{member} is nullable");
+        var description = myDay.GetProperty("description").GetString()!;
+        foreach (var words in new[] { "no time zone", "lead.assign", "at most 10" })
+            Assert.Contains(words, description, StringComparison.Ordinal);
+        Assert.Contains("newest open lead", schemas.GetProperty("MyDayReply").GetProperty("description").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(["items", "total"], schemas.GetProperty("MyDayListOfTaskItem").GetProperty("required").EnumerateArray()
+            .Select(r => r.GetString()).Order(StringComparer.Ordinal));
     }
 
     /// <summary>An object schema with no declared members that allows any member (the customer merge patch).</summary>

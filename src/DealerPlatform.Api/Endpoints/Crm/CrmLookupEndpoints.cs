@@ -100,7 +100,7 @@ public static class CrmLookupEndpoints
         return TypedResults.Ok<IReadOnlyList<SendingTemplate>>([.. rows.Select(t => new SendingTemplate(t.Id, t.Name, t.Channel.ToString(), t.Subject, t.Body))]);
     }
 
-    private static Guid Rooftop(string? value, Dictionary<string, string> errors)
+    internal static Guid Rooftop(string? value, Dictionary<string, string> errors)
     {
         if (Guid.TryParse(value, out var rooftop))
             return rooftop;

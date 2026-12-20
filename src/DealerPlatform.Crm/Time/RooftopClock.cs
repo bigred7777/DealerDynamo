@@ -32,6 +32,29 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
     }
 
     /// <summary>
+    /// As <see cref="ZoneForAsync"/>, but null instead of throwing when neither the rooftop nor the tenant has a <see cref="SettingKey"/>
+    /// value, or the value is not a known zone (CRM daily work Task 6: My day still answers what does not depend on the store's day). The
+    /// same resolution as <c>/api/me</c>, which answers an empty time zone in exactly these cases.
+    /// </summary>
+    public async Task<TimeZoneInfo?> TryZoneForAsync(Guid rooftopId, CancellationToken ct)
+    {
+        var tenantId = tenant.TenantId ?? throw new InvalidOperationException("RooftopClock needs a tenant context.");
+        var id = (await settings.GetAsync(tenantId, ct)).Setting(SettingKey, rooftopId);
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+        if (Zones.TryGetValue(id, out var known))
+            return known;
+        try
+        {
+            return Zones.GetOrAdd(id, TimeZoneInfo.FindSystemTimeZoneById(id));
+        }
+        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The rooftop's zone from an already loaded settings snapshot (same rules as <see cref="ZoneForAsync"/>): for stateless services
     /// that run on a passed-in context rather than in a scope with an <see cref="ITenantContext"/> (Task 11 message sending).
     /// </summary>

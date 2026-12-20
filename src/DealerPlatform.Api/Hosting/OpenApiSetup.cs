@@ -230,6 +230,19 @@ public static class OpenApiSetup
         // CRM daily work Task 4: the look-ups.
         [typeof(LeadSourceOption)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>() },
         [typeof(SendingTemplate)] = new() { ["channel"] = MessageChannels },
+        // CRM daily work Task 6: My day.
+        [typeof(MyDayLead)] = new() { ["type"] = LeadTypes },
+        [typeof(MyDayReply)] = new() { ["channel"] = MessageChannels },
+    };
+
+    /// <summary>CRM daily work Task 6: what a screen must know about an answer that its members' types do not say.</summary>
+    private static readonly Dictionary<Type, string> TypeDescriptions = new()
+    {
+        [typeof(MyDay)] = "The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null "
+                          + "when the store has no time zone set; unowned is null unless the person holds lead.assign at the store. Each list "
+                          + "holds at most 10 items; total counts them all.",
+        [typeof(MyDayReply)] = "A customer waiting for a reply at the store. leadId is the customer's newest open lead at the store (null when there "
+                               + "is none), which is not always the lead whose assignee owns the reply.",
     };
 
     /// <summary>Final review A1: query parameters the handler requires (it answers 400 without them), by operation id.</summary>
@@ -241,6 +254,7 @@ public static class OpenApiSetup
         ["getCrmDashboard"] = ["rooftopId", "from", "to"],
         ["listAssignablePeople"] = ["rooftopId"],
         ["listSendingTemplates"] = ["rooftopId", "channel"],
+        ["getMyDay"] = ["rooftopId"],
     };
 
     /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>
@@ -369,6 +383,8 @@ public static class OpenApiSetup
         }
         if (context.JsonPropertyInfo is null && context.JsonTypeInfo.Type == typeof(ProviderCredentials))
             schema.Description = "Provider credentials: write-only, never returned, logged or audited.";
+        if (context.JsonPropertyInfo is null && TypeDescriptions.TryGetValue(context.JsonTypeInfo.Type, out var typeDescription))
+            schema.Description = typeDescription;
         return Task.CompletedTask;
     }
 

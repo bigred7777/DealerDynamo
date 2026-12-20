@@ -71,7 +71,7 @@ public static class TaskEndpoints
         return app;
     }
 
-    private static TaskActor Actor(PlatformDbContext db, IRooftopScope scope) =>
+    internal static TaskActor Actor(PlatformDbContext db, IRooftopScope scope) =>
         new(db.Tenant.UserId ?? Guid.Empty, scope.AllowedRooftops("lead.read"), scope.AllowedRooftops("lead.write"), scope.AllowedRooftops("lead.assign"));
 
     /// <summary>The people <paramref name="tasks"/> name (their assignees), for one <see cref="ICrmPeopleNames"/> read by the caller.</summary>

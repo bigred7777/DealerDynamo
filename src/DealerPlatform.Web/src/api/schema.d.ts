@@ -132,6 +132,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/crm/my-day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMyDay"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/account/antiforgery": {
         parameters: {
             query?: never;
@@ -2718,6 +2734,59 @@ export interface components {
             /** Format: uuid */
             leadId?: null | string;
         };
+        /** @description The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null when the store has no time zone set; unowned is null unless the person holds lead.assign at the store. Each list holds at most 10 items; total counts them all. */
+        MyDay: {
+            today: null | string;
+            newLeads: components["schemas"]["MyDayListOfMyDayLead"];
+            waiting: components["schemas"]["MyDayListOfMyDayReply"];
+            tasks: null | components["schemas"]["MyDayListOfTaskItem"];
+            appointments: null | components["schemas"]["MyDayListOfAppointmentItem"];
+            unowned: null | components["schemas"]["MyDayListOfMyDayReply"];
+        };
+        MyDayLead: {
+            /** Format: uuid */
+            leadId: string;
+            /** Format: uuid */
+            customerId: string;
+            customerDisplayName: null | string;
+            leadSourceName: string;
+            /** @enum {string} */
+            type: "Sales" | "Service" | "Parts" | "Finance";
+            /** Format: date-time */
+            waitingSince: string;
+        };
+        MyDayListOfAppointmentItem: {
+            items: components["schemas"]["AppointmentItem"][];
+            /** Format: int32 */
+            total: number;
+        };
+        MyDayListOfMyDayLead: {
+            items: components["schemas"]["MyDayLead"][];
+            /** Format: int32 */
+            total: number;
+        };
+        MyDayListOfMyDayReply: {
+            items: components["schemas"]["MyDayReply"][];
+            /** Format: int32 */
+            total: number;
+        };
+        MyDayListOfTaskItem: {
+            items: components["schemas"]["TaskItem"][];
+            /** Format: int32 */
+            total: number;
+        };
+        /** @description A customer waiting for a reply at the store. leadId is the customer's newest open lead at the store (null when there is none), which is not always the lead whose assignee owns the reply. */
+        MyDayReply: {
+            /** Format: uuid */
+            customerId: string;
+            customerDisplayName: null | string;
+            /** @enum {string} */
+            channel: "Sms" | "Email";
+            /** Format: date-time */
+            waitingSince: string;
+            /** Format: uuid */
+            leadId: null | string;
+        };
         OpportunityDetail: {
             /** Format: uuid */
             id: string;
@@ -4037,6 +4106,73 @@ export interface operations {
                 };
             };
             /** @description The rooftop is outside your lead.write rooftops (problem type not-found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMyDay: {
+        parameters: {
+            query: {
+                rooftopId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyDay"];
+                };
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The rooftop is outside your lead.read rooftops (problem type not-found). */
             404: {
                 headers: {
                     [name: string]: unknown;

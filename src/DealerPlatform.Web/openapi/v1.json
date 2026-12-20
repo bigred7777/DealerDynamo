@@ -736,6 +736,91 @@
         ]
       }
     },
+    "/api/crm/my-day": {
+      "get": {
+        "tags": [
+          "Crm"
+        ],
+        "operationId": "getMyDay",
+        "parameters": [
+          {
+            "name": "rooftopId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyDay"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The rooftop is outside your lead.read rooftops (problem type not-found).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
     "/api/account/antiforgery": {
       "get": {
         "tags": [
@@ -17121,6 +17206,222 @@
             "format": "uuid"
           }
         }
+      },
+      "MyDay": {
+        "required": [
+          "today",
+          "newLeads",
+          "waiting",
+          "tasks",
+          "appointments",
+          "unowned"
+        ],
+        "type": "object",
+        "properties": {
+          "today": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "newLeads": {
+            "$ref": "#/components/schemas/MyDayListOfMyDayLead"
+          },
+          "waiting": {
+            "$ref": "#/components/schemas/MyDayListOfMyDayReply"
+          },
+          "tasks": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MyDayListOfTaskItem"
+              }
+            ]
+          },
+          "appointments": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MyDayListOfAppointmentItem"
+              }
+            ]
+          },
+          "unowned": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MyDayListOfMyDayReply"
+              }
+            ]
+          }
+        },
+        "description": "The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null when the store has no time zone set; unowned is null unless the person holds lead.assign at the store. Each list holds at most 10 items; total counts them all."
+      },
+      "MyDayLead": {
+        "required": [
+          "leadId",
+          "customerId",
+          "customerDisplayName",
+          "leadSourceName",
+          "type",
+          "waitingSince"
+        ],
+        "type": "object",
+        "properties": {
+          "leadId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "leadSourceName": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "Sales",
+              "Service",
+              "Parts",
+              "Finance"
+            ],
+            "type": "string"
+          },
+          "waitingSince": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MyDayListOfAppointmentItem": {
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppointmentItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "MyDayListOfMyDayLead": {
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyDayLead"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "MyDayListOfMyDayReply": {
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyDayReply"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "MyDayListOfTaskItem": {
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "MyDayReply": {
+        "required": [
+          "customerId",
+          "customerDisplayName",
+          "channel",
+          "waitingSince",
+          "leadId"
+        ],
+        "type": "object",
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "customerDisplayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "channel": {
+            "enum": [
+              "Sms",
+              "Email"
+            ],
+            "type": "string"
+          },
+          "waitingSince": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "leadId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        },
+        "description": "A customer waiting for a reply at the store. leadId is the customer's newest open lead at the store (null when there is none), which is not always the lead whose assignee owns the reply."
       },
       "OpportunityDetail": {
         "required": [
