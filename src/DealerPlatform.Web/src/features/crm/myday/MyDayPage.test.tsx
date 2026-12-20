@@ -166,11 +166,11 @@ describe("MyDayPage", () => {
     expect(within(section("Your tasks due today or overdue")).getByText("10 of 12")).toBeInTheDocument();
     expect(within(section("Your tasks due today or overdue")).getByRole("link", { name: "See all: Your tasks due today or overdue" })).toHaveAttribute(
       "href",
-      "/crm/tasks",
+      "/crm/tasks?due=today",
     );
     expect(within(section("Your appointments today")).getByRole("link", { name: "See all: Your appointments today" })).toHaveAttribute(
       "href",
-      "/crm/appointments",
+      "/crm/appointments?with=me",
     );
     // No page lists these: the count says the order instead.
     expect(within(section("Customers waiting for your reply")).getByText("1 of 14, longest waiting first")).toBeInTheDocument();

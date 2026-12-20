@@ -41,6 +41,8 @@ export interface BookAppointmentDialogProps {
   zone: string;
   /** The appointment to reschedule; undefined to book a new one. */
   appointment?: AppointmentItem | undefined;
+  /** The customer's name, said as "For {name}" where nothing else on screen says whom it is for (Task 15's Appointments page). */
+  forCustomer?: string | undefined;
   onClose: () => void;
   returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
@@ -85,7 +87,7 @@ function formValuesOf(row: AppointmentItem | undefined, original: { day: string;
  * for a sales booking the opportunity's stage. A move sends only what changed, and the original start when the day and time are as
  * they were. An overlap names the person; a manager may book it anyway. A change someone else made first is said, with Reload.
  */
-export function BookAppointmentDialog({ storeId, customerId, zone, appointment: opened, onClose, returnFocusTo }: BookAppointmentDialogProps) {
+export function BookAppointmentDialog({ storeId, customerId, zone, appointment: opened, forCustomer, onClose, returnFocusTo }: BookAppointmentDialogProps) {
   const { me, can, now, viewerZone } = useCrmArea();
   const book = useBookAppointment();
   const move = useMoveAppointment();
@@ -297,6 +299,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
       }
     >
       <form id={formId} className={styles.form} noValidate onSubmit={submit}>
+        {forCustomer !== undefined && <p className={styles.line}>{workspaceWords.forCustomer(forCustomer)}</p>}
         {refusal !== undefined && (
           <Banner
             tone={final ? "warn" : "bad"}

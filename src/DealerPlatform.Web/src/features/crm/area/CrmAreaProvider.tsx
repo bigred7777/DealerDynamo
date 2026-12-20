@@ -5,7 +5,9 @@ import { readStoreChoice, writeStoreChoice } from "../../../app/crmStoreChoice";
 import { LoadingPage } from "../../../app/guardViews";
 import { useAuth } from "../../../app/useAuth";
 import { isKnownZone } from "../crmTime";
+import { defaultAppointmentFilters, type AppointmentFilters } from "../appointments/appointmentListParams";
 import { defaultLeadFilters, type LeadFilters } from "../leads/leadListParams";
+import { defaultTaskFilters } from "../tasks/taskListParams";
 import {
   CrmAreaContext,
   type CrmAreaValue,
@@ -27,6 +29,7 @@ export interface CrmAreaProviderProps {
 }
 
 const noLeadFilters: StoreFilters<LeadFilters> = { storeId: undefined, filters: defaultLeadFilters };
+const noAppointmentFilters: StoreFilters<AppointmentFilters> = { storeId: undefined, filters: defaultAppointmentFilters };
 
 /** A box in memory only, holding one value (a list's remembered state). */
 function memoryBox<T>(initial: T): ListMemory<T> {
@@ -102,11 +105,15 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
   });
   // The Leads list's last filters, the same way.
   const [leadFilters] = useState<LeadFilterMemory>(() => memoryBox(noLeadFilters));
+  const [taskFilters] = useState(() => memoryBox(defaultTaskFilters));
+  const [appointmentFilters] = useState(() => memoryBox(noAppointmentFilters));
   // A new person starts with nothing of the last one's.
   useEffect(() => {
     customerSearch.keep({ text: "", page: 1 });
     leadFilters.keep(noLeadFilters);
-  }, [userId, customerSearch, leadFilters]);
+    taskFilters.keep(defaultTaskFilters);
+    appointmentFilters.keep(noAppointmentFilters);
+  }, [userId, customerSearch, leadFilters, taskFilters, appointmentFilters]);
 
   // The customers whose History is on screen (a count per id, so two mounts of one History do not undo each other).
   const [openHistories] = useState<OpenHistories>(() => {
@@ -144,9 +151,11 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
       dismissStoreLost,
       customerSearch,
       leadFilters,
+      taskFilters,
+      appointmentFilters,
       openHistories,
     };
-  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, openHistories]);
+  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, taskFilters, appointmentFilters, openHistories]);
 
   if (value === undefined) {
     // Only between a lost right and the guard taking the person away.

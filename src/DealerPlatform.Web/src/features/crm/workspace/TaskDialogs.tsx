@@ -37,7 +37,11 @@ export interface AddTaskDialogProps {
   zone: string;
   /** `lead.assign` where the task is given: "Assigned to" is offered (else it is the person's own). */
   canAssign: boolean;
+  /** The customer's name, said as "For {name}" where nothing else on screen says whom the task is for (Task 15's Tasks page). */
+  forCustomer?: string | undefined;
   onClose: () => void;
+  /** Where focus goes when the dialog closes (Task 15: the button that opened the customer search before it). */
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
 
 const types: readonly TaskType[] = ["Call", "Email", "Sms", "Visit", "Other"];
@@ -48,7 +52,7 @@ const priorities: readonly TaskPriority[] = ["Low", "Normal", "High"];
  * refused), and for a manager whom it is for. Sent with `createTask`; nothing is sent twice by a double click, and an unclear failure
  * says so and reads the tasks again. Reused by Task 15's Tasks page with its own link, store and zone.
  */
-export function AddTaskDialog({ link, storeId, zone, canAssign, onClose }: AddTaskDialogProps) {
+export function AddTaskDialog({ link, storeId, zone, canAssign, forCustomer, onClose, returnFocusTo }: AddTaskDialogProps) {
   const { now, viewerZone, me } = useCrmArea();
   const create = useCreateTask();
   const queryClient = useQueryClient();
@@ -115,6 +119,7 @@ export function AddTaskDialog({ link, storeId, zone, canAssign, onClose }: AddTa
       title={words.addTitle}
       onClose={onClose}
       busy={busy}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
@@ -127,6 +132,7 @@ export function AddTaskDialog({ link, storeId, zone, canAssign, onClose }: AddTa
       }
     >
       <form id={formId} className={styles.form} noValidate onSubmit={submit}>
+        {forCustomer !== undefined && <p className={styles.line}>{workspaceWords.forCustomer(forCustomer)}</p>}
         {refusal !== undefined && (
           <Banner tone="bad" title={refusal.title}>
             {refusal.line !== undefined && <p>{refusal.line}</p>}

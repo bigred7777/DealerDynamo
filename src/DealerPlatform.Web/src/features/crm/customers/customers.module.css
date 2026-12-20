@@ -305,3 +305,43 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* Choosing a customer inside a dialog (Task 15): the search, then the matches as buttons, one under another. */
+.pick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.pickList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pickButton {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: var(--space-1) var(--space-3);
+  width: 100%;
+  height: auto;
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+  text-align: left;
+}
+
+.pickName {
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.pickDetail {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+  overflow-wrap: anywhere;
+}

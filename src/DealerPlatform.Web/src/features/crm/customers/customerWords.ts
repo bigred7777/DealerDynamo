@@ -36,6 +36,13 @@ export const customerWords = {
     noValue: "None",
     duplicate: "Possible duplicate",
   },
+  /** Choosing a customer inside a dialog (Task 15: Add task and Book appointment on the Tasks and Appointments pages). */
+  pick: {
+    label: "Find the customer",
+    found: "Customers found",
+    firstOf: (shown: number, total: number) => `Showing the first ${String(shown)} of ${String(total)}. Search more exactly to see fewer.`,
+    cancel: "Cancel",
+  },
   create: {
     title: "New customer",
     searchFirst: "Search first",

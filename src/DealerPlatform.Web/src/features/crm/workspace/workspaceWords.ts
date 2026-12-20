@@ -184,6 +184,8 @@ export const workspaceWords = {
   work: {
     tab: "Tasks and appointments",
   },
+  /** Who a task or booking is for, where nothing else on screen says (the Tasks and Appointments pages). Shown, never announced. */
+  forCustomer: (name: string) => `For ${name}`,
   tasks: {
     heading: "Tasks",
     add: "Add task",

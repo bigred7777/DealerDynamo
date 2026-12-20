@@ -26,6 +26,7 @@ export type WorkOperation =
   | "createTask"
   | "completeTask"
   | "cancelTask"
+  | "assignTask"
   | "listAppointments"
   | "getAppointment"
   | "createAppointment"
@@ -319,14 +320,24 @@ export function workHandlers(state: WorkState, requests: WorkRequest[], options:
       const status = query.get("status");
       const customerId = query.get("customerId");
       const leadId = query.get("leadId");
+      const assignedTo = query.get("assignedTo");
+      const dueBefore = query.get("dueBefore");
       const page = Number(query.get("page") ?? "1");
       const pageSize = Number(query.get("pageSize") ?? "25");
       if (pageSize < 1 || pageSize > 100) return invalid({ pageSize: "Must be between 1 and 100." });
-      const onlyMine = customerId === null && leadId === null;
+      if (status !== null && !["Open", "Completed", "Cancelled"].includes(status)) return invalid({ status: "Must be one of Open, Completed, Cancelled." });
+      // As TaskEndpoints.ListAsync: no assignedTo with a customer or lead filter is everyone the caller may see; otherwise the caller.
+      let assignee: string | null = assignedTo === null && (customerId !== null || leadId !== null) ? null : me;
+      if (assignedTo !== null && assignedTo.toLowerCase() !== "me") {
+        if (!/^[0-9a-f-]{36}$/i.test(assignedTo)) return invalid({ assignedTo: "Must be me or a user id." });
+        assignee = assignedTo;
+      }
+      if (assignee !== null && !same(assignee, me) && !anywhere("lead.assign")) return forbidden();
       const rows = state.tasks
         .filter(visibleTask)
-        .filter((t) => !onlyMine || same(t.assignedUserId, me))
+        .filter((t) => assignee === null || same(t.assignedUserId, assignee))
         .filter((t) => status === null || t.status === status)
+        .filter((t) => dueBefore === null || (t.dueAt !== null && Date.parse(t.dueAt) < Date.parse(dueBefore)))
         .filter((t) => customerId === null || same(t.customerId, customerId))
         .filter((t) => leadId === null || same(t.leadId, leadId))
         .sort((a, b) => (a.dueAt === null ? 1 : 0) - (b.dueAt === null ? 1 : 0) || (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));
@@ -403,6 +414,33 @@ export function workHandlers(state: WorkState, requests: WorkRequest[], options:
       return changeTask("cancelTask", request, String(params["id"]), undefined);
     }),
 
+    http.post("/api/tasks/:id/assign", async ({ request, params }) => {
+      const body = (await request.json().catch(() => ({}))) as { userId?: string | null } | null;
+      const early = await before("assignTask", request, body);
+      if (early !== undefined) return early;
+      if (!anywhere("lead.assign")) return forbidden();
+      // TaskService.AssignAsync: scope (lead.assign at every store of the task; any store for a customer-only task), If-Match, Open, target.
+      const task = findTask(String(params["id"]));
+      const found = task === undefined ? undefined : taskStores(task);
+      if (task === undefined || found === undefined || !found.every((s) => holds("lead.assign", s)) || (found.length === 0 && !anywhere("lead.assign"))) {
+        return notFound("The task was not found.");
+      }
+      changedBySomeoneElse("assignTask", task);
+      const refused = precondition(request, task);
+      if (refused !== undefined) return refused;
+      if (task.status !== "Open") return problemResponse(409, "invalid-transition", "That change is not allowed from the current state.");
+      const userId = body?.userId ?? null;
+      if (userId === null) return invalid({ userId: "Required." });
+      const takes = (store: string) => peopleAt(store).some((p) => same(p.userId, userId));
+      // The task's stores; a customer-only task: any store where the caller holds lead.assign.
+      const ok = found.length > 0 ? found.every(takes) : storesWith("lead.assign").some(takes);
+      if (!ok) return invalid({ userId: "The user must be active and hold lead.write at the task's rooftop." });
+      task.assignedUserId = userId;
+      task.assignedUserDisplayName = nameOf(userId);
+      task.rowVersion = newVersion();
+      return new HttpResponse(null, { status: 204, headers: etag(task.rowVersion) });
+    }),
+
     http.get("/api/appointments", async ({ request }) => {
       const early = await before("listAppointments", request, undefined);
       if (early !== undefined) return early;
@@ -411,6 +449,7 @@ export function workHandlers(state: WorkState, requests: WorkRequest[], options:
       const store = query.get("rooftopId");
       if (store !== null && !holds("lead.read", store)) return notFound();
       const customerId = query.get("customerId");
+      const userId = query.get("userId");
       const from = query.get("from");
       const to = query.get("to");
       const page = Number(query.get("page") ?? "1");
@@ -420,6 +459,7 @@ export function workHandlers(state: WorkState, requests: WorkRequest[], options:
         .filter((a) => holds("lead.read", a.rooftopId))
         .filter((a) => store === null || same(a.rooftopId, store))
         .filter((a) => customerId === null || same(a.customerId, customerId))
+        .filter((a) => userId === null || same(a.userId, userId))
         .filter((a) => from === null || Date.parse(a.scheduledStart) >= Date.parse(from))
         .filter((a) => to === null || Date.parse(a.scheduledStart) < Date.parse(to))
         .sort((a, b) => Date.parse(a.scheduledStart) - Date.parse(b.scheduledStart) || a.id.localeCompare(b.id));

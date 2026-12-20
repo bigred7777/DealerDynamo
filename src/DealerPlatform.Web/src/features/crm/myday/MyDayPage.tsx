@@ -15,6 +15,9 @@ const words = crmWords.myDay;
 
 /** New leads assigned to me and not answered, as the Leads list filters them (Task 14 reads these query names). */
 const newLeadsListPath = `${paths.crm.leads}?status=New&assigned=me`;
+/** My day's tasks (mine, open, due today or overdue) and appointments (mine, today): each page reads its preset once. */
+const tasksListPath = `${paths.crm.tasks}?due=today`;
+const appointmentsListPath = `${paths.crm.appointments}?with=me`;
 
 const customerName = (name: string | null) => (name === null || name.trim() === "" ? words.customerWithNoName : name);
 
@@ -205,7 +208,7 @@ export function MyDayPage() {
           list={data.tasks}
           empty={words.noTasks}
           note={words.noZone}
-          seeAll={paths.crm.tasks}
+          seeAll={tasksListPath}
           row={taskRow}
           rowKey={(task) => task.id}
         />
@@ -214,7 +217,7 @@ export function MyDayPage() {
           list={data.appointments}
           empty={words.noAppointments}
           note={words.noZone}
-          seeAll={paths.crm.appointments}
+          seeAll={appointmentsListPath}
           row={appointmentRow}
           rowKey={(appointment) => appointment.id}
         />

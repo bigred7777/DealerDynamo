@@ -62,6 +62,26 @@ export function useCustomerSearch(text: string, page: number) {
   });
 }
 
+/** How many customers a search inside a dialog shows (the first page of the server's order). */
+export const customerPickSize = 10;
+
+/**
+ * The customers a search inside a dialog finds (Task 15's `CustomerSearchField`): the server's own search, first page only, read only
+ * once the person has searched (`text` not empty). The key holds the text in memory only, under every customer list (so a write that
+ * changes a list row reads it again).
+ */
+export function useCustomerPick(text: string) {
+  return useQuery({
+    queryKey: [...crmKeys.customerLists(), "pick", text] as const,
+    enabled: text !== "",
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await readApi.GET("/api/customers", { params: { query: { q: text, page: 1, pageSize: customerPickSize } }, signal });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+  });
+}
+
 /**
  * The If-Match value for a change to this read: always the row version the answer's body carries (the same value as its ETag header,
  * but immune to a proxy that drops or weakens the header).

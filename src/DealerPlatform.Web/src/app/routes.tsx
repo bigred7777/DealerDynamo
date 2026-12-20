@@ -21,6 +21,7 @@ import { DirectPage } from "../features/chat/dealer/DirectPage";
 import { SupportPage } from "../features/chat/dealer/SupportPage";
 import { DealerChatPage } from "../features/chat/staff/DealerChatPage";
 import { InboxPage } from "../features/chat/staff/InboxPage";
+import { AppointmentsPage } from "../features/crm/appointments/AppointmentsPage";
 import { CrmAreaProvider } from "../features/crm/area/CrmAreaProvider";
 import { CrmEntry } from "../features/crm/area/CrmEntry";
 import { CrmHome } from "../features/crm/area/CrmHome";
@@ -33,6 +34,7 @@ import { NewCustomerPage } from "../features/crm/customers/NewCustomerPage";
 import { LeadPage } from "../features/crm/leads/LeadPage";
 import { LeadsPage } from "../features/crm/leads/LeadsPage";
 import { NewLeadPage } from "../features/crm/leads/NewLeadPage";
+import { TasksPage } from "../features/crm/tasks/TasksPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -153,6 +155,8 @@ export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({
   leads: [{ path: routePatterns.crmLeads, element: <LeadsPage /> }],
   newLead: [{ path: routePatterns.crmNewLead, element: <NewLeadPage /> }],
   lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }],
+  tasks: [{ path: routePatterns.crmTasks, element: <TasksPage /> }],
+  appointments: [{ path: routePatterns.crmAppointments, element: <AppointmentsPage /> }],
 });
 
 /**

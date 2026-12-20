@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { readApi } from "../../../api/client";
 import { toApiError } from "../../../api/problem";
 import { crmKeys } from "../crmKeys";
@@ -13,10 +13,27 @@ import { isOpenStage } from "./leadTransitions";
  * every change sends back as If-Match.
  */
 export function useLead(id: string) {
-  return useQuery({
+  return useQuery(leadQueryOptions(id));
+}
+
+/** The lead read as the lead page reads it (same key, same answer), for other pages that need a lead's store (Task 15's Tasks page). */
+export function leadQueryOptions(id: string) {
+  return queryOptions({
     queryKey: crmKeys.lead(id),
     queryFn: async ({ signal }): Promise<LeadDetail> => {
       const { data, error, response } = await readApi.GET("/api/leads/{id}", { params: { path: { id } }, signal });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+  });
+}
+
+/** The opportunity read as the lead page reads it (same key, same answer). */
+export function opportunityQueryOptions(id: string) {
+  return queryOptions({
+    queryKey: crmKeys.opportunity(id),
+    queryFn: async ({ signal }): Promise<OpportunityDetail> => {
+      const { data, error, response } = await readApi.GET("/api/opportunities/{id}", { params: { path: { id } }, signal });
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
@@ -32,15 +49,7 @@ export async function readLead(id: string): Promise<LeadDetail> {
 
 /** One opportunity (`getOpportunity`), for its stage, lost reason and the version a stage move sends. */
 export function useOpportunity(id: string | undefined) {
-  return useQuery({
-    queryKey: crmKeys.opportunity(id ?? ""),
-    enabled: id !== undefined,
-    queryFn: async ({ signal }): Promise<OpportunityDetail> => {
-      const { data, error, response } = await readApi.GET("/api/opportunities/{id}", { params: { path: { id: id ?? "" } }, signal });
-      if (data === undefined || !response.ok) throw toApiError(response, error);
-      return data;
-    },
-  });
+  return useQuery({ ...opportunityQueryOptions(id ?? ""), enabled: id !== undefined });
 }
 
 /**

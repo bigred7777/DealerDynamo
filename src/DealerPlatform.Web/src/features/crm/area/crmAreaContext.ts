@@ -1,7 +1,9 @@
 import { createContext } from "react";
 import type { MeResponse } from "../../../app/authContext";
 import type { MeRooftop } from "../crmTypes";
+import type { AppointmentFilters } from "../appointments/appointmentListParams";
 import type { LeadFilters } from "../leads/leadListParams";
+import type { TaskFilters } from "../tasks/taskListParams";
 
 /**
  * What every CRM screen knows about who is working and where (design 5.1, 7, 8): the person (`/api/me`), the selected store and the
@@ -42,6 +44,10 @@ export interface CrmAreaValue {
    * changes. Arriving at another store starts from page 1 with what that store allows (Task 14 review I1).
    */
   leadFilters: LeadFilterMemory;
+  /** The Tasks list's last filters and page (tasks ignore the store), in memory only on the same terms. */
+  taskFilters: ListMemory<TaskFilters>;
+  /** The Appointments list's last day, choice and page with the store they were for, in memory only on the same terms. */
+  appointmentFilters: ListMemory<StoreFilters<AppointmentFilters>>;
   /**
    * The customers whose History is on screen now (ids, in memory only): a reply from one of them is announced by that History, so the
    * live updates raise no toast for it (they still read it).
