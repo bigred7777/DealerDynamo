@@ -309,6 +309,23 @@ describe("useCrmLive", () => {
     });
   });
 
+  it("a reassignment of the same lead to a colleague within the twin window is read, not dropped as a twin", async () => {
+    const app = await openArea(undefined, movingNow);
+    act(() => {
+      fakeRealtime().emitCrm("assigned", "crm.lead.assigned", assignment());
+    });
+    await waitFor(() => {
+      expect(app.crm.myDayReads()).toBe(2);
+    });
+    // One second later a manager gives the lead to a colleague: another event about the same lead, with another assignee.
+    clock.at = 1000;
+    sendToEveryone("crm.lead.assigned", { ...assignment(), assignedUserId: colleague });
+    await advance(16_000);
+    await waitFor(() => {
+      expect(app.crm.myDayReads()).toBe(3);
+    });
+  });
+
   it("no lead toast for a person who cannot read leads at that store", async () => {
     const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors", permissions: ["customer.read"] });
     const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: salespersonCodes });

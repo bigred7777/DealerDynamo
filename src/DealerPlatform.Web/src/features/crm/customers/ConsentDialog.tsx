@@ -22,6 +22,8 @@ export interface ConsentDialogProps {
   /** The point as the page shows it. */
   shown: string;
   onClose: () => void;
+  /** Where focus goes when the dialog closes (the opener may be gone after the re-read). */
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
 
 /**
@@ -30,7 +32,7 @@ export interface ConsentDialogProps {
  * "Asked to stop" stops every message to the point at once. An agreement over an opt-out is refused by the server (`opted-out`): only the
  * customer can start messages again, and the page never offers a way around it.
  */
-export function ConsentDialog({ customerId, channel, status, contactPoint, shown, onClose }: ConsentDialogProps) {
+export function ConsentDialog({ customerId, channel, status, contactPoint, shown, onClose, returnFocusTo }: ConsentDialogProps) {
   const record = useRecordConsent();
   const queryClient = useQueryClient();
   const auth = useAuth();
@@ -69,6 +71,7 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
       description={agreeing ? words.agreeText[channel](shown) : words.stopText[channel](shown)}
       onClose={onClose}
       busy={record.isPending}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={record.isPending}>

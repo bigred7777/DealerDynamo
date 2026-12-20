@@ -146,9 +146,11 @@ export function serverProblems(errors: Record<string, string[]>, sent: NewCustom
       const rows = point[1] === "emails" ? sent.emailRows : sent.phoneRows;
       const row = rows[Number(point[2])];
       if (row !== undefined) {
+        // The server's repeat check normalises more than the form's (a trunk prefix, letter case): its "Listed more than once." is said so.
+        const repeated = message.includes("more than once");
         return point[1] === "emails"
-          ? { field: `emails.${String(row)}.address` as FieldPath, message: words.email }
-          : { field: `phones.${String(row)}.number` as FieldPath, message: words.phoneNobody };
+          ? { field: `emails.${String(row)}.address` as FieldPath, message: repeated ? words.repeated : words.email }
+          : { field: `phones.${String(row)}.number` as FieldPath, message: repeated ? words.repeated : words.phoneNobody };
       }
     }
     return { line: customerWords.create.correctFields };

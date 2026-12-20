@@ -115,6 +115,52 @@ describe("CustomerDetails", () => {
     expect(app.crm.customerRequests.find((r) => r.method === "POST")?.body).toEqual({ channel: "Sms", contactPoint: "+15550100003", status: "OptIn" });
   });
 
+  it("Focus_after_Record_agreement_goes_to_the_point_s_remaining_action", async () => {
+    const user = userEvent.setup();
+    await openDetails();
+    await user.click(within(point("(555) 010-0003")).getByRole("button", { name: "Record agreement" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Record their agreement" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(within(point("(555) 010-0003")).getByRole("button", { name: "Asked to stop" })).toHaveFocus();
+    });
+  });
+
+  it("Focus_after_Asked_to_stop_goes_to_the_point_s_remaining_action", async () => {
+    const user = userEvent.setup();
+    await openDetails();
+    await user.click(within(point("(555) 010-0001")).getByRole("button", { name: "Asked to stop" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Record that they asked to stop" }));
+    await waitFor(() => {
+      expect(within(point("(555) 010-0001")).getByRole("button", { name: "Remove" })).toHaveFocus();
+    });
+  });
+
+  it("Focus_after_Remove_goes_to_the_section_s_Add_button", async () => {
+    const user = userEvent.setup();
+    await openDetails();
+    await user.click(within(point("(555) 010-0003")).getByRole("button", { name: "Remove" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Remove" }));
+    await waitFor(() => {
+      expect(screen.queryByText("(555) 010-0003")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add a phone number" })).toHaveFocus();
+    });
+  });
+
+  it("Focus_after_Clear_the_bounce_goes_to_the_point_s_remaining_action", async () => {
+    const user = userEvent.setup();
+    await openDetails();
+    await user.click(within(point("customer1@example.com")).getByRole("button", { name: "Clear the bounce" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Clear the bounce" }));
+    await waitFor(() => {
+      expect(within(point("customer1@example.com")).getByRole("button", { name: "Asked to stop" })).toHaveFocus();
+    });
+  });
+
   it("Asked_to_stop_sends_OptOut_for_a_customer_write_person_without_lead_write", async () => {
     const user = userEvent.setup();
     const app = await openDetails(withConsents(), { stores: [officeWriter] });
@@ -134,8 +180,8 @@ describe("CustomerDetails", () => {
     const user = userEvent.setup();
     const app = await openDetails();
     // The customer texted STOP after the page was read.
-    const stored = app.crm.state.customers.customers[0] as Customer360;
-    (stored.phones[2] as Customer360["phones"][number]).consents = [consent("Sms", "OptOut", "2026-12-18T14:00:00Z")];
+    // Consent belongs to the number for the whole dealership, as the server keeps it.
+    (app.crm.state.customers.consents ??= {})["Sms:+15550100003"] = consent("Sms", "OptOut", "2026-12-18T14:00:00Z");
     await user.click(within(point("(555) 010-0003")).getByRole("button", { name: "Record agreement" }));
     await user.click(within(dialog()).getByRole("button", { name: "Record their agreement" }));
     const alert = await within(dialog()).findByRole("alert");

@@ -819,7 +819,7 @@ describe("api client", () => {
     });
   });
 
-  describe("a request carries only params, body, parseAs and signal", () => {
+  describe("a request carries only params, body, parseAs, signal and cache no-store", () => {
     const fakes = () => {
       let attempts = 0;
       server.use(
@@ -847,6 +847,7 @@ describe("api client", () => {
       credentials: "include",
       mode: "no-cors",
       keepalive: true,
+      cache: "force-cache",
       "test-unknown-option": 1,
     };
 
@@ -890,6 +891,23 @@ describe("api client", () => {
         expect(response.status).toBe(200);
         expect(data).toBe('{"id":"test-id"}');
         expect(bodies).toEqual([{ status: "Active", reason: "" }]);
+      });
+
+      it("takes cache no-store, and the request is sent so; any other cache mode is refused", async () => {
+        server.use(http.get("/ops/tenants/:tenantId", () => HttpResponse.json({})));
+        // The mock network rebuilds requests: the cache mode is read where the client hands the request to fetch.
+        const sent = vi.spyOn(globalThis, "fetch");
+        const modes = () => sent.mock.calls.map(([request]) => (request instanceof Request ? request.cache : "not a Request"));
+        const { response } = await client().GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, cache: "no-store" });
+        expect(response.status).toBe(200);
+        expect(modes()).toEqual(["no-store"]);
+        for (const other of ["default", "reload", "no-cache", "only-if-cached"]) {
+          const smuggled = { cache: other } as Record<string, unknown>;
+          const failure: unknown = await client().GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, ...smuggled }).catch((e: unknown) => e);
+          expect((failure as Error).message).toBe('A request cannot carry the option "cache".');
+        }
+        expect(modes()).toHaveLength(1);
+        sent.mockRestore();
       });
     });
 

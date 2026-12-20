@@ -76,10 +76,12 @@ export interface CrmNudge {
   messageId?: string;
   /** The person who caused it, when one did (`crm.lead.assigned`): a person is not told of their own action as news. */
   actorUserId?: string;
+  /** The person the event names (the lead's assignee, the reply's owner): tells two events about one record apart. */
+  assignedUserId?: string;
 }
 
 /** The optional ids a CRM nudge may carry, copied only when each is a GUID. */
-const crmIdFields = ["leadId", "customerId", "opportunityId", "appointmentId", "messageId", "actorUserId"] as const;
+const crmIdFields = ["leadId", "customerId", "opportunityId", "appointmentId", "messageId", "actorUserId", "assignedUserId"] as const;
 
 /**
  * `connecting`: started, never connected yet. `connected`. `reconnecting`: the connection was lost, or an attempt failed, and a retry

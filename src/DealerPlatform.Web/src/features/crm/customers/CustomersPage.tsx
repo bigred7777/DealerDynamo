@@ -103,6 +103,7 @@ export function CustomersPage() {
   } else {
     body = (
       <>
+        <p className={styles.note}>{words.order}</p>
         <Table columns={columns} rows={data.items} rowKey={(row) => row.id} caption={words.caption} empty={null} />
         <Pager
           page={data.page}

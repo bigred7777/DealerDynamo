@@ -86,6 +86,12 @@ export function NewCustomerPage() {
       store: defaultStore?.rooftopId ?? "",
     },
   });
+  // A store taken away (a refusal read `/api/me` again): the form must not keep sending it. Back to the default, or nothing.
+  const chosenStore = useWatch({ control, name: "store" });
+  const storeIds = stores.map((s) => s.rooftopId).join(",");
+  useEffect(() => {
+    if (chosenStore !== "" && !storeIds.split(",").includes(chosenStore)) setValue("store", defaultStore?.rooftopId ?? "");
+  }, [chosenStore, storeIds, defaultStore?.rooftopId, setValue]);
   const emails = useFieldArray({ control, name: "emails" });
   const phones = useFieldArray({ control, name: "phones" });
   const business = useWatch({ control, name: "type" }) === "Business";

@@ -181,6 +181,30 @@ describe("CustomersPage", () => {
     await noAxeViolations();
   });
 
+  it("The_list_says_its_order", async () => {
+    await openCustomers(many(3));
+    await screen.findByRole("table", { name: "Customers" });
+    expect(screen.getByText("Listed by last name. A business with a contact person is listed by that person's last name.")).toBeInTheDocument();
+  });
+
+  it("A_new_search_shows_no_old_rows_or_count_while_it_loads", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomers(many(30));
+    await screen.findByRole("table", { name: "Customers" });
+    await user.type(searchBox(), "Sample0{Enter}");
+    expect(await screen.findByText("9 customers match.")).toBeInTheDocument();
+    const held = app.crm.hold("GET", "/api/customers");
+    await user.clear(searchBox());
+    await user.type(searchBox(), "Sample1{Enter}");
+    await held.arrived;
+    expect(screen.queryByRole("table", { name: "Customers" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/customers? match/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading customers" })).toBeInTheDocument();
+    held.release();
+    expect(await screen.findByText("10 customers match.")).toBeInTheDocument();
+    expect(bodyRows()).toHaveLength(10);
+  });
+
   it("One_letter_is_refused_without_a_request", async () => {
     const user = userEvent.setup();
     const app = await openCustomers(many(2));

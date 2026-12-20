@@ -120,7 +120,17 @@ export interface CustomersState {
   failing: Record<string, CustomerFailure>;
   /** The id the next created customer gets. */
   nextId: number;
+  /**
+   * The dealership's consent, as the server keeps it: by channel and normalised number or address, for every customer (a removed and
+   * re-added point, or another customer given the same point, shows the same consent). Seeded from the customers' points when the
+   * handlers are made; a point's own `consents` are used only where this holds nothing for it.
+   */
+  consents?: Record<string, CustomerConsentView>;
+  /** The customer page answers without its ETag header (a proxy dropped it). */
+  noEtag?: boolean;
 }
+
+const consentKey = (channel: string, point: string) => `${channel}:${point}`;
 
 /** "+15550100001" for "(555) 010-0001", "555-010-0001", "15550100001"; null when it is not 10 digits (11 starting with 1). */
 function normalizePhone(raw: string): string | null {
@@ -179,6 +189,25 @@ export function customerHandlers(state: CustomersState, requests: CustomerReques
     c.rowVersion = btoa(hex.match(/../g)?.map((h) => String.fromCharCode(Number.parseInt(h, 16))).join("") ?? "");
   };
   const etag = (c: Customer360) => `"${c.rowVersion}"`;
+
+  // Consent belongs to the point for the whole dealership (`ContactConsent` keyed by channel and point), seeded from the fixtures.
+  const consents = (state.consents ??= {});
+  for (const c of state.customers) {
+    for (const p of c.phones) for (const row of p.consents) consents[consentKey(row.channel, p.number)] ??= row;
+    for (const e of c.emails) for (const row of e.consents) consents[consentKey(row.channel, e.address)] ??= row;
+  }
+  /** The customer as the server answers it: each point's latest consent per channel from the dealership's consent. */
+  const withConsent = (c: Customer360): Customer360 => {
+    const copy = structuredClone(c);
+    const merged = (own: CustomerConsentView[], point: string, channels: readonly CustomerConsentView["channel"][]) =>
+      channels.flatMap((channel) => {
+        const row = consents[consentKey(channel, point)] ?? own.find((x) => x.channel === channel);
+        return row === undefined ? [] : [row];
+      });
+    for (const p of copy.phones) p.consents = merged(p.consents, p.number, ["Sms", "Call"]);
+    for (const e of copy.emails) e.consents = merged(e.consents, e.address, ["Email"]);
+    return copy;
+  };
 
   return [
     http.get("/api/customers", async ({ request }) => {
@@ -261,7 +290,7 @@ export function customerHandlers(state: CustomersState, requests: CustomerReques
       if (refused !== undefined) return refused;
       const c = find(params["id"]);
       if (c === undefined) return problemResponse(404, "not-found", "The customer was not found.");
-      return HttpResponse.json(structuredClone(c), { headers: { ETag: etag(c) } });
+      return HttpResponse.json(withConsent(c), { headers: state.noEtag === true ? {} : { ETag: etag(c) } });
     }),
 
     http.patch("/api/customers/:id", async ({ request, params }) => {
@@ -397,20 +426,20 @@ export function customerHandlers(state: CustomersState, requests: CustomerReques
       if ((channel !== "Sms" && channel !== "Email" && channel !== "Call") || (status !== "OptIn" && status !== "OptOut")) {
         return invalid({ channel: "Must be Call, Sms or Email." });
       }
-      const points: { consents: CustomerConsentView[]; key: string }[] =
-        channel === "Email" ? c.emails.map((e) => ({ consents: e.consents, key: e.address })) : c.phones.map((p) => ({ consents: p.consents, key: p.number }));
-      const point = points.find((p) => p.key === (channel === "Email" ? normalizeEmail(body.contactPoint ?? "") : normalizePhone(body.contactPoint ?? "")));
-      if (point === undefined) {
+      const wanted = channel === "Email" ? normalizeEmail(body.contactPoint ?? "") : normalizePhone(body.contactPoint ?? "");
+      const owned = channel === "Email" ? c.emails.some((e) => e.address === wanted) : c.phones.some((p) => p.number === wanted);
+      if (wanted === null || !owned) {
         return invalid({ contactPoint: channel === "Email" ? "Must be one of the customer's email addresses." : "Must be one of the customer's phone numbers." });
       }
-      const latest = point.consents.find((x) => x.channel === channel);
+      const key = consentKey(channel, wanted);
+      const ownRow = (channel === "Email" ? c.emails.find((e) => e.address === wanted)?.consents : c.phones.find((p) => p.number === wanted)?.consents)?.find(
+        (x) => x.channel === channel,
+      );
+      const latest = consents[key] ?? ownRow;
       if (status === "OptIn" && latest?.status === "OptOut") {
         return problemResponse(409, "opted-out", "The contact point is opted out.");
       }
-      const row = consent(channel, status, now());
-      const at = point.consents.findIndex((x) => x.channel === channel);
-      if (at >= 0) point.consents[at] = row;
-      else point.consents.push(row);
+      consents[key] = consent(channel, status, now());
       return HttpResponse.json({ id: pointId(990) }, { status: 201 });
     }),
   ];

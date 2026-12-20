@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { api, readApi } from "../../api/client";
-import { customer360, emailPoint, phonePoint } from "./crmCustomers";
+import { consent, customer360, emailPoint, phonePoint } from "./crmCustomers";
 import { server } from "../server";
 import { appointment, crmStore, crmStoreIds, emptyDay, exampleStore, fakeCrmServer, fullDay, newLead, reply, task } from "./crm";
 
@@ -70,5 +70,34 @@ describe("the CRM fixture", () => {
     const saved = await patch(etag);
     expect(saved.response.status).toBe(204);
     expect(saved.response.headers.get("ETag")).not.toBe(etag);
+  });
+
+  it("Keeps_consent_by_number_or_address_for_the_whole_dealership_as_the_server_does", async () => {
+    const shared = "+15550100088";
+    const fake = fakeCrmServer({
+      customers: [
+        customer360(1, { phones: [phonePoint(1, { number: shared, consents: [consent("Sms", "OptOut")] })] }),
+        customer360(2, { phones: [phonePoint(2, { number: shared })] }),
+      ],
+    });
+    server.use(...fake.handlers);
+    const first = customer360(1).id;
+    const second = customer360(2).id;
+    const textsAt = async (id: string) => (await readApi.GET("/api/customers/{id}", { params: { path: { id } } })).data?.phones.map((p) => p.consents.find((c) => c.channel === "Sms")?.status ?? "none");
+    // Another customer given the same number shows its opt-out too.
+    expect(await textsAt(second)).toEqual(["OptOut"]);
+    // Removed and added again: the opt-out is still there, and an agreement over it is refused.
+    const pointId = phonePoint(1).id;
+    expect((await api.DELETE("/api/customers/{id}/phones/{pointId}", { params: { path: { id: first, pointId } } })).response.status).toBe(204);
+    expect((await api.POST("/api/customers/{id}/phones", { params: { path: { id: first } }, body: { number: "(555) 010-0088", label: "Mobile", isPrimary: true } })).response.status).toBe(201);
+    expect(await textsAt(first)).toEqual(["OptOut"]);
+    const agree = await api.POST("/api/customers/{id}/consents", { params: { path: { id: first } }, body: { channel: "Sms", contactPoint: shared, status: "OptIn" } });
+    expect(agree.response.status).toBe(409);
+    // An agreement recorded for one customer's address shows for the other with that address.
+    const email = "shared.address@example.com";
+    fake.state.customers.customers.push(customer360(3, { emails: [emailPoint(3, { address: email })] }), customer360(4, { emails: [emailPoint(4, { address: email })] }));
+    expect((await api.POST("/api/customers/{id}/consents", { params: { path: { id: customer360(3).id } }, body: { channel: "Email", contactPoint: email, status: "OptIn" } })).response.status).toBe(201);
+    const fourth = await readApi.GET("/api/customers/{id}", { params: { path: { id: customer360(4).id } } });
+    expect(fourth.data?.emails[0]?.consents.map((c) => c.status)).toEqual(["OptIn"]);
   });
 });

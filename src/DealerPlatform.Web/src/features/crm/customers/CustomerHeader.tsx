@@ -43,6 +43,8 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
       setRefusal(undefined);
       try {
         await update.mutateAsync({ id: customer.id, etag: etagOf(read), patch: { possibleDuplicate: false } });
+        // The button is gone with the mark: focus the page's h1 (focusable by script), not the document body.
+        document.querySelector<HTMLElement>("main h1")?.focus();
       } catch (error) {
         if (isSessionEnded(error)) return;
         if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {

@@ -17,7 +17,7 @@ const words = customerWords;
 
 /** The dialog open on the Details tab, if any. */
 type Open =
-  | { kind: "consent"; channel: "Sms" | "Email"; status: "OptIn" | "OptOut"; point: string; shown: string }
+  | { kind: "consent"; channel: "Sms" | "Email"; status: "OptIn" | "OptOut"; point: string; shown: string; pointId: string }
   | { kind: "add"; point: "email" | "phone" }
   | { kind: "remove"; point: "email" | "phone"; pointId: string; shown: string; primary: boolean }
   | { kind: "clearBounce"; pointId: string; shown: string }
@@ -55,6 +55,8 @@ function Rows<T>({ items, row, rowKey }: { items: readonly T[]; row: (item: T) =
 }
 
 interface PointRowProps {
+  /** The point's record id: where focus goes back to after a dialog about it (never its number or address). */
+  id: string;
   shown: string;
   label: string;
   primary: boolean;
@@ -68,7 +70,7 @@ interface PointRowProps {
 }
 
 /** One phone number or email address: the point, its label, "Primary", its consent in words, and the actions the person may take. */
-function PointRow({ shown, label, primary, channel, consent, extra, actions, day }: PointRowProps) {
+function PointRow({ id, shown, label, primary, channel, consent, extra, actions, day }: PointRowProps) {
   const pointId = useId();
   const consentLine =
     consent === undefined
@@ -79,7 +81,8 @@ function PointRow({ shown, label, primary, channel, consent, extra, actions, day
   return (
     <>
       <div className={styles.rowTop}>
-        <span id={pointId} className={styles.point}>
+        {/* Focusable by script only: focus comes back here after a dialog when the point has no action left. */}
+        <span id={pointId} className={styles.point} data-point-id={id} tabIndex={-1}>
           {shown}
         </span>
         <span className={styles.muted}>{label}</span>
@@ -114,15 +117,23 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
   const close = () => {
     setOpen(undefined);
   };
+  // A dialog's opener is often gone after the re-read (an agreement removes "Record agreement", Remove removes the row): focus goes to
+  // the point's first remaining action, else its text; after a removal, to the section's Add button (WCAG 2.4.3).
+  // Asked only when the dialog closes; record ids are unique on the page and there is one Details tab.
+  const focusPoint = (id: string) => (): HTMLElement | null => {
+    const text = document.querySelector<HTMLElement>(`[data-point-id="${id}"]`);
+    return text?.closest("li")?.querySelector<HTMLElement>('[role="group"] button') ?? text;
+  };
+  const focusSection = (point: "email" | "phone") => (): HTMLElement | null => document.querySelector<HTMLElement>(`[data-add="${point}"]`);
 
-  const consentButtons = (channel: "Sms" | "Email", consent: CustomerConsentView | undefined, point: string, shown: string) =>
+  const consentButtons = (channel: "Sms" | "Email", consent: CustomerConsentView | undefined, point: string, shown: string, pointId: string) =>
     consent?.status === "OptOut" ? null : (
       <>
         {consent === undefined && (
           <Button
             variant="link"
             onClick={() => {
-              setOpen({ kind: "consent", channel, status: "OptIn", point, shown });
+              setOpen({ kind: "consent", channel, status: "OptIn", point, shown, pointId });
             }}
           >
             {words.consent.recordAgreement}
@@ -131,7 +142,7 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
         <Button
           variant="link"
           onClick={() => {
-            setOpen({ kind: "consent", channel, status: "OptOut", point, shown });
+            setOpen({ kind: "consent", channel, status: "OptOut", point, shown, pointId });
           }}
         >
           {words.consent.askedToStop}
@@ -145,6 +156,7 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
     const noCalls = latest(phone.consents, "Call")?.status === "OptOut";
     return (
       <PointRow
+        id={phone.id}
         shown={shown}
         label={words.labels[phone.label]}
         primary={phone.isPrimary}
@@ -155,7 +167,7 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
         actions={
           canWrite ? (
             <>
-              {consentButtons("Sms", texts, phone.number, shown)}
+              {consentButtons("Sms", texts, phone.number, shown, phone.id)}
               <Button
                 variant="link"
                 onClick={() => {
@@ -175,6 +187,7 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
     const consent = latest(email.consents, "Email");
     return (
       <PointRow
+        id={email.id}
         shown={email.address}
         label={words.labels[email.label]}
         primary={email.isPrimary}
@@ -185,7 +198,7 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
         actions={
           canWrite ? (
             <>
-              {consentButtons("Email", consent, email.address, email.address)}
+              {consentButtons("Email", consent, email.address, email.address, email.id)}
               {email.undeliverableAt !== null && (
                 <Button
                   variant="link"
@@ -215,6 +228,7 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
     canWrite ? (
       <Button
         variant="secondary"
+        data-add={point}
         onClick={() => {
           setOpen({ kind: "add", point });
         }}
@@ -368,13 +382,13 @@ export function CustomerDetails({ read, onReload }: { read: CustomerRead; onRelo
       )}
 
       {open?.kind === "consent" && (
-        <ConsentDialog customerId={customer.id} channel={open.channel} status={open.status} contactPoint={open.point} shown={open.shown} onClose={close} />
+        <ConsentDialog customerId={customer.id} channel={open.channel} status={open.status} contactPoint={open.point} shown={open.shown} onClose={close} returnFocusTo={focusPoint(open.pointId)} />
       )}
       {open?.kind === "add" && <AddPointDialog customerId={customer.id} point={open.point} onClose={close} />}
       {open?.kind === "remove" && (
-        <RemovePointDialog customerId={customer.id} point={open.point} pointId={open.pointId} shown={open.shown} primary={open.primary} onClose={close} />
+        <RemovePointDialog customerId={customer.id} point={open.point} pointId={open.pointId} shown={open.shown} primary={open.primary} onClose={close} returnFocusTo={focusSection(open.point)} />
       )}
-      {open?.kind === "clearBounce" && <ClearBounceDialog customerId={customer.id} pointId={open.pointId} onClose={close} />}
+      {open?.kind === "clearBounce" && <ClearBounceDialog customerId={customer.id} pointId={open.pointId} onClose={close} returnFocusTo={focusPoint(open.pointId)} />}
       {open?.kind === "profile" && <ProfileDialog read={read} onReload={onReload} onClose={close} />}
     </div>
   );

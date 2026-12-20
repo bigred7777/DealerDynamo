@@ -212,6 +212,43 @@ describe("NewCustomerPage", () => {
     await noAxeViolations();
   });
 
+  it("A_store_taken_away_after_a_refusal_is_not_sent_again", async () => {
+    const user = userEvent.setup();
+    const app = await openForm({ stores: [harbor, bay] });
+    await user.selectOptions(screen.getByRole("combobox", { name: /Primary store/ }), "Harbor Motors");
+    await user.type(screen.getByRole("textbox", { name: "Last name" }), "Sample");
+    // The person lost customer.write at Harbor Motors a moment ago: the server answers 404 and /api/me no longer lists it.
+    app.setStores([bay]);
+    app.crm.state.customers.failing["POST /api/customers"] = { status: 404, slug: "not-found", title: "The rooftop was not found.", times: 1 };
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent("The customer was not saved.");
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox", { name: /Primary store/ })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Bay Motors")).toBeInTheDocument();
+    await user.click(save());
+    await screen.findByRole("heading", { level: 1, name: "Sample" });
+    expect(app.crm.customerRequests.filter((r) => r.method === "POST").at(-1)?.body).toMatchObject({ primaryRooftopId: crmStoreIds.bay });
+  });
+
+  it("A_number_the_server_finds_listed_twice_says_so", async () => {
+    const user = userEvent.setup();
+    const app = await openForm();
+    await user.type(screen.getByRole("textbox", { name: "Last name" }), "Sample");
+    await user.type(within(group("Phone number 1")).getByRole("textbox", { name: "Number" }), "(555) 010-0042");
+    app.crm.state.customers.failing["POST /api/customers"] = {
+      status: 400,
+      slug: "validation-failed",
+      title: "The request is not valid.",
+      times: 1,
+      extra: { errors: { "phones[0].number": ["Listed more than once."] } },
+    };
+    await user.click(save());
+    const row = within(group("Phone number 1"));
+    expect(await row.findByText("Listed more than once.")).toBeInTheDocument();
+    expect(row.queryByText(/no phone can have it/)).not.toBeInTheDocument();
+  });
+
   it("A_customer_read_only_person_gets_not_found", async () => {
     const app = renderCrmArea("/crm/customers/new", { stores: [office] });
     expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();

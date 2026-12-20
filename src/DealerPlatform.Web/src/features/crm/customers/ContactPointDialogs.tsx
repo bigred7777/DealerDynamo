@@ -132,10 +132,12 @@ export interface RemovePointDialogProps {
   shown: string;
   primary: boolean;
   onClose: () => void;
+  /** Where focus goes when the dialog closes (the removed point's row is gone). */
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
 
 /** Removes a phone number or an email address; the server makes another one the primary when this was it. */
-export function RemovePointDialog({ customerId, point, pointId, shown, primary, onClose }: RemovePointDialogProps) {
+export function RemovePointDialog({ customerId, point, pointId, shown, primary, onClose, returnFocusTo }: RemovePointDialogProps) {
   const remove = useRemovePoint();
   const auth = useAuth();
   const runOnce = useSingleFlight();
@@ -157,6 +159,7 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
       description={primary ? `${words.removeText(shown)} ${words.nextPrimary[point]}` : words.removeText(shown)}
       onClose={onClose}
       busy={remove.isPending}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={remove.isPending}>
@@ -178,7 +181,18 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
 }
 
 /** Clears an email's bounce: the server clears it for every customer of the dealership with that address, which the dialog says. */
-export function ClearBounceDialog({ customerId, pointId, onClose }: { customerId: string; pointId: string; onClose: () => void }) {
+export function ClearBounceDialog({
+  customerId,
+  pointId,
+  onClose,
+  returnFocusTo,
+}: {
+  customerId: string;
+  pointId: string;
+  onClose: () => void;
+  /** Where focus goes when the dialog closes ("Clear the bounce" is gone after it). */
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
+}) {
   const clear = useClearBounce();
   const auth = useAuth();
   const runOnce = useSingleFlight();
@@ -200,6 +214,7 @@ export function ClearBounceDialog({ customerId, pointId, onClose }: { customerId
       description={words.clearText}
       onClose={onClose}
       busy={clear.isPending}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={clear.isPending}>

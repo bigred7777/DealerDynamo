@@ -20,10 +20,18 @@ export const liveTwinDropMs = 5000;
 
 const same = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
 
-/** A push's type and the record it is about, for telling the `notify` and `assigned` copies of one event apart from other events. */
+/**
+ * A push's whole payload (type, store and every id, lower-cased), for telling the `notify` and `assigned` copies of ONE event apart from
+ * other events: the two copies carry the same payload, while a reassignment of the same lead to someone else within seconds does not.
+ */
 function twinKey(nudge: CrmNudge): string {
-  const record = nudge.leadId ?? nudge.customerId ?? nudge.appointmentId ?? nudge.opportunityId ?? "";
-  return `${nudge.type}:${record.toLowerCase()}`;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { personal, ...payload } = nudge;
+  return JSON.stringify(
+    Object.entries(payload)
+      .map(([name, value]) => [name, typeof value === "string" ? value.toLowerCase() : value] as const)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
 }
 
 /**

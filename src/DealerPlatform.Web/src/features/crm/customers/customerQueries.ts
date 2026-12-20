@@ -1,6 +1,6 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { readApi } from "../../../api/client";
-import { readEtag } from "../../../api/etag";
+import { ifMatchFromRowVersion, readEtag } from "../../../api/etag";
 import { toApiError } from "../../../api/problem";
 import { crmKeys } from "../crmKeys";
 import type { Customer360 } from "../crmTypes";
@@ -34,7 +34,8 @@ export function useCustomer(id: string, enabled = true) {
   return useQuery({
     queryKey: crmKeys.customer(id),
     queryFn: async ({ signal }): Promise<CustomerRead> => {
-      const { data, error, response } = await readApi.GET("/api/customers/{id}", { params: { path: { id } }, signal });
+      // Never stored by the browser: the answer carries data no CRM screen keeps (the server also says no-store).
+      const { data, error, response } = await readApi.GET("/api/customers/{id}", { params: { path: { id } }, signal, cache: "no-store" });
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return { customer: withoutSensitive(data), etag: readEtag(response) };
     },
@@ -45,7 +46,7 @@ export function useCustomer(id: string, enabled = true) {
 /**
  * A page of the dealership's customers (`GET /api/customers`): everyone when `text` is empty, else the server's search (an exact email,
  * an exact phone number, or the first letters of a last name or company name). The text is sent to the API only; the key holding it
- * stays in memory (`crmKeys.customers`). The previous page stays shown while the next loads.
+ * stays in memory (`crmKeys.customers`). The previous page stays shown while the next page of the same search loads.
  */
 export function useCustomerSearch(text: string, page: number) {
   return useQuery({
@@ -56,11 +57,15 @@ export function useCustomerSearch(text: string, page: number) {
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
-    placeholderData: keepPreviousData,
+    // The previous rows stay only while another page of the SAME search loads: a new search shows no old rows and announces no old count.
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[2] === text ? previous : undefined),
   });
 }
 
-/** The If-Match value for a change to this read: its ETag, or (if a proxy dropped the header) the row version it carries, quoted. */
+/**
+ * The If-Match value for a change to this read: always the row version the answer's body carries (the same value as its ETag header,
+ * but immune to a proxy that drops or weakens the header).
+ */
 export function etagOf(read: CustomerRead): string {
-  return read.etag ?? `"${read.customer.rowVersion}"`;
+  return ifMatchFromRowVersion(read.customer.rowVersion)["If-Match"];
 }

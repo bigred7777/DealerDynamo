@@ -120,6 +120,31 @@ describe("CustomerPage", () => {
     expect(patch?.body).toEqual({ possibleDuplicate: false });
     expect(patch?.ifMatch).toBe('"AAAAAAAAB9E="');
     expect(screen.queryByRole("button", { name: "Not a duplicate" })).not.toBeInTheDocument();
+    // The button went with the mark: focus is on the page's heading, not lost to the document body.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+  });
+
+  it("The_customer_read_is_never_stored_by_the_browser", async () => {
+    // The mock network rebuilds requests, so the cache mode is read where the app hands the request to fetch.
+    const sent = vi.spyOn(globalThis, "fetch");
+    await openCustomer();
+    const reads = sent.mock.calls.map(([request]) => request).filter((r): r is Request => r instanceof Request && new URL(r.url).pathname === `/api/customers/${id}`);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((r) => r.cache === "no-store")).toBe(true);
+    sent.mockRestore();
+  });
+
+  it("Not_a_duplicate_sends_the_row_version_when_the_answer_has_no_ETag", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea(`/crm/customers/${id}`, { crm: { customers: [customer360(1, { possibleDuplicate: true, rowVersion: "AAAAAAAAB9M=" })] } });
+    // A proxy dropped the header.
+    app.crm.state.customers.noEtag = true;
+    await screen.findByRole("tab", { name: "Details" });
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    await waitFor(() => {
+      expect(header()).not.toHaveTextContent("Possible duplicate");
+    });
+    expect(app.crm.customerRequests.find((r) => r.method === "PATCH")?.ifMatch).toBe('"AAAAAAAAB9M="');
   });
 
   it("Not_a_duplicate_stale_says_so_and_Reload_reads_again", async () => {

@@ -28,6 +28,7 @@ export const customerWords = {
     noMatch: "No customers match. Check the spelling, or search by a full email address or phone number.",
     matches,
     caption: "Customers",
+    order: "Listed by last name. A business with a contact person is listed by that person's last name.",
     pages: "Customer pages",
     name: "Name",
     email: "Email",

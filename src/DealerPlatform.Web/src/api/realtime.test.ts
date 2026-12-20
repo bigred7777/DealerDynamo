@@ -549,8 +549,8 @@ describe("createRealtime", () => {
       r.last().receive("assigned", ["crm.lead.assigned", { leadId, customerId, rooftopId, assignedUserId: userId, actorUserId: userId }]);
       expect(heard).toEqual([
         { type: "crm.lead.created", personal: false, rooftopId, leadId, customerId },
-        { type: "crm.message.received", personal: true, rooftopId, customerId, messageId },
-        { type: "crm.lead.assigned", personal: true, rooftopId, leadId, customerId, actorUserId: userId },
+        { type: "crm.message.received", personal: true, rooftopId, customerId, messageId, assignedUserId: userId },
+        { type: "crm.lead.assigned", personal: true, rooftopId, leadId, customerId, actorUserId: userId, assignedUserId: userId },
       ]);
       await realtime.stop();
     });
