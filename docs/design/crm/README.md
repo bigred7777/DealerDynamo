@@ -28,6 +28,11 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/ComposerOptedOut.dc.html` | A number the customer asked not to be texted at: Send is off and only the customer can start texts again |
 | `mockups/ComposerNoSender.dc.html` | A store that cannot send texts yet: only DealerDynamo support can set it up, with the support address |
 | `mockups/ComposerNoAccess.dc.html` | A person who may only read leads at the selected store: the history, and why there is no composer |
+| `mockups/LogCallDialog.dc.html` | Log a call: who called, the outcome, the length and notes, said to go on the customer's open lead at the store; just now or earlier on the store's clock |
+| `mockups/CustomerWork.dc.html` | The Tasks and appointments tab: open tasks soonest due first with one overdue, a salesperson told only their tasks are listed; appointments from today on with their reminder, the past opened, and the actions each allows |
+| `mockups/BookAppointment.dc.html` | Book an appointment at the selected store: type, day and start on the store's clock, length, with whom, notes; the reminder the customer gets and the opportunity's new stage said before saving |
+| `mockups/BookAppointmentOverlap.dc.html` | A booking that overlaps another appointment for the same person, for a manager: the person named and "Book it anyway" |
+| `mockups/CompleteTaskStale.dc.html` | Completing a task someone else changed first: nothing saved, the typed outcome kept, Reload offered |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
