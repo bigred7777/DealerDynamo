@@ -190,3 +190,110 @@ export async function openWork(options: WorkspaceOptions = {}): Promise<CrmAreaR
   await appSettled();
   return app;
 }
+
+// Task 13: the lead page.
+type LeadDetail = components["schemas"]["LeadDetail"];
+type OpportunityDetail = components["schemas"]["OpportunityDetail"];
+
+/** The workspace customer's lead 1 at Example Motors (Eastern Time): a Sales lead received 8:00 AM on 18 Dec 2026, Working, mine. */
+export function leadDetail(overrides: Partial<LeadDetail> = {}): LeadDetail {
+  return {
+    id: leadOf(1).id,
+    rooftopId: workspaceStoreId,
+    customerId: workspaceCustomerId,
+    leadSourceId: crmId("5c", 1),
+    type: "Sales",
+    status: "Working",
+    receivedAt: "2026-12-18T13:00:00Z",
+    assignedUserId: me.userId,
+    bdcUserId: null,
+    firstResponseAt: null,
+    duplicateOfLeadId: null,
+    vehicleOfInterestId: null,
+    desiredYear: 2025,
+    desiredMake: "Example",
+    desiredModel: "Hybrid",
+    tradeInDescription: "2016 sedan, 80,000 miles",
+    rowVersion: "AAAAAAAAG1E=",
+    releasedAt: null,
+    customerDisplayName: "Jordan Sample",
+    leadSourceName: "Example Cars Online",
+    assignedUserDisplayName: me.displayName,
+    ...overrides,
+  };
+}
+
+/** The lead's opportunity, at Contacted, with the lead's salesperson. */
+export function opportunityDetail(overrides: Partial<OpportunityDetail> = {}): OpportunityDetail {
+  return {
+    id: crmId("0f", 1),
+    rooftopId: workspaceStoreId,
+    customerId: workspaceCustomerId,
+    leadId: leadOf(1).id,
+    stage: "Contacted",
+    salespersonId: me.userId,
+    managerId: null,
+    expectedCloseDate: null,
+    lostReason: null,
+    dealId: null,
+    closedAt: null,
+    rowVersion: "AAAAAAAAG2E=",
+    ...overrides,
+  };
+}
+
+export interface LeadPageOptions extends WorkspaceOptions {
+  lead?: LeadDetail;
+  /** The lead's opportunities (default: one at Contacted); [] for none. */
+  opportunities?: OpportunityDetail[];
+}
+
+/** The customer the lead page reads, with the lead's and opportunities' own rows as the customer page lists them. */
+export function leadCustomer(lead: LeadDetail, opportunities: OpportunityDetail[], overrides: Partial<Customer360> = {}): Customer360 {
+  return workspaceCustomer({
+    leads: [
+      leadOf(1, {
+        id: lead.id,
+        rooftopId: lead.rooftopId,
+        type: lead.type,
+        status: lead.status,
+        receivedAt: lead.receivedAt,
+        assignedUserId: lead.assignedUserId,
+        assignedUserDisplayName: lead.assignedUserDisplayName,
+        duplicateOfLeadId: lead.duplicateOfLeadId,
+      }),
+    ],
+    opportunities: opportunities.map((o) => ({
+      id: o.id,
+      rooftopId: o.rooftopId,
+      leadId: o.leadId,
+      stage: o.stage,
+      salespersonId: o.salespersonId,
+      expectedCloseDate: o.expectedCloseDate,
+      dealId: o.dealId,
+      salespersonDisplayName: o.salespersonId === null ? null : me.displayName,
+    })),
+    ...overrides,
+  });
+}
+
+/** The lead page (`/crm/leads/{id}`) with the lead, its customer and opportunities in the fake; waits for the page or its answer. */
+export async function openLead(options: LeadPageOptions = {}): Promise<CrmAreaResult> {
+  const lead = options.lead ?? leadDetail();
+  const opportunities = options.opportunities ?? [opportunityDetail()];
+  const customer = options.customer ?? leadCustomer(lead, opportunities);
+  const app = renderCrmArea(`/crm/leads/${lead.id}`, {
+    ...options,
+    crm: {
+      ...options.crm,
+      customers: [customer],
+      timeline: { [customer.id]: options.timeline ?? [] },
+      templates: options.templates ?? {},
+      ...(options.work === undefined ? {} : { work: options.work }),
+      leads: { leads: [lead], opportunities },
+    },
+  });
+  await screen.findByRole("heading", { level: 1 });
+  await appSettled();
+  return app;
+}

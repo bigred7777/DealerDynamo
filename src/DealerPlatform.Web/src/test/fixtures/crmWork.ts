@@ -82,6 +82,8 @@ export interface WorkHandlerOptions {
   messages: MessagesState;
   now: () => string;
   hold: (request: Request) => Promise<void>;
+  /** An outbound call, email or text logged on a lead: the lead fake records its first response (Task 13). */
+  onLeadResponse?: ((leadId: string, at: string) => void) | undefined;
 }
 
 const same = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && a.toLowerCase() === b.toLowerCase();
@@ -294,6 +296,8 @@ export function workHandlers(state: WorkState, requests: WorkRequest[], options:
       const list = (messages.timeline[(customerId ?? "").toLowerCase()] ??= []);
       const index = list.findIndex((item) => Date.parse(item.at) < Date.parse(at));
       list.splice(index < 0 ? list.length : index, 0, row);
+      // As ActivityService: an outbound call, email or text on a lead records its first response (the lead's version moves).
+      if (body.leadId != null && body.direction === "Outbound" && ["Call", "Email", "Sms"].includes(body.kind ?? "")) options.onLeadResponse?.(body.leadId, at);
       return HttpResponse.json({ id }, { status: 201 });
     }),
 

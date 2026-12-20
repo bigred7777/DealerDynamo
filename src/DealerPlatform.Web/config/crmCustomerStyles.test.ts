@@ -14,3 +14,10 @@ describe("customer page styles", () => {
     expect(readFileSync(stylesheet, "utf8")).toMatch(/\.header h1\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 });
+
+describe("lead page styles", () => {
+  const leadSheet = fileURLToPath(new URL("../src/features/crm/leads/LeadPage.module.css", import.meta.url));
+  it("A_long_customer_name_on_the_lead_page_wraps_anywhere", () => {
+    expect(readFileSync(leadSheet, "utf8")).toMatch(/\.header h1\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  });
+});

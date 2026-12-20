@@ -30,6 +30,7 @@ import { CrmShell } from "../features/crm/area/CrmShell";
 import { CustomerPage } from "../features/crm/customers/CustomerPage";
 import { CustomersPage } from "../features/crm/customers/CustomersPage";
 import { NewCustomerPage } from "../features/crm/customers/NewCustomerPage";
+import { LeadPage } from "../features/crm/leads/LeadPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -147,6 +148,7 @@ export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({
     { path: routePatterns.crmCustomer, element: <CustomerPage /> },
   ],
   newCustomer: [{ path: routePatterns.crmNewCustomer, element: <NewCustomerPage /> }],
+  lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }],
 });
 
 /**

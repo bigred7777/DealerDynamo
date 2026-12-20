@@ -1,0 +1,149 @@
+/* The lead page (CRM daily work Task 13): the lead's own panel beside the customer's workspace. Tokens only. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+/* A customer's name as the page's h1 can be long and unbroken: it wraps anywhere rather than overflowing. */
+.header h1 {
+  overflow-wrap: anywhere;
+}
+
+.subline {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+.customerLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-min-height);
+  color: var(--color-link);
+  font-weight: var(--font-weight-semibold);
+}
+
+.customerLink:hover {
+  color: var(--color-link-hover);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.panel {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+
+.workspace {
+  min-width: 0;
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+
+.subheading {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.line {
+  margin: 0;
+}
+
+.muted {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.facts {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.fact {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.fact dt {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.fact dd {
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+.withHelp {
+  display: inline-grid;
+  gap: var(--space-1);
+}
+
+.move {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  float: left;
+  margin-right: var(--space-3);
+  padding: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.choice {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+/* Below a laptop width the panel goes above the workspace. */
+@media (max-width: 64rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -20,6 +20,7 @@ import {
 } from "../../../test/crmWorkspace";
 import { appSettled } from "../../../test/settled";
 import { useNavigate } from "react-router";
+import { crmKeys } from "../crmKeys";
 
 const composer = () => screen.getByRole("region", { name: "Write to the customer" });
 const messageField = () => within(composer()).getByRole("textbox", { name: "Message" });
@@ -452,13 +453,17 @@ describe("Composer", () => {
     expect(rereads.map(([, delay]) => delay)).toEqual([10_000, 60_000]);
     timers.mockRestore();
     const after = app.crm.state.messages.timelineReads;
+    // The acting lead is read again too: the sending job records its first response later, with no push (Task 13).
+    const lead = crmKeys.lead(leadOf(1).id);
     for (const [index, [run]] of rereads.entries()) {
+      app.queryClient.setQueryData(lead, { seeded: index });
       act(() => {
         (run as () => void)();
       });
       await waitFor(() => {
         expect(app.crm.state.messages.timelineReads).toBe(after + index + 1);
       });
+      expect(app.queryClient.getQueryState(lead)?.isInvalidated).toBe(true);
     }
   });
 

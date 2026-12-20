@@ -1,0 +1,349 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router";
+import { ApiError, isStaleWrite } from "../../../api/problem";
+import { isSessionEnded } from "../../../api/queryClient";
+import { paths } from "../../../app/paths";
+import { useAuth } from "../../../app/useAuth";
+import { useSingleFlight } from "../../../app/useSingleFlight";
+import { Banner, Button, Dialog, Pill, useToast, type Tone } from "../../../ui";
+import { crmKeys } from "../crmKeys";
+import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
+import type { LeadDetail } from "../crmTypes";
+import { CloseLeadDialog, CloseOpportunityDialog } from "./CloseLeadDialog";
+import { readLead } from "./leadQueries";
+import { leadTransitions, type LeadStatus } from "./leadTransitions";
+import { useChangeLeadStatus, type OpportunityOutcome } from "./leadWrites";
+import { leadWords } from "./leadWords";
+import styles from "./LeadPage.module.css";
+
+const words = leadWords;
+const tone: Record<LeadStatus, Tone> = { New: "info", Working: "info", Converted: "good", Duplicate: "neutral", Bad: "neutral", Lost: "neutral" };
+
+interface Refusal {
+  title: string;
+  line?: string | undefined;
+  stale?: boolean | undefined;
+  final?: boolean | undefined;
+}
+
+export interface LeadStatusControlProps {
+  lead: LeadDetail;
+  /** `lead.write` at the lead's store. */
+  canWork: boolean;
+  /**
+   * The lead's opportunity as far as the page knows it: undefined when it has none; `known: false` when the person cannot read the
+   * customer (closing would also close an opportunity this page cannot see, so it is not offered).
+   */
+  opportunity: { known: true; id: string; open: boolean; sold: boolean } | { known: true; id: undefined } | { known: false };
+}
+
+function refusalOf(error: unknown, unclear: string): Refusal {
+  if (isStaleWrite(error)) return { title: words.stale, line: words.staleAction, stale: true };
+  if (error instanceof ApiError && error.status === 428) return { title: error.message, stale: true };
+  if (isUnclearOutcome(error)) return { title: unclear, line: words.unclear.next };
+  if (error instanceof ApiError && error.status === 404) return { title: words.gone };
+  return { title: words.notSaved, line: crmErrorMessage(error) };
+}
+
+/**
+ * The lead's status (design 5.2 screen 3) and the moves the server allows from it, for a person with `lead.write` at the lead's
+ * store: Mark as working (from New; "Work this lead after all" from Duplicate), Mark as converted (asks first: it cannot be undone),
+ * Close this lead (lost or bad, with its open opportunity). A lead whose opportunity is sold offers only Mark as converted. A lead
+ * closed while its opportunity stayed open (the second change failed, or was never made) says so, from the data, with "Close the
+ * opportunity". Every change sends the version read; someone else's change first is said, with Reload. Focus goes to the Status heading
+ * after a change (its buttons change), or to "Close the opportunity" when that is what is left to do.
+ */
+export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusControlProps) {
+  const change = useChangeLeadStatus();
+  const queryClient = useQueryClient();
+  const auth = useAuth();
+  const toast = useToast();
+  const runOnce = useSingleFlight();
+  const headingId = useId();
+  const helpId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const halfRef = useRef<HTMLButtonElement>(null);
+  const convertRef = useRef<HTMLButtonElement>(null);
+  const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
+  const [open, setOpen] = useState<"converted" | "close" | "opportunity" | undefined>(undefined);
+  // The reason typed when the lead was closed, in memory only, for "Close the opportunity" (never stored, never in the address).
+  const [reason, setReason] = useState("");
+  // Where focus goes once the page shows the change (its buttons change): the Status heading, or "Close the opportunity".
+  const pendingFocus = useRef<"heading" | "half" | undefined>(undefined);
+
+  const moves = canWork ? leadTransitions(lead.status) : [];
+  const sold = opportunity.known && opportunity.id !== undefined && opportunity.sold;
+  const offerWorking = moves.includes("Working") && !sold;
+  const offerConverted = moves.includes("Converted");
+  const offerClose = moves.includes("Lost") && opportunity.known && !sold;
+  const half = (lead.status === "Lost" || lead.status === "Bad") && opportunity.known && opportunity.id !== undefined && opportunity.open;
+
+  useEffect(() => {
+    const target = pendingFocus.current === "half" ? halfRef.current : pendingFocus.current === "heading" ? headingRef.current : null;
+    if (target === null) return;
+    pendingFocus.current = undefined;
+    target.focus();
+  });
+
+  const reload = () =>
+    runOnce(async () => {
+      try {
+        const fresh = await readLead(lead.id);
+        queryClient.setQueryData(crmKeys.lead(lead.id), fresh);
+        void queryClient.invalidateQueries({ queryKey: crmKeys.customer(lead.customerId) });
+        setRefusal(undefined);
+      } catch (error) {
+        setRefusal(refusalOf(error, words.unclear.status));
+      }
+    });
+
+  /** Mark as working: at once (it is the next step, and the server allows nothing back, but nothing is lost by it). */
+  const work = () =>
+    void runOnce(async () => {
+      setRefusal(undefined);
+      try {
+        await change.mutateAsync({ lead, status: "Working" });
+        change.reset();
+        toast.show(words.done.Working);
+        pendingFocus.current = "heading";
+        headingRef.current?.focus();
+      } catch (error) {
+        change.reset();
+        if (isSessionEnded(error)) return;
+        if (error instanceof ApiError && error.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.lead(lead.id) });
+          setRefusal({ title: words.statusMoved });
+          return;
+        }
+        if (isUnclearOutcome(error) || (error instanceof ApiError && error.status === 404)) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(lead.id) });
+        if (mayBeAccessChange(error)) void auth.refresh();
+        setRefusal(refusalOf(error, words.unclear.status));
+      }
+    });
+
+  // Set when a close left the opportunity open: focus then goes to "Close the opportunity", the one thing left to do.
+  const wantHalf = useRef(false);
+  const afterClose = (outcome: OpportunityOutcome, typed: string) => {
+    setReason(typed);
+    wantHalf.current = outcome === "failed" || outcome === "unclear";
+    if (wantHalf.current) pendingFocus.current = "half";
+  };
+
+  return (
+    <section aria-labelledby={headingId} className={styles.section}>
+      <h3 id={headingId} ref={headingRef} tabIndex={-1} className={styles.subheading}>
+        {words.status}
+      </h3>
+      <p className={styles.line}>
+        <Pill tone={tone[lead.status]}>{words.statusName[lead.status]}</Pill>
+      </p>
+      {lead.status === "Duplicate" && (
+        <p className={styles.line}>
+          {words.duplicateOf}{" "}
+          {lead.duplicateOfLeadId !== null && <Link to={paths.crm.lead(lead.duplicateOfLeadId)}>{words.openEarlier}</Link>}
+        </p>
+      )}
+      {open === undefined && refusal !== undefined && (
+        <Banner tone="bad" title={refusal.title} action={refusal.stale === true ? { label: words.reload, onClick: () => void reload() } : undefined}>
+          {refusal.line !== undefined && <p>{refusal.line}</p>}
+        </Banner>
+      )}
+      {half && (
+        <Banner tone="warn" title={words.half.title}>
+          <p>{words.half.line}</p>
+          {canWork && (
+            <Button
+              ref={halfRef}
+              variant="secondary"
+              onClick={() => {
+                setOpen("opportunity");
+              }}
+            >
+              {words.half.action}
+            </Button>
+          )}
+        </Banner>
+      )}
+      {(offerWorking || offerConverted || offerClose) && (
+        <div className={styles.actions}>
+          {offerWorking && (
+            <span className={styles.withHelp}>
+              <Button variant="secondary" busy={change.isPending} aria-describedby={lead.status === "Duplicate" ? helpId : undefined} onClick={work}>
+                {lead.status === "Duplicate" ? words.workAfterAll : words.markWorking}
+              </Button>
+              {lead.status === "Duplicate" && (
+                <span id={helpId} className={styles.muted}>
+                  {words.duplicateHelp}
+                </span>
+              )}
+            </span>
+          )}
+          {offerConverted && (
+            <span className={styles.withHelp}>
+              <Button
+                ref={convertRef}
+                variant="secondary"
+                aria-describedby={helpId}
+                onClick={() => {
+                  setRefusal(undefined);
+                  setOpen("converted");
+                }}
+              >
+                {words.markConverted}
+              </Button>
+              <span id={helpId} className={styles.muted}>
+                {words.convertedHelp}
+              </span>
+            </span>
+          )}
+          {offerClose && (
+            <Button
+              variant="danger"
+              onClick={() => {
+                setRefusal(undefined);
+                setOpen("close");
+              }}
+            >
+              {words.closeLead}
+            </Button>
+          )}
+        </div>
+      )}
+      {open === "converted" && (
+        <ConvertedDialog
+          lead={lead}
+          onClose={(done) => {
+            setOpen(undefined);
+            if (done) pendingFocus.current = "heading";
+          }}
+          returnFocusTo={() => (convertRef.current?.isConnected === true ? convertRef.current : headingRef.current)}
+        />
+      )}
+      {open === "close" && (
+        <CloseLeadDialog
+          lead={lead}
+          opportunityId={opportunity.known && opportunity.id !== undefined && opportunity.open ? opportunity.id : undefined}
+          onClosed={afterClose}
+          onClose={() => {
+            setOpen(undefined);
+          }}
+          returnFocusTo={() => {
+            const half = wantHalf.current && halfRef.current?.isConnected === true;
+            wantHalf.current = false;
+            return half ? halfRef.current : headingRef.current;
+          }}
+        />
+      )}
+      {open === "opportunity" && opportunity.known && opportunity.id !== undefined && (
+        <CloseOpportunityDialog
+          lead={lead}
+          opportunityId={opportunity.id}
+          reason={reason}
+          onClose={() => {
+            setOpen(undefined);
+          }}
+          returnFocusTo={() => (halfRef.current?.isConnected === true ? halfRef.current : headingRef.current)}
+        />
+      )}
+    </section>
+  );
+}
+
+/** "Mark this lead converted?": it cannot be undone; the opportunity stays open until the deal is booked. Keeps the version it opened with. */
+function ConvertedDialog({
+  lead: opened,
+  onClose,
+  returnFocusTo,
+}: {
+  lead: LeadDetail;
+  onClose: (done: boolean) => void;
+  returnFocusTo: () => HTMLElement | null | undefined;
+}) {
+  const change = useChangeLeadStatus();
+  const queryClient = useQueryClient();
+  const auth = useAuth();
+  const toast = useToast();
+  const runOnce = useSingleFlight();
+  const [version, setVersion] = useState(opened.rowVersion);
+  const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
+  const [reloading, setReloading] = useState(false);
+
+  const readAgain = async () => {
+    setReloading(true);
+    try {
+      const fresh = await readLead(opened.id);
+      queryClient.setQueryData(crmKeys.lead(opened.id), fresh);
+      setVersion(fresh.rowVersion);
+      setRefusal(fresh.status === "Working" ? undefined : { title: words.statusMoved, final: true });
+    } catch (error) {
+      setRefusal(refusalOf(error, words.unclear.status));
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  const yes = () =>
+    void runOnce(async () => {
+      setRefusal(undefined);
+      try {
+        await change.mutateAsync({ lead: { ...opened, rowVersion: version }, status: "Converted" });
+        change.reset();
+        toast.show(words.done.Converted);
+        onClose(true);
+      } catch (error) {
+        change.reset();
+        if (isSessionEnded(error)) return;
+        if (error instanceof ApiError && error.status === 409) {
+          await readAgain();
+          return;
+        }
+        if (isUnclearOutcome(error) || (error instanceof ApiError && error.status === 404)) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
+        if (mayBeAccessChange(error)) void auth.refresh();
+        const said = refusalOf(error, words.unclear.status);
+        setRefusal(said.stale === true ? { ...said, line: words.staleNext } : said);
+      }
+    });
+
+  const busy = change.isPending || reloading;
+  const final = refusal?.final === true;
+  return (
+    <Dialog
+      title={words.converted.title}
+      description={words.converted.text}
+      onClose={() => {
+        onClose(false);
+      }}
+      busy={busy}
+      returnFocusTo={returnFocusTo}
+      footer={
+        <>
+          <Button
+            variant="secondary"
+            aria-disabled={busy ? true : undefined}
+            onClick={() => {
+              onClose(false);
+            }}
+          >
+            {words.converted.keep}
+          </Button>
+          {!final && (
+            <Button variant="primary" busy={change.isPending} onClick={yes}>
+              {words.converted.yes}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {refusal !== undefined && (
+        <Banner
+          tone={final ? "warn" : "bad"}
+          title={refusal.title}
+          action={refusal.stale === true ? { label: words.reload, onClick: () => void runOnce(readAgain) } : undefined}
+        >
+          {refusal.line !== undefined && <p>{refusal.line}</p>}
+        </Banner>
+      )}
+    </Dialog>
+  );
+}

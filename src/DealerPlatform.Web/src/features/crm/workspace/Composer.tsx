@@ -213,10 +213,14 @@ export function Composer() {
         send.reset();
         change({ body: "", subject: "", templateId: "" });
         toast.show(words.queued);
+        // The sending job records the lead's first response when it runs, which changes the lead's version with no push: the acting
+        // lead is read again with the history, so the lead page's next change carries the new version (Task 13).
+        const leadId = ws.actingLeadId;
         for (const after of deliveryRereadsMs) {
           rereads.current.push(
             window.setTimeout(() => {
               void queryClient.invalidateQueries({ queryKey: crmKeys.timeline(customer.id) });
+              if (leadId !== undefined) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(leadId) });
             }, after),
           );
         }
