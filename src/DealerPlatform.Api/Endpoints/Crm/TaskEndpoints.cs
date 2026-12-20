@@ -12,8 +12,10 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <summary>
 /// <c>/api/tasks</c> (Plan 3 Task 10). The rules are on <see cref="TaskService"/>; in short:
 /// <list type="bullet">
-/// <item><c>GET /api/tasks?assignedTo=me|{userId}&amp;status=&amp;dueBefore=&amp;page=&amp;pageSize=</c> (<c>lead.read</c>): default <c>me</c>;
-/// another user's tasks need <c>lead.assign</c> (403 without it). Soonest due first, no due date last. Paging as for leads.
+/// <item><c>GET /api/tasks?assignedTo=me|{userId}&amp;status=&amp;dueBefore=&amp;customerId=&amp;leadId=&amp;page=&amp;pageSize=</c> (<c>lead.read</c>):
+/// default <c>me</c>; another user's tasks need <c>lead.assign</c> (403 without it). With <c>customerId</c> or <c>leadId</c> and no
+/// <c>assignedTo</c>, every task for that record the caller may see (a salesperson: their own; CRM daily work Task 4). Soonest due first, no
+/// due date last. Paging as for leads.
 /// <c>GET /api/tasks/{id}</c> (<c>lead.read</c>) gives one task and its <c>ETag</c>.</item>
 /// <item><c>POST /api/tasks {title, type, priority, dueAt?, assignedUserId?, customerId?, leadId?, opportunityId?}</c> (<c>lead.write</c>) → 201
 /// <c>{id}</c> with <c>ETag</c>. At least one link is required (the table's rule). A lead or opportunity link must be at a rooftop
@@ -94,8 +96,8 @@ public static class TaskEndpoints
         await ItemsAsync(db, await people.NamesAsync(db, [.. PersonIds(tasks)], ct), tasks, ct);
 
     private static async Task<IResult> ListAsync(
-        string? assignedTo, string? status, DateTime? dueBefore, int? page, int? pageSize, TaskService tasks, PlatformDbContext db, IRooftopScope scope,
-        ICrmPeopleNames people, CancellationToken ct)
+        string? assignedTo, string? status, DateTime? dueBefore, Guid? customerId, Guid? leadId, int? page, int? pageSize, TaskService tasks,
+        PlatformDbContext db, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var p = page ?? 1;
@@ -108,7 +110,9 @@ public static class TaskEndpoints
         if (status is not null && (statusFilter = PipelineHttp.ParseEnum<TaskStatus>(status)) is null)
             errors["status"] = $"Must be one of {string.Join(", ", Enum.GetNames<TaskStatus>())}.";
         var me = db.Tenant.UserId ?? Guid.Empty;
-        var assignee = me;
+        // CRM daily work Task 4: a customer or lead filter without assignedTo keeps every task for that record the caller may already see
+        // (TaskService.Visible); otherwise the assignee defaults to the caller, as before.
+        Guid? assignee = assignedTo is null && (customerId is not null || leadId is not null) ? null : me;
         if (assignedTo is not null && !assignedTo.Equals("me", StringComparison.OrdinalIgnoreCase))
         {
             if (Guid.TryParse(assignedTo, out var parsed))
@@ -119,10 +123,11 @@ public static class TaskEndpoints
 
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
-        if (assignee != me && scope.AllowedRooftops("lead.assign").Count == 0)
+        if (assignee is { } named && named != me && scope.AllowedRooftops("lead.assign").Count == 0)
             return Forbidden();
 
-        var (items, total) = await tasks.ListAsync(Actor(db, scope), assignee, statusFilter, dueBefore is { } d ? ActivityEndpoints.Utc(d) : null, p, size, ct);
+        var filter = new TaskListFilter(assignee, statusFilter, dueBefore is { } d ? ActivityEndpoints.Utc(d) : null, customerId, leadId);
+        var (items, total) = await tasks.ListAsync(Actor(db, scope), filter, p, size, ct);
         return TypedResults.Ok(new LeadEndpoints.PagedResult<TaskItem>(await ItemsAsync(db, people, items, ct), p, size, total));
     }
 

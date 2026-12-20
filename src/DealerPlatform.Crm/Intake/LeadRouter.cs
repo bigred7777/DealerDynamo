@@ -103,12 +103,35 @@ public sealed class LeadRouter
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentException.ThrowIfNullOrWhiteSpace(permission);
+        return await Eligible(db, rooftopId, permission).AnyAsync(id => id == userId, ct);
+    }
+
+    /// <summary>
+    /// Every user <see cref="IsEligibleAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/> accepts at <paramref name="rooftopId"/>
+    /// (CRM daily work Task 4, the people a lead there can be assigned to): <c>Active</c> users of the context's tenant holding
+    /// <see cref="RequiredPermission"/> at the rooftop, read straight from the tables in one statement, each once (a person with two roles
+    /// granting it appears once). The same predicate as <see cref="IsEligibleAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/>
+    /// (<see cref="Eligible"/>), so a person listed here is one the assign operations accept. Unordered (the caller orders by name).
+    /// </summary>
+    public static async Task<IReadOnlyList<Guid>> EligibleUsersAsync(PlatformDbContext db, Guid rooftopId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        return await Eligible(db, rooftopId, RequiredPermission).ToListAsync(ct);
+    }
+
+    /// <summary>
+    /// The one eligibility predicate (<see cref="IsEligibleAsync(PlatformDbContext, Guid, Guid, string, CancellationToken)"/> and
+    /// <see cref="EligibleUsersAsync"/>): the ids of <c>Active</c> users of the context's tenant with a <c>UserRooftopRole</c> at
+    /// <paramref name="rooftopId"/> whose role grants <paramref name="permission"/>. Read from the tables, never the 60 s permission cache;
+    /// RLS limits every table to the session's tenant. Each user once.
+    /// </summary>
+    private static IQueryable<Guid> Eligible(PlatformDbContext db, Guid rooftopId, string permission)
+    {
         var active = nameof(UserStatus.Active);
-        var found = await db.Database.SqlQuery<int>($"""
-            SELECT TOP (1) 1 AS Value
+        return db.Database.SqlQuery<Guid>($"""
+            SELECT u.Id AS Value
             FROM platform.[User] AS u
-            WHERE u.Id = {userId}
-              AND u.Status = {active}
+            WHERE u.Status = {active}
               AND EXISTS (
                   SELECT 1
                   FROM platform.UserRooftopRole AS urr
@@ -116,8 +139,7 @@ public sealed class LeadRouter
                   JOIN platform.Permission AS p ON p.Id = rp.PermissionId
                   WHERE urr.TenantId = u.TenantId AND urr.UserId = u.Id AND urr.RooftopId = {rooftopId}
                     AND p.Code = {permission})
-            """).ToListAsync(ct);
-        return found.Count > 0;
+            """);
     }
 
     /// <summary>

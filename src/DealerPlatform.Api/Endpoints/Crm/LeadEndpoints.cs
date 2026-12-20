@@ -16,7 +16,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// body rooftop outside that scope. Paging is <c>page</c> / <c>pageSize</c> (default 25, max 100). Changes need <c>If-Match</c>
 /// (428 missing, 412 stale) and answer 204 with the new <c>ETag</c>. Request and response bodies never reach the logs (PII).
 /// <list type="bullet">
-/// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>). Both carry <c>releasedAt</c> (Plan 6 Task 2): when a lead held while the dealer was suspended was released (its first-response clock starts there); null for a lead never held.</item>
+/// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|unassigned|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>). Both carry <c>releasedAt</c> (Plan 6 Task 2): when a lead held while the dealer was suspended was released (its first-response clock starts there); null for a lead never held.</item>
 /// <item>Rows name the customer (<see cref="CustomerNames.Display"/>), the lead source and the assigned person (CRM daily work Task 3): one
 /// customer query, one source query and one <see cref="ICrmPeopleNames"/> read per answer, never one per row; a person's name is
 /// "Name unavailable" while the key that protects names cannot be reached.</item>
@@ -103,14 +103,17 @@ public static class LeadEndpoints
         if (status is not null && (statusFilter = PipelineHttp.ParseEnum<LeadStatus>(status)) is null)
             errors["status"] = $"Must be one of {string.Join(", ", Enum.GetNames<LeadStatus>())}.";
         Guid? assignee = null;
+        var unassigned = false;
         if (assignedTo is not null)
         {
             if (assignedTo.Equals("me", StringComparison.OrdinalIgnoreCase))
                 assignee = db.Tenant.UserId ?? Guid.Empty;
+            else if (assignedTo.Equals("unassigned", StringComparison.OrdinalIgnoreCase))
+                unassigned = true; // CRM daily work Task 4: no salesperson (a BDC user alone does not count)
             else if (Guid.TryParse(assignedTo, out var parsed))
                 assignee = parsed;
             else
-                errors["assignedTo"] = "Must be me or a user id.";
+                errors["assignedTo"] = "Must be me, unassigned or a user id.";
         }
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
@@ -126,6 +129,8 @@ public static class LeadEndpoints
             query = query.Where(l => l.Status == s);
         if (assignee is { } a)
             query = query.Where(l => l.AssignedUserId == a);
+        if (unassigned)
+            query = query.Where(l => l.AssignedUserId == null);
         if (receivedFrom is { } from)
             query = query.Where(l => l.ReceivedAt >= from.ToUniversalTime());
         if (receivedTo is { } to)

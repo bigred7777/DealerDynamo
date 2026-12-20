@@ -559,7 +559,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
     /// <summary>
     /// One CRM operation the screens use: its route, operation id, its one success status and body schema (null: no body), whether it requires
-    /// If-Match, the statuses whose response carries an ETag, and the problem statuses it declares beyond the conventions.
+    /// If-Match, the statuses whose response carries an ETag, and the problem statuses it declares beyond the conventions. A schema ending in
+    /// <c>[]</c> is a JSON array of that schema (CRM daily work Task 4: the look-ups answer plain arrays).
     /// </summary>
     private sealed record CrmOperation(string Method, string Path, string Id, int Success, string? Schema, bool IfMatch, int[] ETag, int[] Problems)
     {
@@ -607,6 +608,10 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         new("POST", "/api/appointments/{id}/status", "changeAppointmentStatus", 204, null, true, [204], [409]),
         new("POST", "/api/customers/{id}/messages", "sendCustomerMessage", 202, "MessageQueuedResponse", false, [], [409, 503]),
         new("GET", "/api/crm/dashboard", "getCrmDashboard", 200, "CrmDashboard", false, [], [404, 503]),
+        // CRM daily work Task 4: the look-ups.
+        new("GET", "/api/crm/assignable-people", "listAssignablePeople", 200, "AssignablePerson[]", false, [], [404]),
+        new("GET", "/api/crm/lead-sources", "listLeadSources", 200, "LeadSourceOption[]", false, [], []),
+        new("GET", "/api/crm/sending-templates", "listSendingTemplates", 200, "SendingTemplate[]", false, [], [404]),
     ];
 
     private static bool IsCrmPath(string path) => CrmPrefixes.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal));
@@ -662,8 +667,16 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
             if (expected.Schema is null)
                 Assert.False(success.TryGetProperty("content", out _), $"{expected.Id} declares a body");
             else
-                Assert.Equal("#/components/schemas/" + expected.Schema,
-                    success.GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
+            {
+                var schema = success.GetProperty("content").GetProperty("application/json").GetProperty("schema");
+                if (expected.Schema.EndsWith("[]", StringComparison.Ordinal))
+                {
+                    Assert.Equal("array", schema.GetProperty("type").GetString());
+                    schema = schema.GetProperty("items");
+                }
+
+                Assert.Equal("#/components/schemas/" + expected.Schema.TrimEnd('[', ']'), schema.GetProperty("$ref").GetString());
+            }
 
             var ifMatch = op.Parameter("If-Match", "header");
             if (expected.IfMatch)
@@ -708,7 +721,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      "CustomerConsentRequest", "CustomerConsentView", "CustomerLeadView", "CustomerOpportunityView", "ActivityTimelineResponse",
                      // Names that already start with their stem, and types outside the endpoint classes, keep their names.
                      "LeadListItem", "LeadDetail", "TaskItem", "AppointmentItem", "Customer360", "CustomerListItem", "OpportunityDetail",
-                     "TimelineItem", "CustomerVehicleView", "CrmDashboard",
+                     "TimelineItem", "CustomerVehicleView", "CrmDashboard", "AssignablePerson", "LeadSourceOption", "SendingTemplate",
                      // A closed generic page is named by its item type, never prefixed.
                      "PagedResultOfLeadListItem", "PagedResultOfCustomerListItem", "PagedResultOfTaskItem", "PagedResultOfAppointmentItem",
                  })
@@ -782,6 +795,9 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(["Open", "WorkInProgress", "WaitingParts", "Ready", "Closed", "Void"], Values("CustomerRepairOrderView", "status"));
         Assert.Equal(["Scheduled", "Confirmed", "Showed", "NoShow", "Cancelled"], Values("AppointmentItem", "status"));
         Assert.Equal(["New", "Contacted", "AppointmentSet", "Showed", "Demo", "WriteUp", "Sold", "Lost", null], Values("OpportunityStageRequest", "stage"));
+        // CRM daily work Task 4: the look-ups.
+        Assert.Equal(["Internet", "Phone", "WalkIn", "Referral", "Event", "Service", "Marketing"], Values("LeadSourceOption", "category"));
+        Assert.Equal(["Sms", "Email"], Values("SendingTemplate", "channel"));
 
         // Every string member of the customer page's vehicle, deal and repair-order rows that carries a fixed set lists it.
         foreach (var (schema, member) in new[]
@@ -800,6 +816,27 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         foreach (var name in new[] { "rooftopId", "from", "to" })
             Assert.True(Op(root, "getCrmDashboard").Parameter(name, "query") is { } parameter && Required(parameter), $"{name} is not required");
         Assert.False(Op(root, "listLeads").Parameter("rooftopId", "query") is { } optional && Required(optional));
+    }
+
+    /// <summary>
+    /// CRM daily work Task 4: the look-ups that answer 400 without their store (and channel) say so, so the typed client requires them; the new
+    /// list filters are optional ids.
+    /// </summary>
+    [Fact]
+    public async Task Crm_lookups_require_their_store_and_lists_take_record_filters()
+    {
+        var (_, root) = await DocumentAsync();
+
+        Assert.True(Op(root, "listAssignablePeople").Parameter("rooftopId", "query") is { } people && Required(people));
+        foreach (var name in new[] { "rooftopId", "channel" })
+            Assert.True(Op(root, "listSendingTemplates").Parameter(name, "query") is { } parameter && Required(parameter), $"{name} is not required");
+        Assert.False(Op(root, "listLeadSources").Body.TryGetProperty("parameters", out var sourceParameters)
+                     && sourceParameters.EnumerateArray().Any(p => p.GetProperty("in").GetString() == "query"));
+        foreach (var (id, name) in new[] { ("listTasks", "customerId"), ("listTasks", "leadId"), ("listAppointments", "customerId") })
+        {
+            var parameter = Op(root, id).Parameter(name, "query");
+            Assert.True(parameter is { } p && !Required(p) && p.GetProperty("schema").GetProperty("format").GetString() == "uuid", $"{id} {name}");
+        }
     }
 
     [Fact]

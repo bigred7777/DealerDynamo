@@ -547,49 +547,6 @@ public sealed class CrmListNamesTests : IAsyncLifetime
 
     // ---- Test doubles ----
 
-    /// <summary>A key-encryption key that can be made unreachable (as in <see cref="UpQueueKeyOutageTests"/>).</summary>
-    private sealed class SwitchableKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider
-    {
-        public volatile bool Unavailable;
-
-        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) =>
-            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Wrap(dek, context);
-
-        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context) =>
-            Unavailable ? throw new KeyEncryptionUnavailableException("test: unreachable") : inner.Unwrap(kekId, wrapped, context);
-    }
-
-    /// <summary>The real reader, counting its calls and the ids of each.</summary>
-    private sealed class CountingNames : ICrmPeopleNames
-    {
-        private readonly List<Guid[]> _calls = [];
-        private ICrmPeopleNames? _inner;
-
-        public CountingNames Wrap(ICrmPeopleNames inner)
-        {
-            _inner = inner;
-            return this;
-        }
-
-        public IReadOnlyList<Guid[]> Calls
-        {
-            get { lock (_calls) return [.. _calls]; }
-        }
-
-        public void Reset()
-        {
-            lock (_calls)
-                _calls.Clear();
-        }
-
-        public Task<IReadOnlyDictionary<Guid, string>> NamesAsync(PlatformDbContext db, IReadOnlyCollection<Guid> userIds, CancellationToken ct)
-        {
-            lock (_calls)
-                _calls.Add([.. userIds.Distinct()]);
-            return (_inner ?? throw new InvalidOperationException("The host has not built the names reader.")).NamesAsync(db, userIds, ct);
-        }
-    }
-
     /// <summary>Records the text of every statement the host's contexts run while started.</summary>
     private sealed class StatementRecorder : DbCommandInterceptor
     {

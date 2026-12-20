@@ -26,6 +26,7 @@ public static class CrmEndpoints
         app.MapCampaignEndpoints();
         app.MapUnsubscribeEndpoints();
         app.MapDashboardEndpoints();
+        app.MapCrmLookupEndpoints();
         return app;
     }
 }

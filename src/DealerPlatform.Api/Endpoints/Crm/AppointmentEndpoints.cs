@@ -17,7 +17,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <item><c>POST /api/appointments {rooftopId, customerId, type, scheduledStart, scheduledEnd, userId?, notes?, allowOverlap?}</c>
 /// (<c>appointment.write</c>) → 201 <c>{id}</c> with the ETag. 409 <c>overlap</c>; <c>allowOverlap</c> needs <c>lead.assign</c> at the
 /// rooftop (403). Rules on <see cref="AppointmentService"/>.</item>
-/// <item><c>GET /api/appointments?rooftopId=&amp;userId=&amp;from=&amp;to=&amp;page=&amp;pageSize=</c> and <c>GET /api/appointments/{id}</c>
+/// <item><c>GET /api/appointments?rooftopId=&amp;userId=&amp;customerId=&amp;from=&amp;to=&amp;page=&amp;pageSize=</c> and <c>GET /api/appointments/{id}</c>
 /// (<c>lead.read</c>): <c>from</c>/<c>to</c> bound <c>scheduledStart</c> (<c>[from, to)</c>); oldest first. The detail carries the ETag.</item>
 /// <item><c>PATCH /api/appointments/{id} {scheduledStart?, scheduledEnd?, userId?, notes?, allowOverlap?}</c> (<c>appointment.write</c>,
 /// <c>If-Match</c>) → 204 with the new ETag; 409 <c>invalid-status</c> for Cancelled, Showed and NoShow appointments.</item>
@@ -100,8 +100,8 @@ public static class AppointmentEndpoints
     }
 
     private static async Task<IResult> ListAsync(
-        Guid? rooftopId, Guid? userId, DateTime? from, DateTime? to, int? page, int? pageSize, PlatformDbContext db, IRooftopScope scope,
-        ICrmPeopleNames people, CancellationToken ct)
+        Guid? rooftopId, Guid? userId, Guid? customerId, DateTime? from, DateTime? to, int? page, int? pageSize, PlatformDbContext db,
+        IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var p = page ?? 1;
@@ -126,6 +126,8 @@ public static class AppointmentEndpoints
             query = query.Where(a => a.RooftopId == r);
         if (userId is { } u)
             query = query.Where(a => a.UserId == u);
+        if (customerId is { } c)
+            query = query.Where(a => a.CustomerId == c);
         if (fromUtc is { } start)
             query = query.Where(a => a.ScheduledStart >= start);
         if (toUtc is { } end)

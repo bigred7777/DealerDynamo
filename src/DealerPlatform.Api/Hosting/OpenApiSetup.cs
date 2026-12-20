@@ -227,6 +227,9 @@ public static class OpenApiSetup
         [typeof(AppointmentEndpoints.CreateRequest)] = new() { ["type"] = AppointmentTypes },
         [typeof(AppointmentEndpoints.StatusRequest)] = new() { ["status"] = AppointmentStatuses },
         [typeof(MessageEndpoints.SendRequest)] = new() { ["channel"] = MessageChannels },
+        // CRM daily work Task 4: the look-ups.
+        [typeof(LeadSourceOption)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>() },
+        [typeof(SendingTemplate)] = new() { ["channel"] = MessageChannels },
     };
 
     /// <summary>Final review A1: query parameters the handler requires (it answers 400 without them), by operation id.</summary>
@@ -236,6 +239,8 @@ public static class OpenApiSetup
         ["opsClearSetting"] = ["rooftopId", "reason"],
         ["clearSetting"] = ["rooftopId"],
         ["getCrmDashboard"] = ["rooftopId", "from", "to"],
+        ["listAssignablePeople"] = ["rooftopId"],
+        ["listSendingTemplates"] = ["rooftopId", "channel"],
     };
 
     /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>
