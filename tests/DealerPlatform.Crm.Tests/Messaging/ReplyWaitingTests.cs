@@ -354,7 +354,11 @@ public sealed class ReplyWaitingTests(PlatformFixture platform)
             rows = await ReplyWaiting.AtRooftopAsync(db, w.A, Clock, default);
 
         Assert.Equal(expected.Order(), rows.Select(r => r.CustomerId).Order());
-        Assert.InRange(recorder.Statements.Count, 1, 5);
+        // Three statements: the waiting rows, their owners (from the ids read, as one parameter: the waiting query is not run again,
+        // Task 5 review m2), then which owners are Active.
+        Assert.Equal(3, recorder.Statements.Count);
+        Assert.Contains("OPENJSON", recorder.Statements[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("MAX(", recorder.Statements[1], StringComparison.Ordinal);
         Assert.Contains(rows, r => r.OwnerUserId == w.Casey);
         Assert.Contains(rows, r => r.OwnerUserId == w.Riley);
         Assert.Contains(rows, r => r.OwnerUserId is null && r.OpenLeadId is not null);
@@ -365,6 +369,38 @@ public sealed class ReplyWaitingTests(PlatformFixture platform)
 
         // The push's addressee is the list's owner, customer by customer.
         foreach (var row in rows)
+            Assert.Equal(row.OwnerUserId, await OwnerAsync(w, row.CustomerId, w.A));
+    }
+
+    [Fact]
+    public async Task Soft_deleted_leads_and_messages_are_ignored_by_the_list_and_the_push()
+    {
+        // Task 5 review I1: the push's owner query keeps every soft-delete filter, so it names the list's owner.
+        var w = await WorldAsync("WaitDeleted");
+        // An older live open lead (Casey) and a newer deleted open lead (Riley): Casey's.
+        var withLeads = await CustomerAsync(w);
+        var live = await LeadAsync(w, withLeads, w.A, LeadStatus.New, Now.AddDays(-3), w.Casey);
+        var deletedLead = await LeadAsync(w, withLeads, w.A, LeadStatus.Working, Now.AddDays(-1), w.Riley);
+        await InboundAsync(w, withLeads, w.A, ContactChannel.Sms, Now.AddHours(-1));
+        // No lead: an older live answer by Riley and a newer deleted answer by Casey: Riley's.
+        var bySender = await CustomerAsync(w);
+        await OutboundAsync(w, bySender, w.A, ContactChannel.Sms, Now.AddHours(-6), w.Riley);
+        await OutboundAsync(w, bySender, w.A, ContactChannel.Sms, Now.AddHours(-5), w.Casey);
+        await InboundAsync(w, bySender, w.A, ContactChannel.Sms, Now.AddHours(-2));
+        await using (var db = Scope(w))
+        {
+            await db.Set<Lead>().Where(l => l.Id == deletedLead).ExecuteUpdateAsync(u => u.SetProperty(l => l.IsDeleted, true));
+            var conversation = await db.Set<Conversation>().Where(c => c.CustomerId == bySender && c.RooftopId == w.A).Select(c => c.Id).SingleAsync();
+            var newest = await db.Set<Message>().Where(m => m.ConversationId == conversation && m.Direction == Direction.Outbound)
+                .OrderByDescending(m => m.SentAt).Select(m => m.Id).FirstAsync();
+            await db.Set<Message>().Where(m => m.Id == newest).ExecuteUpdateAsync(u => u.SetProperty(m => m.IsDeleted, true));
+        }
+
+        var rows = (await ListAsync(w, w.A)).ToDictionary(r => r.CustomerId);
+        Assert.Equal((Guid?)w.Casey, rows[withLeads].OwnerUserId);
+        Assert.Equal((Guid?)live, rows[withLeads].OpenLeadId);
+        Assert.Equal((Guid?)w.Riley, rows[bySender].OwnerUserId);
+        foreach (var row in rows.Values)
             Assert.Equal(row.OwnerUserId, await OwnerAsync(w, row.CustomerId, w.A));
     }
 

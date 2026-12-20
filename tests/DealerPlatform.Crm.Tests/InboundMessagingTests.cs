@@ -581,6 +581,31 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
     }
 
     [Fact]
+    public async Task Inbound_push_from_an_unknown_sender_goes_to_the_routed_assignee()
+    {
+        // Task 5 review m1: the owner is read after the new lead is routed, so the routed salesperson gets the push.
+        var s = await StoreAsync();
+        var casey = await TestPeople.AddAsync(Sql, s.TenantId, TestSignIn.NewEmail(), "Casey Placeholder", UserStatus.Active);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, casey, ["lead.read", "lead.write"], s.A);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var team = new Team { TenantId = s.TenantId, Name = "Floor " + Guid.NewGuid().ToString("N")[..8], RooftopId = s.A };
+            db.Add(team);
+            db.Add(new TeamMember { TenantId = s.TenantId, TeamId = team.Id, UserId = casey });
+            db.Add(new LeadRoutingRule { TenantId = s.TenantId, RooftopId = s.A, Priority = 1, TeamId = team.Id, IsActive = true });
+            await db.SaveChangesAsync();
+        }
+
+        await AcceptedAsync(SmsAsync(s, "Is the blue sedan still available?", from: FictionalPhone()));
+
+        var lead = await ReadAsync(s.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync());
+        Assert.Equal(casey, lead.AssignedUserId);
+        var e = Payload(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived)));
+        Assert.Equal(lead.CustomerId, e.GetProperty("customerId").GetGuid());
+        Assert.Equal(casey, AssignedUserId(e));
+    }
+
+    [Fact]
     public async Task Reply_from_unknown_number_creates_lead()
     {
         var s = await StoreAsync();

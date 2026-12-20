@@ -48,7 +48,7 @@ public static class ReplyWaiting
     public static async Task<Guid?> OwnerAsync(PlatformDbContext db, Guid customerId, Guid rooftopId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
-        var row = await Candidates(db, rooftopId, db.Set<Customer>().IgnoreQueryFilters().Where(c => c.Id == customerId).Select(c => c.Id))
+        var row = await Candidates(db, rooftopId, db.Set<Customer>().Where(c => c.Id == customerId).Select(c => c.Id))
             .AsNoTracking().FirstOrDefaultAsync(ct);
         if (row?.Candidate is not { } candidate)
             return null;
@@ -58,7 +58,7 @@ public static class ReplyWaiting
     /// <summary>
     /// Every customer waiting at the store (see the type remarks), oldest <see cref="WaitingReply.WaitingSince"/> first, then by customer id.
     /// Set-based: at most three database commands whatever the number of customers (the waiting rows, their owners by the same rule as
-    /// <see cref="OwnerAsync"/>, then which of those owners are Active).
+    /// <see cref="OwnerAsync"/> for the ids read, passed as one parameter, then which of those owners are Active).
     /// </summary>
     public static async Task<IReadOnlyList<WaitingReply>> AtRooftopAsync(PlatformDbContext db, Guid rooftopId, TimeProvider time, CancellationToken ct)
     {
@@ -85,7 +85,11 @@ public static class ReplyWaiting
         var rows = await waiting.Select(w => new { w.CustomerId, w.Channel, w.SentAt }).AsNoTracking().ToListAsync(ct);
         if (rows.Count == 0)
             return [];
-        var owners = await Candidates(db, rooftopId, waiting.Select(w => w.CustomerId)).AsNoTracking().ToDictionaryAsync(o => o.CustomerId, ct);
+        // The waiting customers' ids as one JSON parameter, so the store-wide read above runs once (Task 5 review m2) and the owners are of
+        // exactly the rows read (a customer answered in between still gets their owner).
+        var ids = rows.Select(r => r.CustomerId).ToList();
+        var owners = await Candidates(db, rooftopId, db.Set<Customer>().Where(c => EF.Parameter(ids).Contains(c.Id)).Select(c => c.Id))
+            .AsNoTracking().ToDictionaryAsync(o => o.CustomerId, ct);
 
         var active = await ActiveAsync(db, [.. owners.Values.Where(o => o.Candidate is not null).Select(o => o.Candidate!.Value).Distinct()], ct);
         return [.. rows
