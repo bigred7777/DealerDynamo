@@ -12,7 +12,9 @@ import {
   type CustomerSearch,
   type CustomerSearchMemory,
   type LeadFilterMemory,
+  type ListMemory,
   type OpenHistories,
+  type StoreFilters,
 } from "./crmAreaContext";
 import { chooseStore } from "./storeChoice";
 
@@ -22,6 +24,19 @@ export interface CrmAreaProviderProps {
   /** The viewer's own IANA time zone (tests pass one). Default: the browser's. */
   viewerZone?: string;
   children: ReactNode;
+}
+
+const noLeadFilters: StoreFilters<LeadFilters> = { storeId: undefined, filters: defaultLeadFilters };
+
+/** A box in memory only, holding one value (a list's remembered state). */
+function memoryBox<T>(initial: T): ListMemory<T> {
+  let kept = initial;
+  return {
+    read: () => kept,
+    keep: (value) => {
+      kept = value;
+    },
+  };
 }
 
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -86,18 +101,11 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
     };
   });
   // The Leads list's last filters, the same way.
-  const [leadFilters] = useState<LeadFilterMemory>(() => {
-    let kept: LeadFilters = defaultLeadFilters;
-    return {
-      read: () => kept,
-      keep: (filters) => {
-        kept = filters;
-      },
-    };
-  });
+  const [leadFilters] = useState<LeadFilterMemory>(() => memoryBox(noLeadFilters));
+  // A new person starts with nothing of the last one's.
   useEffect(() => {
     customerSearch.keep({ text: "", page: 1 });
-    leadFilters.keep(defaultLeadFilters);
+    leadFilters.keep(noLeadFilters);
   }, [userId, customerSearch, leadFilters]);
 
   // The customers whose History is on screen (a count per id, so two mounts of one History do not undo each other).

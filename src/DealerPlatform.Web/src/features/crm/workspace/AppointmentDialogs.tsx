@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -103,6 +103,11 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const [original, setOriginal] = useState(() => originalOf(opened, zone));
   const [baseline, setBaseline] = useState(() => formValuesOf(opened, original, storeToday(now(), zone)));
   const [values, setValues] = useState(baseline);
+  // What the form holds now, for the Reload merge after its read (Task 14 review m3: typing while the read runs is not lost).
+  const valuesRef = useRef(values);
+  useEffect(() => {
+    valuesRef.current = values;
+  }, [values]);
   const [errors, setErrors] = useState<Partial<Record<AppointmentField | "userId", string>>>({});
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [allowOverlap, setAllowOverlap] = useState(false);
@@ -142,13 +147,14 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
         // person or notes is kept, never reverted); only what they changed themselves stays as typed.
         const freshOriginal = originalOf(fresh, zone);
         const freshValues = formValuesOf(fresh, freshOriginal, baseline.day);
+        const typed = valuesRef.current;
         const next = { ...freshValues };
-        for (const key of Object.keys(values) as (keyof FormValues)[]) {
-          if (values[key] !== baseline[key]) Object.assign(next, { [key]: values[key] });
+        for (const key of Object.keys(typed) as (keyof FormValues)[]) {
+          if (typed[key] !== baseline[key]) Object.assign(next, { [key]: typed[key] });
         }
         // Task 13 review I1: the start (day and time) is ONE field. If the person changed it and someone else moved it too, neither
         // typed part is kept: both take the colleague's start, and the person chooses again if they still want to move it.
-        const typedStart = values.day !== baseline.day || values.time !== baseline.time;
+        const typedStart = typed.day !== baseline.day || typed.time !== baseline.time;
         const startMoved = freshValues.day !== baseline.day || freshValues.time !== baseline.time;
         if (typedStart && startMoved) {
           next.day = freshValues.day;
@@ -158,7 +164,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
         setSavedStart(typedStart && startMoved ? `${formatDayLong(freshValues.day)}, ${formatTimeOfDay(freshValues.time)}` : undefined);
         // m1: a field both people changed keeps the person's own value, and a line under it says the colleague's (never the notes' text).
         const both = (key: "notes" | "userId") =>
-          values[key] !== baseline[key] && freshValues[key] !== baseline[key] && values[key] !== freshValues[key];
+          typed[key] !== baseline[key] && freshValues[key] !== baseline[key] && typed[key] !== freshValues[key];
         setChangedToo({
           notes: both("notes"),
           person: both("userId") && fresh.userId != null ? (personName(fresh.userId) ?? fresh.userDisplayName ?? words.nameUnavailable) : undefined,

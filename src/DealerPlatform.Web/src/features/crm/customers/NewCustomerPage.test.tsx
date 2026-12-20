@@ -126,9 +126,10 @@ describe("NewCustomerPage", () => {
     await user.type(screen.getByRole("textbox", { name: "Last name" }), "Sample");
     await user.click(screen.getByRole("button", { name: "Add a phone number" }));
     await user.click(screen.getByRole("button", { name: "Add a phone number" }));
-    // Row 1 blank (not sent), row 2 fine, row 3 a number nobody has: the server's phones[1] is form row 3.
+    // Row 1 blank (not sent), row 2 fine, row 3 a number the form cannot judge but the server refuses (too short for a UK number):
+    // the server's phones[1] is form row 3.
     await user.type(within(group("Phone number 2")).getByRole("textbox", { name: "Number" }), "(555) 010-0042");
-    await user.type(within(group("Phone number 3")).getByRole("textbox", { name: "Number" }), "(222) 222-2222");
+    await user.type(within(group("Phone number 3")).getByRole("textbox", { name: "Number" }), "+44 20 7946 095");
     await user.click(save());
     const third = within(group("Phone number 3"));
     expect(await third.findByText("Check this number: no phone can have it.")).toBeInTheDocument();

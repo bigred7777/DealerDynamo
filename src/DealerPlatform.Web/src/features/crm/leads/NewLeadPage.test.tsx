@@ -135,7 +135,9 @@ describe("NewLeadPage", () => {
     expect(within(channel).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["Sms", "Email"]);
     expect(within(channel).getByRole("radio", { name: "Texts to the phone number" })).toBeChecked();
     expect(within(form()).queryByRole("radio", { name: /call/i })).not.toBeInTheDocument();
-    expect(form()).toHaveTextContent("People at your stores can then text them. Automated texts still need their written agreement.");
+    expect(form()).toHaveTextContent(
+      "People at your stores can then text them. If they had already agreed in writing, this replaces that agreement: automated and marketing texts to this number stop until they agree in writing again. Leave the box clear if they agreed before.",
+    );
     expect(form()).toHaveTextContent("If they asked earlier not to be contacted this way, that stays: only the customer can change it.");
     await noAxeViolations();
   });
@@ -273,11 +275,8 @@ describe("NewLeadPage", () => {
     expect(alert).toHaveTextContent("We could not tell whether the lead was created.");
     expect(alert).toHaveTextContent("Check the store's newest leads below before you try again: saving again adds a second lead if the first was made.");
     expect(alert.parentElement).toHaveFocus();
-    const check = await screen.findByRole("region", { name: "Leads at Example Motors since 9:59 AM" });
-    expect(app.crm.leadRequests.find((r) => r.operation === "listLeads")?.query).toMatchObject({
-      rooftopId: exampleStore.rooftopId,
-      receivedFrom: "2026-12-18T14:59:00.000Z",
-    });
+    const check = await screen.findByRole("region", { name: "The newest leads at Example Motors" });
+    expect(app.crm.leadRequests.find((r) => r.operation === "listLeads")?.query).toEqual({ rooftopId: exampleStore.rooftopId, page: "1", pageSize: "5" });
     // It was made: the check shows it, by its id only.
     const created = app.crm.state.leads.leads[0];
     expect(await within(check).findByRole("link", { name: "Sample" })).toHaveAttribute("href", `/crm/leads/${created?.id ?? ""}`);
@@ -292,8 +291,37 @@ describe("NewLeadPage", () => {
     await openNewLead({ crm: { leads: { refuse: { createLead: { status: 500, slug: "server-error" } } } } });
     await fillLead(user);
     await user.click(save());
-    const check = await screen.findByRole("region", { name: "Leads at Example Motors since 9:59 AM" });
-    expect(await within(check).findByText("No lead has arrived at Example Motors since 9:59 AM.")).toBeInTheDocument();
+    const check = await screen.findByRole("region", { name: "The newest leads at Example Motors" });
+    expect(await within(check).findByText("Example Motors has no leads yet.")).toBeInTheDocument();
+  });
+
+  // Task 14 review m2: a browser clock three minutes fast must not hide the lead the server just made (at 10:00 AM by its clock).
+  it("The_check_after_an_unclear_outcome_lists_the_newest_leads_whatever_this_browser_s_clock_says", async () => {
+    const user = userEvent.setup();
+    const app = await openNewLead({ now: () => new Date("2026-12-18T15:03:00Z"), crm: { leads: { failAfterCreate: { status: 500, slug: "server-error" } } } });
+    await fillLead(user);
+    await user.click(save());
+    const check = await screen.findByRole("region", { name: "The newest leads at Example Motors" });
+    const created = app.crm.state.leads.leads[0];
+    expect(await within(check).findByRole("link", { name: "Sample" })).toHaveAttribute("href", `/crm/leads/${created?.id ?? ""}`);
+    expect(check).toHaveTextContent("18 Dec 2026, 10:00 AM");
+    expect(app.crm.leadRequests.find((r) => r.operation === "listLeads")?.query).not.toHaveProperty("receivedFrom");
+  });
+
+  // Task 14 review m1: the list needs lead.read at the store; without it the other line shows and nothing is listed.
+  it("An_unclear_outcome_without_lead_read_at_the_store_lists_nothing_and_says_to_check_the_store_s_leads", async () => {
+    const user = userEvent.setup();
+    const writer = crmStore({ ...exampleStore, roles: ["Office"], permissions: ["customer.read", "lead.write"] });
+    const app = await openNewLead({ stores: [writer], crm: { leads: { refuse: { createLead: { status: 500, slug: "server-error" } } } } });
+    await fillLead(user);
+    await user.click(save());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell whether the lead was created.");
+    expect(alert).toHaveTextContent("Check the store's leads before you try again: saving again adds a second lead if the first was made.");
+    await appSettled();
+    expect(screen.queryByRole("region", { name: /^The newest leads at / })).not.toBeInTheDocument();
+    expect(app.crm.leadRequests.filter((r) => r.operation === "listLeads")).toHaveLength(0);
+    await noAxeViolations();
   });
 
   it("Two_submits_in_one_moment_create_once", async () => {
@@ -336,7 +364,7 @@ describe("NewLeadPage", () => {
     await user.click(within(form()).getByRole("checkbox", { name: "The customer agreed to be contacted" }));
     await user.type(box(/^What you told the customer/), "Promised texts 4419");
     await user.click(save());
-    await screen.findByRole("region", { name: /^Leads at Example Motors since/ });
+    await screen.findByRole("region", { name: "The newest leads at Example Motors" });
     // Then a second save that is answered.
     await user.click(save());
     await screen.findByRole("region", { name: "Lead" });

@@ -35,14 +35,36 @@ export function emailKey(raw: string): string | undefined {
   return email.includes("@") && email.length <= emailMax ? email : undefined;
 }
 
-/** A phone number's digits as one key (US numbers with or without the 1), or undefined when it cannot be a whole number. */
+/**
+ * A phone number's digits as one key (US numbers with or without the 1), or undefined when it cannot be a whole number or is one the
+ * server refuses as junk (`ContactPoints.IsJunk`, Task 14 review m5): a national number that is one digit repeated, and in the North
+ * American plan an area code or exchange starting with 0 or 1 (the 555 area code, for made-up numbers, is exempt from the exchange
+ * rule). An extension written after the number ("x12", "ext. 12") is left out, as the server leaves it out.
+ */
 export function phoneKey(raw: string): string | undefined {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/\s*(?:x|ext\.?|extension)\s*\d+$/i, "");
   const digits = trimmed.replace(/\D/g, "");
-  if (digits.length === 10) return `1${digits}`;
-  if (digits.length === 11 && digits.startsWith("1")) return digits;
-  if (trimmed.startsWith("+") && digits.length >= 8 && digits.length <= 15) return digits;
+  const plus = trimmed.startsWith("+");
+  let national: string | undefined;
+  if (!plus && digits.length === 10) national = digits;
+  else if (digits.length === 11 && digits.startsWith("1")) national = digits.slice(1);
+  if (national !== undefined) return junkNanp(national) ? undefined : `1${national}`;
+  if (plus && digits.length >= 8 && digits.length <= 15) return junkElsewhere(digits) ? undefined : digits;
   return undefined;
+}
+
+const oneDigit = (digits: string) => digits.length > 1 && /^(\d)\1+$/.test(digits);
+
+/** A 10-digit North American number no real person has. */
+function junkNanp(national: string): boolean {
+  const area = national.slice(0, 3);
+  const exchange = national.slice(3, 6);
+  return oneDigit(national) || area.startsWith("0") || area.startsWith("1") || (area !== "555" && (exchange.startsWith("0") || exchange.startsWith("1")));
+}
+
+/** Outside North America: the national number (after a country code of one to three digits) is one digit repeated. */
+function junkElsewhere(digits: string): boolean {
+  return [1, 2, 3].some((codeLength) => oneDigit(digits.slice(codeLength)));
 }
 
 const label = z.enum(["Home", "Work", "Mobile", "Other"]);

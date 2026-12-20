@@ -13,6 +13,7 @@ import { customerWords } from "../customers/customerWords";
 import {
   allowedFilters,
   anyFilter,
+  arrivalFilters,
   dayRangeProblem,
   defaultLeadFilters,
   isNewAndMine,
@@ -80,12 +81,17 @@ export function LeadsPage() {
   const navigate = useNavigate();
   const auth = useAuth();
   const canAssign = can("lead.assign");
-  // What the list shows (applied) and what the form holds (typed). My day's link replaces what was kept.
-  const [applied, setApplied] = useState<LeadFilters>(() => allowedFilters(presetFrom(location.search) ?? leadFilters.read(), canAssign));
+  // What the list shows (applied) and what the form holds (typed). My day's link replaces what was kept; what was kept for another
+  // store starts from page 1 with what this store allows (Task 14 review I1).
+  const [arrival] = useState(() => {
+    const preset = presetFrom(location.search);
+    return preset === undefined ? arrivalFilters(leadFilters.read(), store.rooftopId, canAssign) : { filters: allowedFilters(preset, canAssign), dropped: false };
+  });
+  const [applied, setApplied] = useState<LeadFilters>(arrival.filters);
   const [typed, setTyped] = useState<LeadFilters>(applied);
   const [dayError, setDayError] = useState<string | undefined>(undefined);
   // The store "Nobody" was dropped for (the person cannot see unassigned leads there), said until they filter again.
-  const [droppedAt, setDroppedAt] = useState<string | undefined>(undefined);
+  const [droppedAt, setDroppedAt] = useState<string | undefined>(arrival.dropped ? store.name : undefined);
   const [forStore, setForStore] = useState(store.rooftopId);
   const statusRef = useRef<HTMLSelectElement>(null);
   const toRef = useRef<HTMLInputElement>(null);
@@ -101,8 +107,8 @@ export function LeadsPage() {
 
   // The filters are kept in memory as they change (never anywhere else).
   useEffect(() => {
-    leadFilters.keep(applied);
-  }, [applied, leadFilters]);
+    leadFilters.keep({ storeId: store.rooftopId, filters: applied });
+  }, [applied, leadFilters, store.rooftopId]);
 
   // My day's link (or any address with values) is taken out of the address once read: nothing about the list stays there.
   useEffect(() => {
@@ -111,13 +117,14 @@ export function LeadsPage() {
 
   const list = useLeadList(store.rooftopId, applied, storeZone);
   const gone = list.error instanceof ApiError && list.error.status === 404;
-  // A 404 means the person lost lead.read at the store a moment ago: read who they are again, once, so the area can follow.
-  const rechecked = useRef(false);
+  // A 404 means the person lost lead.read at the store a moment ago: read who they are again, once per store, so the area can follow
+  // (Task 14 review m6: another store lost later in the same visit is read again too).
+  const recheckedFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!gone || rechecked.current) return;
-    rechecked.current = true;
+    if (!gone || recheckedFor.current === store.rooftopId) return;
+    recheckedFor.current = store.rooftopId;
     void auth.refresh();
-  }, [gone, auth]);
+  }, [gone, auth, store.rooftopId]);
 
   const apply = (next: LeadFilters) => {
     setApplied(next);

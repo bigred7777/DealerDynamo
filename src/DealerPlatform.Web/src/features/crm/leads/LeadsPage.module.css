@@ -27,7 +27,8 @@
   outline-offset: var(--focus-ring-offset);
 }
 
-/* The filters: one row that wraps, the buttons at the end. */
+/* The filters: one row at 1280 px (Task 14 review m4) that wraps on narrower screens; a day's echo goes under its input; the buttons
+   at the end. */
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -36,12 +37,12 @@
 }
 
 .filter {
-  flex: 0 1 13rem;
+  flex: 0 1 11rem;
   min-width: 0;
 }
 
 .dayFilter {
-  flex: 0 1 15rem;
+  flex: 0 1 10rem;
   min-width: 0;
 }
 
@@ -50,6 +51,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  margin-left: auto;
   padding-top: calc(var(--font-size-md) * 1.5 + var(--space-1));
 }
 

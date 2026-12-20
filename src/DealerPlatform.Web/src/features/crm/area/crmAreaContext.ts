@@ -37,8 +37,9 @@ export interface CrmAreaValue {
    */
   customerSearch: CustomerSearchMemory;
   /**
-   * The Leads list's last filters and page, in memory only on the same terms (never in the address, storage or history state), so Back
-   * from a lead shows the same list. Forgotten when the area closes, on reload and when the person changes.
+   * The Leads list's last filters and page with the store they were for, in memory only on the same terms (never in the address,
+   * storage or history state), so Back from a lead shows the same list. Forgotten when the area closes, on reload and when the person
+   * changes. Arriving at another store starts from page 1 with what that store allows (Task 14 review I1).
    */
   leadFilters: LeadFilterMemory;
   /**
@@ -64,9 +65,18 @@ export interface CustomerSearchMemory {
   keep: (search: CustomerSearch) => void;
 }
 
-export interface LeadFilterMemory {
-  read: () => LeadFilters;
-  keep: (filters: LeadFilters) => void;
+/** A list's remembered state, in memory only: a box made once by the area, read on arrival and written as the list changes. */
+export interface ListMemory<T> {
+  read: () => T;
+  keep: (value: T) => void;
 }
+
+/** A store list's filters and the store they were applied at (undefined: none applied yet). */
+export interface StoreFilters<T> {
+  storeId: string | undefined;
+  filters: T;
+}
+
+export type LeadFilterMemory = ListMemory<StoreFilters<LeadFilters>>;
 
 export const CrmAreaContext = createContext<CrmAreaValue | undefined>(undefined);

@@ -15,7 +15,11 @@ export const newLeadCategories: readonly LeadCategory[] = ["Phone", "WalkIn", "I
 /** The types, Sales first. */
 export const newLeadTypes: readonly NewLeadType[] = ["Sales", "Service", "Parts", "Finance"];
 
-/** The server's limits (`LeadEndpoints.CreateAsync`), and the lead's own columns for make and model (the server does not check those). */
+/**
+ * The server's limits (`LeadEndpoints.CreateAsync`), and the lead's own columns for make and model (the server does not check those).
+ * `textShown` is deliberate (Task 14 review m5): the server takes any length, but the evidence it keeps of what a customer was told
+ * holds at most 2000 characters (`ConsentEvidence.MaxDisclosureLength`), so the form keeps a hand-entered note to the same size.
+ */
 export const newLeadLimits = { sourceName: 100, name: 100, make: 100, model: 100, tradeIn: 500, comments: 4000, textShown: 2000 } as const;
 
 /**

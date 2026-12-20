@@ -342,6 +342,38 @@ describe("Appointment dialogs", () => {
     expect(app.crm.state.work.appointments[0]?.notes).toBe("Colleague's made-up note.");
   });
 
+  // Task 14 review m3: what is typed while the Reload read runs is kept (the merge reads the form as it is when the read answers).
+  it("Notes_typed_while_Reload_reads_are_kept_and_sent", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { appointments: [customerAppointment(1)] } });
+    await user.click(within(row()).getByRole("button", { name: "Reschedule" }));
+    setStart("2026-12-19", "15:00");
+    changedBySomeoneElse(app, { scheduledEnd: "2026-12-19T19:30:00Z" });
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    const alert = await within(dialog()).findByRole("alert");
+    expect(alert).toHaveTextContent("Someone else changed this record after you opened it.");
+    const held = app.crm.hold("GET", `/api/appointments/${customerAppointment(1).id}`);
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await held.arrived;
+    await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Bring the title.");
+    held.release();
+    await waitFor(() => {
+      expect(within(dialog()).queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(within(dialog()).getByRole("textbox", { name: "Notes" })).toHaveValue("Bring the title.");
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "updateAppointment")[1]?.body).toEqual({
+      scheduledStart: "2026-12-19T20:00:00.000Z",
+      // The colleague made it 30 minutes long; the length was not touched here, so theirs is kept.
+      scheduledEnd: "2026-12-19T20:30:00.000Z",
+      notes: "Bring the title.",
+    });
+    expect(app.crm.state.work.appointments[0]?.notes).toBe("Bring the title.");
+  });
+
   // Task 13 review I1: the start is one field. 2:00 PM on Saturday 19 Dec is the opened start.
   it.each([
     { what: "I change only the day, the colleague only the time", mine: ["2026-12-21", "14:00"], theirs: ["2026-12-19T21:00:00Z", "2026-12-19T22:00:00Z"], shown: ["2026-12-19", "16:00"], when: "Saturday, 19 Dec 2026, 4:00 PM" },

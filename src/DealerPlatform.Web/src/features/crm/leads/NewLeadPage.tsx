@@ -11,10 +11,10 @@ import { Banner, Button, CharacterCount, Checkbox, ErrorState, Field, Select, Sp
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
-import { formatStoreTime, isKnownZone, storeToday } from "../crmTime";
+import { formatStoreDateTime, isKnownZone, storeToday } from "../crmTime";
 import type { MeRooftop } from "../crmTypes";
 import { customerWords } from "../customers/customerWords";
-import { useLeadSources, useLeadsSince } from "./leadQueries";
+import { useLeadSources, useNewestLeads } from "./leadQueries";
 import { leadWords } from "./leadWords";
 import { useCreateLead } from "./leadWrites";
 import {
@@ -69,14 +69,13 @@ function Radio({ label, registration, value }: { label: string; registration: Us
 }
 
 /**
- * After a save whose outcome is unclear: the leads that arrived at the store since a minute before it, read again now, so the person
- * can see whether the first save made the lead before saving again (the server has no idempotency key: a second save makes another).
- * Rows name the customer (linked by the lead's id only), the source and the time on the store's clock.
+ * After a save whose outcome is unclear: the store's newest leads, read again now, so the person can see whether the first save made
+ * the lead before saving again (the server has no idempotency key: a second save makes another). Rows name the customer (linked by the
+ * lead's id only), the source and the day and time on the store's clock.
  */
-function RecentLeadsCheck({ store, since, zone }: { store: MeRooftop; since: string; zone: string }) {
+function RecentLeadsCheck({ store, attempt, zone }: { store: MeRooftop; attempt: number; zone: string }) {
   const headingId = useId();
-  const recent = useLeadsSince(store.rooftopId, since);
-  const time = formatStoreTime(since, zone);
+  const recent = useNewestLeads(store.rooftopId, attempt);
   let body;
   if (recent.data === undefined) {
     body = recent.isError ? (
@@ -85,7 +84,7 @@ function RecentLeadsCheck({ store, since, zone }: { store: MeRooftop; since: str
       <Spinner label={words.recentLoading} showLabel />
     );
   } else if (recent.data.items.length === 0) {
-    body = <p className={styles.note}>{words.recentNone(store.name, time)}</p>;
+    body = <p className={styles.note}>{words.recentNone(store.name)}</p>;
   } else {
     body = (
       <ul className={styles.checkList}>
@@ -95,7 +94,7 @@ function RecentLeadsCheck({ store, since, zone }: { store: MeRooftop; since: str
               {row.customerDisplayName === null || row.customerDisplayName.trim() === "" ? customerWords.noName : row.customerDisplayName}
             </Link>
             <span className={styles.wrap}>{row.leadSourceName}</span>
-            <span>{formatStoreTime(row.receivedAt, zone)}</span>
+            <span>{formatStoreDateTime(row.receivedAt, zone)}</span>
           </li>
         ))}
       </ul>
@@ -104,7 +103,7 @@ function RecentLeadsCheck({ store, since, zone }: { store: MeRooftop; since: str
   return (
     <section aria-labelledby={headingId} className={styles.check}>
       <h2 id={headingId} className={styles.checkHeading}>
-        {words.recent(store.name, time)}
+        {words.recent(store.name)}
       </h2>
       {body}
     </section>
@@ -133,8 +132,8 @@ export function NewLeadPage() {
   const sourcesRead = useLeadSources(canAnywhere("lead.read"));
   const sources = useMemo(() => sourcesRead.data ?? [], [sourcesRead.data]);
   const [problem, setProblem] = useState<Problem | undefined>(undefined);
-  // After an unclear outcome: where and since when to show the newest leads.
-  const [check, setCheck] = useState<{ store: MeRooftop; since: string } | undefined>(undefined);
+  // After an unclear outcome: where to show the newest leads, and which attempt they follow (each unclear outcome reads them afresh).
+  const [check, setCheck] = useState<{ store: MeRooftop; attempt: number } | undefined>(undefined);
   const bannerRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -234,7 +233,8 @@ export function NewLeadPage() {
           // It may have been made, and saving again would make another: say so, and show the store's newest leads to check first.
           const canCheck = store !== undefined && can("lead.read", store.rooftopId);
           show(words.unclear.title, [canCheck ? words.unclear.next : words.unclear.nextNoList]);
-          if (canCheck) setCheck({ store, since: new Date(at.getTime() - 60_000).toISOString() });
+          // Task 14 review m2: the store's newest leads, with no start time, so this browser's clock cannot hide the lead just made.
+          if (canCheck) setCheck((current) => ({ store, attempt: (current?.attempt ?? 0) + 1 }));
           return;
         }
         show(words.notCreated, [crmErrorMessage(error)]);
@@ -253,7 +253,7 @@ export function NewLeadPage() {
           </Banner>
         </div>
       )}
-      {check !== undefined && <RecentLeadsCheck store={check.store} since={check.since} zone={zoneOf(check.store)} />}
+      {check !== undefined && <RecentLeadsCheck store={check.store} attempt={check.attempt} zone={zoneOf(check.store)} />}
       <form id={formId} aria-label={words.title} className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
         <fieldset className={styles.fieldset}>
           <legend className={styles.legend}>{words.leadSection}</legend>

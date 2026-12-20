@@ -44,6 +44,21 @@ export function allowedFilters(filters: LeadFilters, canAssign: boolean): LeadFi
   return filters.assigned === "unassigned" && !canAssign ? { ...filters, assigned: "" } : filters;
 }
 
+/**
+ * The filters to start from on arriving at the Leads list of `storeId` with `kept` remembered (Task 14 review I1): the same store keeps
+ * its page; another store starts from page 1 with what it allows ("Nobody" falls back to Anyone without `lead.assign` there, and
+ * `dropped` says so, so the page can tell the person).
+ */
+export function arrivalFilters(
+  kept: { storeId: string | undefined; filters: LeadFilters },
+  storeId: string,
+  canAssign: boolean,
+): { filters: LeadFilters; dropped: boolean } {
+  const sameStore = kept.storeId === undefined || kept.storeId.toLowerCase() === storeId.toLowerCase();
+  const filters = allowedFilters(sameStore ? kept.filters : { ...kept.filters, page: 1 }, canAssign);
+  return { filters, dropped: !sameStore && filters.assigned !== kept.filters.assigned };
+}
+
 /** "order" when the first day is after the last one (both given). */
 export function dayRangeProblem(from: string, to: string): "order" | undefined {
   return from !== "" && to !== "" && from > to ? "order" : undefined;

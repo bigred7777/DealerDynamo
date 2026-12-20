@@ -8,6 +8,7 @@ import { fakeRealtime } from "../../../test/fakeRealtime";
 import { crmStore, crmStoreIds, exampleStore, fullDay, managerCodes } from "../../../test/fixtures/crm";
 import { listedLead, type LeadDetail } from "../../../test/fixtures/crmLeads";
 import { appSettled } from "../../../test/settled";
+import { useAuth } from "../../../app/useAuth";
 
 /**
  * The Leads list (design 5.2 screen 2, `/crm/leads`): the selected store's leads, newest first, 25 a page, filtered by status, who has
@@ -296,6 +297,58 @@ describe("LeadsPage", () => {
     expect(screen.queryByText(/^New leads assigned to you/)).not.toBeInTheDocument();
   });
 
+  // Task 14 review I1: the store changed on another page; the kept filters were for the old store.
+  it("A_store_changed_on_My_day_opens_Leads_at_page_one_and_says_Nobody_was_dropped", async () => {
+    const user = userEvent.setup();
+    const harborLeads = many(30, { rooftopId: crmStoreIds.harbor, assignedUserId: null, assignedUserDisplayName: null });
+    const bayLeads = Array.from({ length: 2 }, (_, i) => listedLead(40 + i, { rooftopId: crmStoreIds.bay }));
+    const app = await openLeads([...harborLeads, ...bayLeads], { stores: [harbor, bay], crm: {} });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Harbor Motors");
+    await rowsShown(25);
+    await user.selectOptions(statusFilter(), "New");
+    await user.selectOptions(assignedFilter(), "Nobody");
+    await user.click(show());
+    await rowsShown(25);
+    await user.click(within(pager()).getByRole("button", { name: "Next" }));
+    await rowsShown(5);
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Bay Motors");
+    await user.click(within(menu()).getByRole("link", { name: "Leads" }));
+    await screen.findByRole("heading", { level: 1, name: "Leads" });
+    await rowsShown(2);
+    expect(lastQuery(app)).toEqual({ rooftopId: crmStoreIds.bay, status: "New", page: "1", pageSize: "25" });
+    expect(screen.getByText("Showing every lead: you cannot see unassigned leads at Bay Motors.")).toBeInTheDocument();
+    expect(statusFilter()).toHaveValue("New");
+    expect(assignedFilter()).toHaveValue("");
+    await noAxeViolations();
+  });
+
+  it("Kept_filters_are_forgotten_when_someone_else_signs_in", async () => {
+    const user = userEvent.setup();
+    const app = await openLeads(many(30), { extra: <ReadMeAgain /> });
+    await rowsShown(25);
+    await user.selectOptions(statusFilter(), "New");
+    await user.click(show());
+    await rowsShown(25);
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    // Someone else signed in in this browser: the next check of who is signed in finds them.
+    app.account.state.userId = "00000000-0000-4000-8000-0000000000b2";
+    await user.click(screen.getByRole("button", { name: "Test: read who I am again" }));
+    await waitFor(() => {
+      expect(app.account.requests.filter((r) => r.path === "/api/me").length).toBeGreaterThanOrEqual(2);
+    });
+    await appSettled();
+    await user.click(within(menu()).getByRole("link", { name: "Leads" }));
+    await screen.findByRole("heading", { level: 1, name: "Leads" });
+    await rowsShown(25);
+    expect(statusFilter()).toHaveValue("");
+    expect(lastQuery(app)).toEqual({ rooftopId: exampleStore.rooftopId, page: "1", pageSize: "25" });
+  });
+
   it("An_address_with_other_values_is_cleaned_and_reads_the_kept_filters", async () => {
     const app = await openLeads(many(2), {}, "/crm/leads?assigned=unassigned&page=3");
     await rowsShown(2);
@@ -370,6 +423,28 @@ describe("LeadsPage", () => {
     });
   });
 
+  // Task 14 review m6: once per store, not once per visit.
+  it("A_404_at_a_second_store_reads_me_again_too", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea("/crm/leads", {
+      stores: [harbor, bay],
+      crm: { leads: { leads: many(1), refuse: { listLeads: { status: 404, slug: "not-found", times: 2 } } } },
+    });
+    const meReads = () => app.account.requests.filter((r) => r.path === "/api/me").length;
+    await screen.findByText(/^You no longer have access to the leads at /);
+    await waitFor(() => {
+      expect(meReads()).toBeGreaterThanOrEqual(2);
+    });
+    await appSettled();
+    const before = meReads();
+    const other = screen.getByRole<HTMLSelectElement>("combobox", { name: "Store" }).value.toLowerCase() === crmStoreIds.harbor.toLowerCase() ? "Bay Motors" : "Harbor Motors";
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), other);
+    await screen.findByText(`You no longer have access to the leads at ${other}.`);
+    await waitFor(() => {
+      expect(meReads()).toBe(before + 1);
+    });
+  });
+
   it("A_push_for_this_store_reads_the_list_again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -392,6 +467,21 @@ describe("LeadsPage", () => {
     }
   });
 });
+
+/** A test-only button that reads who is signed in again (as the app does after a 401 or a refusal). */
+function ReadMeAgain() {
+  const auth = useAuth();
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        void auth.refresh();
+      }}
+    >
+      Test: read who I am again
+    </button>
+  );
+}
 
 function user() {
   return userEvent.setup();

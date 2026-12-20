@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   allowedFilters,
   anyFilter,
+  arrivalFilters,
   dayRangeProblem,
   defaultLeadFilters,
   isNewAndMine,
@@ -71,6 +72,17 @@ describe("leadListParams", () => {
     expect(allowedFilters(filters({ assigned: "unassigned", status: "New", page: 3 }), false)).toEqual(filters({ status: "New", page: 3 }));
     expect(allowedFilters(filters({ assigned: "unassigned" }), true)).toEqual(filters({ assigned: "unassigned" }));
     expect(allowedFilters(filters({ assigned: "me" }), false)).toEqual(filters({ assigned: "me" }));
+  });
+
+  it("Arriving at another store than the kept one starts at page 1 with what it allows, and says when Nobody was dropped", () => {
+    const other = "00000000-0000-4000-8000-0000000000C2";
+    const kept = { storeId: store, filters: filters({ assigned: "unassigned", status: "New", page: 2 }) };
+    expect(arrivalFilters(kept, store.toLowerCase(), true)).toEqual({ filters: kept.filters, dropped: false });
+    expect(arrivalFilters(kept, other, false)).toEqual({ filters: filters({ status: "New", page: 1 }), dropped: true });
+    expect(arrivalFilters(kept, other, true)).toEqual({ filters: filters({ assigned: "unassigned", status: "New", page: 1 }), dropped: false });
+    expect(arrivalFilters({ storeId: undefined, filters: defaultLeadFilters }, other, false)).toEqual({ filters: defaultLeadFilters, dropped: false });
+    // The same store keeps its page, less Nobody where it is no longer allowed (no note: nothing moved).
+    expect(arrivalFilters(kept, store, false)).toEqual({ filters: filters({ status: "New", page: 2 }), dropped: false });
   });
 
   it("Knows when a filter is set and when the list is My day's", () => {

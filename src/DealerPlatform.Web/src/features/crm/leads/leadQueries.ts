@@ -4,7 +4,7 @@ import { toApiError } from "../../../api/problem";
 import { crmKeys } from "../crmKeys";
 import type { CustomerOpportunityView, LeadDetail, LeadSourceOption, OpportunityDetail } from "../crmTypes";
 import type { CustomerRecord } from "../customers/customerQueries";
-import { leadListQuery, leadPageSize, samePagesOf, type LeadFilters } from "./leadListParams";
+import { leadListQuery, samePagesOf, type LeadFilters } from "./leadListParams";
 import { isOpenStage } from "./leadTransitions";
 
 /**
@@ -73,17 +73,20 @@ export function useLeadList(storeId: string, filters: LeadFilters, zone: string)
   });
 }
 
+/** How many of the store's newest leads the check after an unclear New lead save shows. */
+export const newestLeadsShown = 5;
+
 /**
- * The leads that arrived at a store since `since` (an instant), newest first: the check after a New lead save whose outcome is unclear
- * (did the first save make it?). Under the store's lead lists, so a push or a later write reads it again.
+ * A store's newest leads (first page, `newestLeadsShown` rows, newest first): the check after a New lead save whose outcome is unclear
+ * (did the first save make it?). No start time is sent, so this browser's clock decides nothing (Task 14 review m2); `attempt` makes
+ * each unclear outcome read them afresh. Under the store's lead lists, so a push or a later write reads it again.
  */
-export function useLeadsSince(storeId: string, since: string | undefined) {
+export function useNewestLeads(storeId: string, attempt: number) {
   return useQuery({
-    queryKey: crmKeys.leads(storeId, { since }),
-    enabled: since !== undefined,
+    queryKey: crmKeys.leads(storeId, { newest: attempt }),
     queryFn: async ({ signal }) => {
       const { data, error, response } = await readApi.GET("/api/leads", {
-        params: { query: { rooftopId: storeId, receivedFrom: since ?? "", page: 1, pageSize: leadPageSize } },
+        params: { query: { rooftopId: storeId, page: 1, pageSize: newestLeadsShown } },
         signal,
       });
       if (data === undefined || !response.ok) throw toApiError(response, error);

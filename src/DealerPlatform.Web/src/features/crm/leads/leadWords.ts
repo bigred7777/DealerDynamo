@@ -236,7 +236,10 @@ export const leadWords = {
     emails: "Email to the email address",
     textShown: "What you told the customer",
     textShownHelp: "Write down what you told them they would get.",
-    textsHelp: "People at your stores can then text them. Automated texts still need their written agreement.",
+    // Task 14 review I2: the server records this as a new spoken agreement, which becomes the number's latest and so replaces an earlier
+    // written one (ConsentPolicy: automated and marketing texts need the latest agreement to be written). Email has no such rule.
+    textsHelp:
+      "People at your stores can then text them. If they had already agreed in writing, this replaces that agreement: automated and marketing texts to this number stop until they agree in writing again. Leave the box clear if they agreed before.",
     emailHelp: "People at your stores can then email them.",
     optOutStays: "If they asked earlier not to be contacted this way, that stays: only the customer can change it.",
     save: "Create the lead",
@@ -264,9 +267,9 @@ export const leadWords = {
       next: "Check the store's newest leads below before you try again: saving again adds a second lead if the first was made.",
       nextNoList: "Check the store's leads before you try again: saving again adds a second lead if the first was made.",
     },
-    recent: (store: string, time: string) => `Leads at ${store} since ${time}`,
+    recent: (store: string) => `The newest leads at ${store}`,
     recentLoading: "Loading the newest leads",
     recentFailed: "The newest leads could not be loaded",
-    recentNone: (store: string, time: string) => `No lead has arrived at ${store} since ${time}.`,
+    recentNone: (store: string) => `${store} has no leads yet.`,
   },
 } as const;
