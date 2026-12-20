@@ -10,7 +10,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Field, Select, TextInput } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
-import { crmErrorMessage } from "../crmProblems";
+import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
 import { contactLabels, newCustomerRequest, newCustomerSchema, serverProblems, type NewCustomerValues } from "./customerForm";
 import { customerWords } from "./customerWords";
 import { useCreateCustomer } from "./customerWrites";
@@ -22,6 +22,8 @@ interface Problem {
   id: number;
   lines: string[];
   focus: boolean;
+  /** The banner's title when it is not "not saved" (an unclear outcome). */
+  title?: string | undefined;
 }
 
 /** A native radio with its label (the form's own groups: Type, and Primary in each email and phone row). */
@@ -105,8 +107,8 @@ export function NewCustomerPage() {
     setValue(key, String(primary === index ? 0 : primary > index ? primary - 1 : primary));
   };
 
-  const show = (lines: string[], focus = true) => {
-    setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, lines, focus }));
+  const show = (lines: string[], focus = true, title?: string) => {
+    setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, lines, focus, title }));
   };
 
   const onSubmit = (values: NewCustomerValues) =>
@@ -143,6 +145,12 @@ export function NewCustomerPage() {
           show([words.conflict]);
           return;
         }
+        // No answer, or any 5xx but the API's own "unavailable": it may have been made (Task 13 review I3). Nothing is read again (there
+        // is no customer to read); the person is pointed to the search, as there is no duplicate check.
+        if (isUnclearOutcome(error)) {
+          show([words.unclear.next], true, words.unclear.title);
+          return;
+        }
         show([crmErrorMessage(error)]);
       }
     });
@@ -157,7 +165,7 @@ export function NewCustomerPage() {
       </CrmPageHeader>
       {problem !== undefined && (
         <div ref={bannerRef} tabIndex={-1} key={problem.id}>
-          <Banner tone="bad" title={words.notSaved}>
+          <Banner tone="bad" title={problem.title ?? words.notSaved}>
             {problem.lines.map((line) => (
               <p key={line}>{line}</p>
             ))}

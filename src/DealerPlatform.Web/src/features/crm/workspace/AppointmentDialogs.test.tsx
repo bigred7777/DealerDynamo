@@ -342,20 +342,83 @@ describe("Appointment dialogs", () => {
     expect(app.crm.state.work.appointments[0]?.notes).toBe("Colleague's made-up note.");
   });
 
-  it("After_Reload_a_start_both_changed_says_what_was_saved_and_sends_the_person_s_own", async () => {
+  // Task 13 review I1: the start is one field. 2:00 PM on Saturday 19 Dec is the opened start.
+  it.each([
+    { what: "I change only the day, the colleague only the time", mine: ["2026-12-21", "14:00"], theirs: ["2026-12-19T21:00:00Z", "2026-12-19T22:00:00Z"], shown: ["2026-12-19", "16:00"], when: "Saturday, 19 Dec 2026, 4:00 PM" },
+    { what: "I change only the time, the colleague only the day", mine: ["2026-12-19", "15:00"], theirs: ["2026-12-21T19:00:00Z", "2026-12-21T20:00:00Z"], shown: ["2026-12-21", "14:00"], when: "Monday, 21 Dec 2026, 2:00 PM" },
+    { what: "both change both", mine: ["2026-12-21", "15:00"], theirs: ["2026-12-22T21:00:00Z", "2026-12-22T22:00:00Z"], shown: ["2026-12-22", "16:00"], when: "Tuesday, 22 Dec 2026, 4:00 PM" },
+  ])("After Reload a start both changed takes the colleague's start and sends no start: $what", async ({ mine, theirs, shown, when }) => {
     const user = userEvent.setup();
     const app = await openWork({ work: { appointments: [customerAppointment(1)] } });
     await user.click(within(row()).getByRole("button", { name: "Reschedule" }));
-    setStart("2026-12-19", "15:00");
-    changedBySomeoneElse(app, { scheduledStart: "2026-12-19T21:00:00Z", scheduledEnd: "2026-12-19T22:00:00Z" });
+    setStart(mine[0] ?? "", mine[1] ?? "");
+    await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Bring the title.");
+    changedBySomeoneElse(app, { scheduledStart: theirs[0] ?? "", scheduledEnd: theirs[1] ?? "" });
     await saveStaleThenReload(user);
-    expect(within(dialog()).getByLabelText("Start time (required)")).toHaveValue("15:00");
-    expect(dialog()).toHaveTextContent("Someone else moved it to Saturday, 19 Dec 2026, 4:00 PM. Save keeps the time you chose.");
+    expect(within(dialog()).getByLabelText("Day (required)")).toHaveValue(shown[0]);
+    expect(within(dialog()).getByLabelText("Start time (required)")).toHaveValue(shown[1]);
+    expect(dialog()).toHaveTextContent(`Someone else moved it to ${when}. Choose the day and time again if you still want to move it.`);
+    expect(dialog()).not.toHaveTextContent("Save keeps the time you chose");
+    expect(dialog()).not.toHaveTextContent("The customer gets a new reminder");
+    await noAxeViolations();
     await user.click(within(dialog()).getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(requestsOf(app, "updateAppointment")[1]?.body).toEqual({ scheduledStart: "2026-12-19T20:00:00.000Z", scheduledEnd: "2026-12-19T21:00:00.000Z" });
+    expect(requestsOf(app, "updateAppointment")[1]?.body).toEqual({ notes: "Bring the title." });
+    expect(Date.parse(app.crm.state.work.appointments[0]?.scheduledStart ?? "")).toBe(Date.parse(theirs[0] ?? ""));
+  });
+
+  it("After_the_reset_a_start_chosen_again_is_sent", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { appointments: [customerAppointment(1)] } });
+    await user.click(within(row()).getByRole("button", { name: "Reschedule" }));
+    setStart("2026-12-21", "14:00");
+    changedBySomeoneElse(app, { scheduledStart: "2026-12-19T21:00:00Z", scheduledEnd: "2026-12-19T22:00:00Z" });
+    await saveStaleThenReload(user);
+    setStart("2026-12-21", "14:00");
+    expect(dialog()).toHaveTextContent("The customer gets a new reminder for the new time, unless it is too close to the start.");
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "updateAppointment")[1]?.body).toEqual({ scheduledStart: "2026-12-21T19:00:00.000Z", scheduledEnd: "2026-12-21T20:00:00.000Z" });
+  });
+
+  it("After_Reload_notes_both_changed_keep_mine_and_say_someone_else_changed_them_without_their_text", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { appointments: [customerAppointment(1)] } });
+    await user.click(within(row()).getByRole("button", { name: "Reschedule" }));
+    await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Mine.");
+    changedBySomeoneElse(app, { notes: "Colleague's made-up note." });
+    await saveStaleThenReload(user);
+    const notes = within(dialog()).getByRole("textbox", { name: "Notes" });
+    expect(notes).toHaveValue("Mine.");
+    expect(notes).toHaveAccessibleDescription("Someone else changed the notes. Save keeps yours.");
+    expect(dialog()).not.toHaveTextContent("Colleague's made-up note.");
+    await noAxeViolations();
+  });
+
+  it("After_Reload_a_person_both_changed_keeps_mine_and_names_theirs", async () => {
+    const user = userEvent.setup();
+    const third = { userId: "0000000b-0000-4000-8000-0000000000c9", displayName: "Riley Example" };
+    const app = await openWork({ work: { appointments: [customerAppointment(1)], people: { [storeKey]: [me, colleague, third] } } });
+    await user.click(within(row()).getByRole("button", { name: "Reschedule" }));
+    const picker = within(dialog()).getByRole("combobox", { name: "With whom" });
+    await waitFor(() => {
+      expect(within(picker).getAllByRole("option")).toHaveLength(3);
+    });
+    await user.selectOptions(picker, colleague.userId);
+    changedBySomeoneElse(app, { userId: third.userId, userDisplayName: third.displayName });
+    await saveStaleThenReload(user);
+    const after = within(dialog()).getByRole("combobox", { name: "With whom" });
+    expect(after).toHaveValue(colleague.userId);
+    expect(after).toHaveAccessibleDescription("Someone else changed this to Riley Example. Save keeps yours.");
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "updateAppointment")[1]?.body).toEqual({ userId: colleague.userId });
   });
 
   it("A_reschedule_of_an_appointment_that_can_no_longer_change_says_so", async () => {

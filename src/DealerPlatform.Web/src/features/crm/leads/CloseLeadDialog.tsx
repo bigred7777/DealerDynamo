@@ -48,6 +48,8 @@ export interface CloseLeadDialogProps {
   opportunityId: string | undefined;
   /** Called after the lead closed, with what became of its opportunity and the reason (kept in memory for "Close the opportunity"). */
   onClosed: (outcome: OpportunityOutcome, reason: string) => void;
+  /** The reason typed, handed up (memory only) when the close's outcome is unclear, for "Close the opportunity" if it did close. */
+  onUnclear?: ((reason: string) => void) | undefined;
   onClose: () => void;
   returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
@@ -57,7 +59,7 @@ export interface CloseLeadDialogProps {
  * opportunity's limit). Says before saving that its open opportunity is marked lost with the same reason (only when it has one) and that
  * it cannot be undone. The reason is customer data: it is sent in the two bodies and shown in its own field, nowhere else.
  */
-export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onClose, returnFocusTo }: CloseLeadDialogProps) {
+export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUnclear, onClose, returnFocusTo }: CloseLeadDialogProps) {
   const close = useCloseLead();
   const queryClient = useQueryClient();
   const auth = useAuth();
@@ -125,6 +127,7 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onClose
           void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
           void queryClient.invalidateQueries({ queryKey: crmKeys.customer(opened.customerId) });
         }
+        if (isUnclearOutcome(error)) onUnclear?.(sent);
         if (mayBeAccessChange(error)) void auth.refresh();
         setRefusal(refusalOf(error, words.unclear.close));
       }
@@ -234,7 +237,7 @@ export function CloseOpportunityDialog({ lead, opportunityId, reason: remembered
       try {
         const outcome = await closeOpportunity.mutateAsync({ lead, opportunityId, reason: reason.trim() });
         closeOpportunity.reset();
-        toast.show(outcome === "closed" ? words.half.done : words.half.alreadyClosed);
+        toast.show(outcome === "closed" ? words.half.done : outcome === "sold" ? words.half.alreadySold : words.half.alreadyClosed);
         onClose();
       } catch (error) {
         closeOpportunity.reset();

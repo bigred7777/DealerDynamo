@@ -310,6 +310,42 @@ describe("Lead page", () => {
     expect(stored(app).assignedUserId).toBe(morgan.userId);
   });
 
+  // Task 13 review m2: after the inline Reload, focus goes to the button pressed when it is still offered, else the Status heading.
+  it("After_the_inline_Reload_focus_returns_to_Mark_as_working_when_it_is_still_offered", async () => {
+    const user = userEvent.setup();
+    const app = await open({ lead: leadDetail({ status: "New" }), work: { people: { [storeKey]: [me, morgan] } } });
+    changedBySomeoneElse(app, { assignedUserId: morgan.userId, assignedUserDisplayName: morgan.displayName });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Mark as working" }));
+    await user.click(within(await within(leadPanel()).findByRole("alert")).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(leadPanel()).getByRole("button", { name: "Mark as working" })).toHaveFocus();
+    });
+  });
+
+  it("After_the_inline_Reload_focus_goes_to_the_Status_heading_when_the_move_is_gone", async () => {
+    const user = userEvent.setup();
+    const app = await open({ lead: leadDetail({ status: "New" }) });
+    changedBySomeoneElse(app, { status: "Working" });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Mark as working" }));
+    await user.click(within(await within(leadPanel()).findByRole("alert")).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(statusHeading()).toHaveFocus();
+    });
+    expect(within(leadPanel()).queryByRole("button", { name: "Mark as working" })).not.toBeInTheDocument();
+  });
+
+  // Task 13 review m3: the Converted dialog's sentence follows the opportunity.
+  it.each([
+    { what: "an open opportunity", opportunities: undefined, lead: leadDetail(), says: "This cannot be undone. Its follow-up steps stop. Its opportunity stays open until the deal is booked." },
+    { what: "a sold opportunity", opportunities: [opportunityDetail({ stage: "Sold" })], lead: leadDetail(), says: "This cannot be undone. Its follow-up steps stop. Its opportunity is already sold." },
+    { what: "no opportunity", opportunities: [], lead: leadDetail({ type: "Service" }), says: "This cannot be undone. Its follow-up steps stop." },
+  ])("The Converted dialog for a lead with $what says the right thing", async ({ opportunities, lead, says }) => {
+    const user = userEvent.setup();
+    await open(opportunities === undefined ? { lead } : { lead, opportunities });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Mark as converted" }));
+    expect(dialog()).toHaveAccessibleDescription(says);
+  });
+
   it("Converted_shows_the_help_text_and_asks_first", async () => {
     const user = userEvent.setup();
     const app = await open();
@@ -530,6 +566,41 @@ describe("Lead page", () => {
     await noAxeViolations();
   });
 
+  // Task 13 review m6a: an unclear close that did close: "Close the opportunity" still has the typed reason (memory only).
+  it("After_an_unclear_close_that_did_close_Close_the_opportunity_keeps_the_typed_reason", async () => {
+    const user = userEvent.setup();
+    const app = await open();
+    await openClose(user);
+    await user.type(within(dialog()).getByRole("textbox", { name: /^Reason/ }), "Moved away");
+    // The lead's change is made, but its answer is a gateway's 502.
+    app.crm.state.leads.refuse.changeLeadStatus = { status: 502, slug: "bad-gateway", title: "Bad gateway." };
+    Object.assign(stored(app), { status: "Lost", rowVersion: "AAAAAAAAZZ7=" });
+    await user.click(within(dialog()).getByRole("button", { name: "Close the lead" }));
+    expect(await within(dialog()).findByRole("alert")).toHaveTextContent("We could not tell whether the lead was closed.");
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+    const retry = await within(leadPanel()).findByRole("button", { name: "Close the opportunity" });
+    await user.click(retry);
+    expect(within(dialog()).getByRole("textbox", { name: /^Reason/ })).toHaveValue("Moved away");
+  });
+
+  // Task 13 review m6b: a deal was booked while the lead was being closed.
+  it("A_close_that_finds_the_opportunity_sold_meanwhile_says_so", async () => {
+    const user = userEvent.setup();
+    const app = await open();
+    await openClose(user);
+    await user.type(within(dialog()).getByRole("textbox", { name: /^Reason/ }), "Moved away");
+    const opportunity = app.crm.state.leads.opportunities[0];
+    if (opportunity !== undefined) Object.assign(opportunity, { stage: "Sold", rowVersion: "AAAAAAAAZZ8=" });
+    await user.click(within(dialog()).getByRole("button", { name: "Close the lead" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(await within(leadPanel()).findByText("The lead is marked lost, but its opportunity was sold meanwhile.")).toBeInTheDocument();
+    expect(leadPanel()).toHaveTextContent("The sale stands and nothing else was changed. Tell a manager if this lead should not have been closed.");
+    expect(requestsOf(app, "changeOpportunityStage")).toHaveLength(0);
+    await noAxeViolations();
+  });
+
   it("A_428_says_reload_in_plain_words", async () => {
     const user = userEvent.setup();
     const app = await open();
@@ -716,6 +787,96 @@ describe("Lead page", () => {
     expect(stored(app).bdcUserId).toBe(morgan.userId);
   });
 
+  // Task 13 review I2: a colleague's reassignment survives my Reload when I changed only the BDC agent.
+  it("A_stale_assign_keeps_the_colleague_s_salesperson_when_only_the_BDC_agent_was_changed", async () => {
+    const user = userEvent.setup();
+    const app = await open({ stores: [manager], work: { people: { [storeKey]: [me, morgan, riley] } } });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+    await user.selectOptions(within(dialog()).getByRole("combobox", { name: "BDC agent" }), morgan.userId);
+    changedBySomeoneElse(app, { assignedUserId: riley.userId, assignedUserDisplayName: riley.displayName });
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    const alert = await within(dialog()).findByRole("alert");
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(dialog()).getByRole("combobox", { name: /^Salesperson/ })).toHaveValue(riley.userId);
+    });
+    expect(within(dialog()).getByRole("combobox", { name: "BDC agent" })).toHaveValue(morgan.userId);
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "assignLead")[1]?.body).toEqual({ userId: riley.userId, bdcUserId: morgan.userId });
+    expect(stored(app).assignedUserId).toBe(riley.userId);
+    expect(stored(app).bdcUserId).toBe(morgan.userId);
+  });
+
+  // Task 13 review m1: both changed the salesperson: mine stays, a line names theirs.
+  it("A_salesperson_both_changed_keeps_mine_and_names_the_colleague_s", async () => {
+    const user = userEvent.setup();
+    const app = await open({ stores: [manager], work: { people: { [storeKey]: [me, morgan, riley] } } });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+    await user.selectOptions(within(dialog()).getByRole("combobox", { name: /^Salesperson/ }), morgan.userId);
+    changedBySomeoneElse(app, { assignedUserId: riley.userId, assignedUserDisplayName: riley.displayName });
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await user.click(within(await within(dialog()).findByRole("alert")).getByRole("button", { name: "Reload" }));
+    const salesperson = within(dialog()).getByRole("combobox", { name: /^Salesperson/ });
+    await waitFor(() => {
+      expect(salesperson).toHaveAccessibleDescription("Someone else changed this to Riley Placeholder. Save keeps yours.");
+    });
+    expect(salesperson).toHaveValue(morgan.userId);
+    await noAxeViolations();
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "assignLead")[1]?.body).toEqual({ userId: morgan.userId, bdcUserId: null });
+  });
+
+  // Task 13 review m2: the Assign dialog closes after the lead was closed meanwhile: its button is gone, focus goes to the panel heading.
+  it("An_assign_dialog_closed_after_the_lead_was_closed_meanwhile_puts_focus_on_the_lead_heading", async () => {
+    const user = userEvent.setup();
+    const app = await open({ stores: [manager], work: { people: { [storeKey]: [me, morgan, riley] } } });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+    await user.selectOptions(within(dialog()).getByRole("combobox", { name: /^Salesperson/ }), morgan.userId);
+    changedBySomeoneElse(app, { status: "Lost" });
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await user.click(within(await within(dialog()).findByRole("alert")).getByRole("button", { name: "Reload" }));
+    expect(await within(dialog()).findByText("This lead is now Lost. It can no longer be assigned here.")).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(within(leadPanel()).queryByRole("button", { name: /Assign|Reassign/ })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(leadPanel()).getByRole("heading", { level: 2, name: "Lead" })).toHaveFocus();
+    });
+  });
+
+  // Task 13 review m5: the people read fails.
+  it("When_the_people_cannot_be_read_the_assign_dialog_offers_Try_again_and_the_BDC_agent_reads_Name_unavailable", async () => {
+    const user = userEvent.setup();
+    const app = await open({
+      stores: [manager],
+      lead: leadDetail({ bdcUserId: morgan.userId }),
+      work: { people: { [storeKey]: [me, morgan] }, refuse: { listAssignablePeople: { status: 500, slug: "server-error", times: 50 } } },
+    });
+    await waitFor(() => {
+      expect(fact("BDC agent")).toHaveTextContent("Name unavailable");
+    });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+    const failed = await within(dialog()).findByRole("heading", { name: "The people at Example Motors could not be loaded" });
+    expect(failed).toBeInTheDocument();
+    await noAxeViolations();
+    Reflect.deleteProperty(app.crm.state.work.refuse, "listAssignablePeople");
+    const held = app.crm.hold("GET", "/api/crm/assignable-people");
+    await user.click(within(dialog()).getByRole("button", { name: "Try again" }));
+    await held.arrived;
+    expect(await within(dialog()).findByRole("status", { name: "Loading the people at Example Motors" })).toBeInTheDocument();
+    held.release();
+    expect(await within(dialog()).findByRole("combobox", { name: /^Salesperson/ })).toBeInTheDocument();
+    expect(app.crm.workRequests.filter((r) => r.operation === "listAssignablePeople").length).toBeGreaterThanOrEqual(2);
+  });
+
   it("Assign_400_userId_names_the_person_and_reads_the_people_again", async () => {
     const user = userEvent.setup();
     const app = await open({ stores: [manager], work: { people: { [storeKey]: [me, morgan] } } });
@@ -801,9 +962,53 @@ describe("Lead page", () => {
       expect(fact("Stage")).toHaveTextContent("Showed");
     });
     expect(within(within(leadPanel()).getByRole("combobox", { name: "Move forward to" })).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Choose a stage",
       "Demo",
       "Write-up",
     ]);
+  });
+
+  // Task 13 review m4 and m2: a chosen stage someone else passed is cleared, a new choice is required, and focus goes to the choice.
+  it("A_chosen_stage_someone_else_passed_is_cleared_and_must_be_chosen_again", async () => {
+    const user = userEvent.setup();
+    const app = await open();
+    await user.selectOptions(within(leadPanel()).getByRole("combobox", { name: "Move forward to" }), "Showed");
+    const opportunity = app.crm.state.leads.opportunities[0];
+    if (opportunity !== undefined) Object.assign(opportunity, { stage: "Demo", rowVersion: "AAAAAAAAZZ3=" });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Move" }));
+    await user.click(within(await within(leadPanel()).findByRole("alert")).getByRole("button", { name: "Reload" }));
+    const select = await within(leadPanel()).findByRole("combobox", { name: "Move forward to" });
+    await waitFor(() => {
+      expect(select).toHaveValue("");
+    });
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a stage", "Write-up"]);
+    expect(select).toHaveAccessibleDescription("The opportunity is now Demo. Choose again. A stage cannot be moved back.");
+    await waitFor(() => {
+      expect(select).toHaveFocus();
+    });
+    await noAxeViolations();
+    await user.click(within(leadPanel()).getByRole("button", { name: "Move" }));
+    expect(await within(leadPanel()).findByText("Choose the stage to move to.")).toBeInTheDocument();
+    expect(select).toHaveFocus();
+    expect(requestsOf(app, "changeOpportunityStage")).toHaveLength(1);
+    await user.selectOptions(select, "Write-up");
+    await user.click(within(leadPanel()).getByRole("button", { name: "Move" }));
+    await waitFor(() => {
+      expect(requestsOf(app, "changeOpportunityStage")[1]?.body).toEqual({ stage: "WriteUp" });
+    });
+  });
+
+  it("After_a_stage_Reload_with_no_stage_left_focus_goes_to_the_Opportunity_heading", async () => {
+    const user = userEvent.setup();
+    const app = await open();
+    const opportunity = app.crm.state.leads.opportunities[0];
+    if (opportunity !== undefined) Object.assign(opportunity, { stage: "WriteUp", rowVersion: "AAAAAAAAZZ3=" });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Move" }));
+    await user.click(within(await within(leadPanel()).findByRole("alert")).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(leadPanel()).getByRole("heading", { name: "Opportunity" })).toHaveFocus();
+    });
+    expect(within(leadPanel()).queryByRole("combobox", { name: "Move forward to" })).not.toBeInTheDocument();
   });
 
   it("After_a_logged_call_the_next_status_change_sends_the_new_version", async () => {

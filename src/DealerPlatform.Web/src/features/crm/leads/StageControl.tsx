@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -39,13 +39,23 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectRef = useRef<HTMLSelectElement>(null);
-  const [chosen, setChosen] = useState<OpportunityStage | undefined>(undefined);
+  // undefined: the first later stage is offered; "": a new choice is required (after a re-read, Task 13 review m4).
+  const [chosen, setChosen] = useState<OpportunityStage | "" | undefined>(undefined);
+  const [choiceError, setChoiceError] = useState<string | undefined>(undefined);
+  // After a Reload: focus the stage choice if it is still offered, else the heading (Task 13 review m2).
+  const focusAfterReload = useRef(false);
   const [refusal, setRefusal] = useState<{ title: string; line?: string | undefined; stale?: boolean | undefined } | undefined>(undefined);
   const stage = detail?.stage ?? view?.stage;
   const later = stage === undefined || !canMove ? [] : forwardStages(stage);
-  const value = chosen !== undefined && later.includes(chosen) ? chosen : later[0];
+  // A choice that is no longer ahead (someone else moved the opportunity) is cleared, never swapped for another stage.
+  const value = chosen === undefined ? later[0] : chosen !== "" && later.includes(chosen) ? chosen : "";
+  const offered = later.length > 0 && stage !== undefined && isOpenStage(stage);
 
-
+  useEffect(() => {
+    if (!focusAfterReload.current) return;
+    focusAfterReload.current = false;
+    (selectRef.current ?? headingRef.current)?.focus();
+  });
 
   if (view === undefined) {
     return (
@@ -64,12 +74,21 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
         queryClient.invalidateQueries({ queryKey: crmKeys.opportunity(view.id) }),
         queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) }),
       ]);
+      setChosen("");
+      setChoiceError(undefined);
+      focusAfterReload.current = true;
       setRefusal(undefined);
     });
 
   const submit = () =>
     void runOnce(async () => {
       if (detail === undefined || value === undefined) return;
+      if (value === "") {
+        setChoiceError(words.chooseStageError);
+        selectRef.current?.focus();
+        return;
+      }
+      setChoiceError(undefined);
       setRefusal(undefined);
       try {
         await move.mutateAsync({ opportunity: detail, stage: value });
@@ -87,6 +106,7 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
         }
         void queryClient.invalidateQueries({ queryKey: crmKeys.opportunity(view.id) });
         if (error instanceof ApiError && error.status === 409) {
+          setChosen("");
           setRefusal({ title: words.opportunityMoved });
           return;
         }
@@ -117,16 +137,22 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
           {refusal.line !== undefined && <p>{refusal.line}</p>}
         </Banner>
       )}
-      {value !== undefined && stage !== undefined && isOpenStage(stage) && (
+      {offered && value !== undefined && (
         <div className={styles.move}>
-          <Field label={words.moveTo} help={words.noBack}>
+          <Field
+            label={words.moveTo}
+            help={value === "" ? `${words.stageNow(words.stageName[stage])} ${words.noBack}` : words.noBack}
+            error={choiceError}
+          >
             <Select
               ref={selectRef}
               value={value}
               onChange={(event) => {
-                setChosen(event.target.value as OpportunityStage);
+                setChosen(event.target.value as OpportunityStage | "");
+                setChoiceError(undefined);
               }}
             >
+              {value === "" && <option value="">{words.chooseStage}</option>}
               {later.map((next) => (
                 <option key={next} value={next}>
                   {words.stageName[next]}

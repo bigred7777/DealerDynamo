@@ -388,6 +388,75 @@ describe("CustomerDetails", () => {
     await noAxeViolations();
   });
 
+  // Task 13 review I3: no answer, or any 5xx but the API's own "unavailable", may have saved; a 503 service-unavailable or a 4xx did not.
+  const outcomes = [
+    { what: "500 server-error", failure: { status: 500, slug: "server-error", title: "x", times: 1 }, unclear: true },
+    { what: "502 from a proxy", failure: { status: 502, slug: "bad-gateway", title: "x", times: 1 }, unclear: true },
+    { what: "504 from a proxy", failure: { status: 504, slug: "gateway-timeout", title: "x", times: 1 }, unclear: true },
+    { what: "no answer", failure: { status: 0, slug: "", title: "", times: 1, network: true }, unclear: true },
+    { what: "503 service-unavailable", failure: { status: 503, slug: "service-unavailable", title: "x", times: 1 }, unclear: false },
+    { what: "429", failure: { status: 429, slug: "too-many-requests", title: "Too many requests.", times: 1 }, unclear: false },
+  ];
+
+  async function sayOutcome(app: ReturnType<typeof renderCrmArea>, reads: number, unclear: boolean, notSaved: string) {
+    const alert = await within(dialog()).findByRole("alert");
+    if (unclear) {
+      expect(alert).toHaveTextContent(/We could not tell whether the (change|profile) was saved\./);
+      expect(alert).toHaveTextContent("The customer was read again. Check it before you try again.");
+      expect(alert).not.toHaveTextContent(notSaved);
+      await waitFor(() => {
+        expect(app.crm.customerRequests.filter((r) => r.method === "GET").length).toBeGreaterThan(reads);
+      });
+    } else {
+      expect(alert).toHaveTextContent(notSaved);
+      expect(alert).not.toHaveTextContent("We could not tell");
+    }
+    await noAxeViolations();
+  }
+
+  it.each(outcomes)("Profile save with $what says what is known", async ({ failure, unclear }) => {
+    const user = userEvent.setup();
+    const app = await openDetails();
+    app.crm.state.customers.failing[`PATCH /api/customers/${id}`] = { ...failure };
+    await user.click(within(section("Profile")).getByRole("button", { name: "Edit profile" }));
+    await user.type(within(dialog()).getByRole("textbox", { name: "First name" }), "x");
+    const reads = app.crm.customerRequests.filter((r) => r.method === "GET").length;
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await sayOutcome(app, reads, unclear, "The profile was not saved.");
+    if (unclear) expect(within(dialog()).getByRole("alert")).toHaveTextContent("We could not tell whether the profile was saved.");
+  });
+
+  it.each(outcomes)("Adding a phone with $what says what is known", async ({ failure, unclear }) => {
+    const user = userEvent.setup();
+    const app = await openDetails();
+    app.crm.state.customers.failing[`POST /api/customers/${id}/phones`] = { ...failure };
+    await user.click(within(section("Phone numbers")).getByRole("button", { name: "Add a phone number" }));
+    await user.type(within(dialog()).getByRole("textbox", { name: /Phone number/ }), "(555) 010-0055");
+    const reads = app.crm.customerRequests.filter((r) => r.method === "GET").length;
+    await user.click(within(dialog()).getByRole("button", { name: "Add" }));
+    await sayOutcome(app, reads, unclear, "It was not added.");
+  });
+
+  it.each(outcomes.slice(0, 4))("Removing a phone with $what says we could not tell", async ({ failure }) => {
+    const user = userEvent.setup();
+    const app = await openDetails();
+    app.crm.state.customers.failing[`DELETE /api/customers/${id}/phones/${withConsents().phones[1]?.id ?? ""}`] = { ...failure };
+    await user.click(within(point("(555) 010-0002")).getByRole("button", { name: "Remove" }));
+    const reads = app.crm.customerRequests.filter((r) => r.method === "GET").length;
+    await user.click(within(dialog()).getByRole("button", { name: "Remove" }));
+    await sayOutcome(app, reads, true, "It was not removed.");
+  });
+
+  it.each(outcomes.slice(0, 4))("Clearing a bounce with $what says we could not tell", async ({ failure }) => {
+    const user = userEvent.setup();
+    const app = await openDetails();
+    app.crm.state.customers.failing[`DELETE /api/customers/${id}/emails/${withConsents().emails[0]?.id ?? ""}/undeliverable`] = { ...failure };
+    await user.click(within(point("customer1@example.com")).getByRole("button", { name: "Clear the bounce" }));
+    const reads = app.crm.customerRequests.filter((r) => r.method === "GET").length;
+    await user.click(within(dialog()).getByRole("button", { name: "Clear the bounce" }));
+    await sayOutcome(app, reads, true, "The bounce was not cleared.");
+  });
+
   it("Primary_store_choices_keep_the_current_store_and_offer_none", async () => {
     const user = userEvent.setup();
     const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: salespersonCodes });

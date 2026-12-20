@@ -1,10 +1,12 @@
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type SubmitEvent } from "react";
 import { ApiError } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
 import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Checkbox, Dialog, Field, Select, TextInput } from "../../../ui";
-import { crmErrorMessage } from "../crmProblems";
+import { crmKeys } from "../crmKeys";
+import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
 import { contactLabels, emailKey, phoneKey, type ContactLabel } from "./customerForm";
 import { customerWords } from "./customerWords";
 import { useAddEmail, useAddPhone, useClearBounce, useRemovePoint } from "./customerWrites";
@@ -12,12 +14,26 @@ import styles from "./customers.module.css";
 
 const words = customerWords.points;
 
-/** A refusal's words for a contact point write: a 404 or 409 is about the point, the rest as every CRM screen says it. */
-function refusalOf(error: unknown, auth: { refresh: () => Promise<void> }): string {
-  if (error instanceof ApiError && error.status === 404) return words.gone;
-  if (error instanceof ApiError && error.status === 409) return words.changedMeanwhile;
+/** What a dialog says when its write did not go through: the line, and whether it may have gone through after all. */
+interface Refused {
+  line: string;
+  unclear?: boolean | undefined;
+}
+
+/**
+ * A refusal's words for a contact point write: a 404 or 409 is about the point, the rest as every CRM screen says it. No answer, or a
+ * 5xx that is not the API's own "unavailable", may have been saved (Task 13 review I3): the customer is read again and the person is
+ * asked to check it first.
+ */
+function refusalOf(error: unknown, auth: { refresh: () => Promise<void> }, queryClient: QueryClient, customerId: string): Refused {
+  if (isUnclearOutcome(error)) {
+    void queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) });
+    return { line: words.unclear.next, unclear: true };
+  }
+  if (error instanceof ApiError && error.status === 404) return { line: words.gone };
+  if (error instanceof ApiError && error.status === 409) return { line: words.changedMeanwhile };
   if (error instanceof ApiError && error.status === 403) void auth.refresh();
-  return crmErrorMessage(error);
+  return { line: crmErrorMessage(error) };
 }
 
 /** Adds a phone number or an email address, with its label and whether it becomes the primary one. */
@@ -27,6 +43,7 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
   const addPhone = useAddPhone();
   const add = phone ? addPhone : addEmail;
   const auth = useAuth();
+  const queryClient = useQueryClient();
   const runOnce = useSingleFlight();
   const formId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -34,7 +51,7 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
   const [label, setLabel] = useState<ContactLabel>(phone ? "Mobile" : "Other");
   const [primary, setPrimary] = useState(false);
   const [fieldError, setFieldError] = useState<string | undefined>(undefined);
-  const [refusal, setRefusal] = useState<string | undefined>(undefined);
+  const [refusal, setRefusal] = useState<Refused | undefined>(undefined);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -58,10 +75,10 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
           return;
         }
         if (error instanceof ApiError && error.status === 409) {
-          setRefusal(phone ? words.hasPhone : words.hasEmail);
+          setRefusal({ line: phone ? words.hasPhone : words.hasEmail });
           return;
         }
-        setRefusal(refusalOf(error, auth));
+        setRefusal(refusalOf(error, auth, queryClient, customerId));
       }
     });
   };
@@ -73,7 +90,7 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
       busy={add.isPending}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={add.isPending}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={add.isPending ? true : undefined}>
             {words.cancel}
           </Button>
           <Button variant="primary" type="submit" form={formId} busy={add.isPending}>
@@ -84,8 +101,8 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
     >
       <form id={formId} className={styles.dialogForm} noValidate onSubmit={submit}>
         {refusal !== undefined && (
-          <Banner tone="bad" title={words.notAdded}>
-            <p>{refusal}</p>
+          <Banner tone="bad" title={refusal.unclear === true ? words.unclear.title : words.notAdded}>
+            <p>{refusal.line}</p>
           </Banner>
         )}
         <Field label={phone ? words.phoneField : words.emailField} required error={fieldError}>
@@ -140,8 +157,9 @@ export interface RemovePointDialogProps {
 export function RemovePointDialog({ customerId, point, pointId, shown, primary, onClose, returnFocusTo }: RemovePointDialogProps) {
   const remove = useRemovePoint();
   const auth = useAuth();
+  const queryClient = useQueryClient();
   const runOnce = useSingleFlight();
-  const [refusal, setRefusal] = useState<string | undefined>(undefined);
+  const [refusal, setRefusal] = useState<Refused | undefined>(undefined);
   const confirm = () =>
     runOnce(async () => {
       setRefusal(undefined);
@@ -150,7 +168,7 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
         onClose();
       } catch (error) {
         if (isSessionEnded(error)) return;
-        setRefusal(refusalOf(error, auth));
+        setRefusal(refusalOf(error, auth, queryClient, customerId));
       }
     });
   return (
@@ -162,7 +180,7 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
       returnFocusTo={returnFocusTo}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={remove.isPending}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={remove.isPending ? true : undefined}>
             {words.cancel}
           </Button>
           <Button variant="danger" busy={remove.isPending} onClick={() => void confirm()}>
@@ -172,8 +190,8 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
       }
     >
       {refusal !== undefined && (
-        <Banner tone="bad" title={words.notRemoved}>
-          <p>{refusal}</p>
+        <Banner tone="bad" title={refusal.unclear === true ? words.unclear.title : words.notRemoved}>
+          <p>{refusal.line}</p>
         </Banner>
       )}
     </Dialog>
@@ -195,8 +213,9 @@ export function ClearBounceDialog({
 }) {
   const clear = useClearBounce();
   const auth = useAuth();
+  const queryClient = useQueryClient();
   const runOnce = useSingleFlight();
-  const [refusal, setRefusal] = useState<string | undefined>(undefined);
+  const [refusal, setRefusal] = useState<Refused | undefined>(undefined);
   const confirm = () =>
     runOnce(async () => {
       setRefusal(undefined);
@@ -205,7 +224,7 @@ export function ClearBounceDialog({
         onClose();
       } catch (error) {
         if (isSessionEnded(error)) return;
-        setRefusal(refusalOf(error, auth));
+        setRefusal(refusalOf(error, auth, queryClient, customerId));
       }
     });
   return (
@@ -217,7 +236,7 @@ export function ClearBounceDialog({
       returnFocusTo={returnFocusTo}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={clear.isPending}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={clear.isPending ? true : undefined}>
             {words.cancel}
           </Button>
           <Button variant="primary" busy={clear.isPending} onClick={() => void confirm()}>
@@ -227,8 +246,8 @@ export function ClearBounceDialog({
       }
     >
       {refusal !== undefined && (
-        <Banner tone="bad" title={words.notCleared}>
-          <p>{refusal}</p>
+        <Banner tone="bad" title={refusal.unclear === true ? words.unclear.title : words.notCleared}>
+          <p>{refusal.line}</p>
         </Banner>
       )}
     </Dialog>

@@ -65,12 +65,15 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
   const headingRef = useRef<HTMLHeadingElement>(null);
   const halfRef = useRef<HTMLButtonElement>(null);
   const convertRef = useRef<HTMLButtonElement>(null);
+  const workRef = useRef<HTMLButtonElement>(null);
+  // Set when a close found the opportunity sold meanwhile (Task 13 review m6): said until the page is left.
+  const [soldMeanwhile, setSoldMeanwhile] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [open, setOpen] = useState<"converted" | "close" | "opportunity" | undefined>(undefined);
   // The reason typed when the lead was closed, in memory only, for "Close the opportunity" (never stored, never in the address).
   const [reason, setReason] = useState("");
   // Where focus goes once the page shows the change (its buttons change): the Status heading, or "Close the opportunity".
-  const pendingFocus = useRef<"heading" | "half" | undefined>(undefined);
+  const pendingFocus = useRef<"heading" | "half" | "action" | undefined>(undefined);
 
   const moves = canWork ? leadTransitions(lead.status) : [];
   const sold = opportunity.known && opportunity.id !== undefined && opportunity.sold;
@@ -79,8 +82,19 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
   const offerClose = moves.includes("Lost") && opportunity.known && !sold;
   const half = (lead.status === "Lost" || lead.status === "Bad") && opportunity.known && opportunity.id !== undefined && opportunity.open;
 
+  // The version a Reload read: focus waits until the page shows it (the cache's update can render after the Banner goes).
+  const reloadedVersion = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const target = pendingFocus.current === "half" ? halfRef.current : pendingFocus.current === "heading" ? headingRef.current : null;
+    if (pendingFocus.current === "action" && lead.rowVersion !== reloadedVersion.current) return;
+    // "action": after a Reload, the button that was pressed if it is still offered, else the heading (Task 13 review m2).
+    const target =
+      pendingFocus.current === "half"
+        ? halfRef.current
+        : pendingFocus.current === "heading"
+          ? headingRef.current
+          : pendingFocus.current === "action"
+            ? (workRef.current ?? headingRef.current)
+            : null;
     if (target === null) return;
     pendingFocus.current = undefined;
     target.focus();
@@ -92,6 +106,8 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
         const fresh = await readLead(lead.id);
         queryClient.setQueryData(crmKeys.lead(lead.id), fresh);
         void queryClient.invalidateQueries({ queryKey: crmKeys.customer(lead.customerId) });
+        reloadedVersion.current = fresh.rowVersion;
+        pendingFocus.current = "action";
         setRefusal(undefined);
       } catch (error) {
         setRefusal(refusalOf(error, words.unclear.status));
@@ -126,6 +142,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
   const wantHalf = useRef(false);
   const afterClose = (outcome: OpportunityOutcome, typed: string) => {
     setReason(typed);
+    setSoldMeanwhile(outcome === "sold");
     wantHalf.current = outcome === "failed" || outcome === "unclear";
     if (wantHalf.current) pendingFocus.current = "half";
   };
@@ -149,6 +166,11 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
           {refusal.line !== undefined && <p>{refusal.line}</p>}
         </Banner>
       )}
+      {soldMeanwhile && (
+        <Banner tone="warn" title={words.soldMeanwhile.title}>
+          <p>{words.soldMeanwhile.line}</p>
+        </Banner>
+      )}
       {half && (
         <Banner tone="warn" title={words.half.title}>
           <p>{words.half.line}</p>
@@ -169,7 +191,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
         <div className={styles.actions}>
           {offerWorking && (
             <span className={styles.withHelp}>
-              <Button variant="secondary" busy={change.isPending} aria-describedby={lead.status === "Duplicate" ? helpId : undefined} onClick={work}>
+              <Button ref={workRef} variant="secondary" busy={change.isPending} aria-describedby={lead.status === "Duplicate" ? helpId : undefined} onClick={work}>
                 {lead.status === "Duplicate" ? words.workAfterAll : words.markWorking}
               </Button>
               {lead.status === "Duplicate" && (
@@ -213,6 +235,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
       {open === "converted" && (
         <ConvertedDialog
           lead={lead}
+          opportunity={!opportunity.known || opportunity.id === undefined ? "none" : opportunity.sold ? "sold" : "open"}
           onClose={(done) => {
             setOpen(undefined);
             if (done) pendingFocus.current = "heading";
@@ -225,6 +248,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
           lead={lead}
           opportunityId={opportunity.known && opportunity.id !== undefined && opportunity.open ? opportunity.id : undefined}
           onClosed={afterClose}
+          onUnclear={setReason}
           onClose={() => {
             setOpen(undefined);
           }}
@@ -253,10 +277,13 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
 /** "Mark this lead converted?": it cannot be undone; the opportunity stays open until the deal is booked. Keeps the version it opened with. */
 function ConvertedDialog({
   lead: opened,
+  opportunity,
   onClose,
   returnFocusTo,
 }: {
   lead: LeadDetail;
+  /** What the sentence about the opportunity says (Task 13 review m3): open, already sold, or nothing (none, or not known here). */
+  opportunity: "open" | "sold" | "none";
   onClose: (done: boolean) => void;
   returnFocusTo: () => HTMLElement | null | undefined;
 }) {
@@ -310,7 +337,11 @@ function ConvertedDialog({
   return (
     <Dialog
       title={words.converted.title}
-      description={words.converted.text}
+      description={
+        opportunity === "none"
+          ? words.converted.text
+          : `${words.converted.text} ${opportunity === "sold" ? words.converted.opportunitySold : words.converted.opportunityOpen}`
+      }
       onClose={() => {
         onClose(false);
       }}

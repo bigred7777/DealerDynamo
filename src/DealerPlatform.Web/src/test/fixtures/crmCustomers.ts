@@ -112,6 +112,8 @@ export interface CustomerFailure {
   times: number;
   /** Extra problem members (field errors). */
   extra?: Record<string, unknown> | undefined;
+  /** No answer at all (the connection dropped): `status` and the rest are ignored. */
+  network?: boolean | undefined;
 }
 
 export interface CustomersState {
@@ -186,6 +188,7 @@ export function customerHandlers(state: CustomersState, requests: CustomerReques
     const failure = state.failing[`${request.method} ${url.pathname}`];
     if (failure !== undefined && failure.times > 0) {
       failure.times -= 1;
+      if (failure.network === true) return HttpResponse.error();
       return problemResponse(failure.status, failure.slug, failure.title, failure.extra);
     }
     return undefined;

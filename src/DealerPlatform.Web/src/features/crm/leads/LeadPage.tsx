@@ -76,6 +76,7 @@ function LeadRecordPage({ id }: { id: string }) {
   const people = useAssignablePeople(lead?.rooftopId ?? "", lead !== undefined && (lead.bdcUserId !== null || canAssign));
   const [assigning, setAssigning] = useState(false);
   const assignRef = useRef<HTMLButtonElement>(null);
+  const panelHeadingRef = useRef<HTMLHeadingElement>(null);
   const panelHeadingId = useId();
 
   // A 403 may mean the person lost lead.read a moment ago: read who they are again, once, so the guard can act on it.
@@ -152,11 +153,11 @@ function LeadRecordPage({ id }: { id: string }) {
       </CrmPageHeader>
       <div className={styles.layout}>
         <section aria-labelledby={panelHeadingId} className={styles.panel}>
-          <h2 id={panelHeadingId} className={styles.heading}>
+          <h2 id={panelHeadingId} ref={panelHeadingRef} tabIndex={-1} className={styles.heading}>
             {words.heading}
           </h2>
           <LeadStatusControl lead={lead} canWork={canWork} opportunity={opportunityState} />
-          <LeadFacts lead={lead} zone={zone} storeName={storeName} people={people.data} />
+          <LeadFacts lead={lead} zone={zone} storeName={storeName} people={people.data} peopleFailed={people.isError} />
           {canAssign && (
             <div className={styles.actions}>
               <Button
@@ -183,7 +184,8 @@ function LeadRecordPage({ id }: { id: string }) {
           onClose={() => {
             setAssigning(false);
           }}
-          returnFocusTo={() => assignRef.current}
+          // The Assign button can be gone (the lead was closed meanwhile): then the lead panel's heading (Task 13 review m2).
+          returnFocusTo={() => assignRef.current ?? panelHeadingRef.current}
         />
       )}
     </div>

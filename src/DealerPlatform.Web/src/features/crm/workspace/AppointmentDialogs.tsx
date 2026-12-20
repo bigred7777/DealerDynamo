@@ -109,6 +109,8 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const [reloading, setReloading] = useState(false);
   // After a Reload: the start someone else saved, when the person had typed their own (theirs is what Save sends).
   const [savedStart, setSavedStart] = useState<string | undefined>(undefined);
+  // After a Reload: the fields both people changed (the person's own value stays; a line says someone else changed it).
+  const [changedToo, setChangedToo] = useState<{ notes: boolean; person: string | undefined }>({ notes: false, person: undefined });
   const dayRef = useRef<HTMLInputElement>(null);
   const timeRef = useRef<HTMLInputElement>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
@@ -140,16 +142,27 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
         // person or notes is kept, never reverted); only what they changed themselves stays as typed.
         const freshOriginal = originalOf(fresh, zone);
         const freshValues = formValuesOf(fresh, freshOriginal, baseline.day);
-        setValues((typed) => {
-          const next = { ...freshValues };
-          for (const key of Object.keys(typed) as (keyof FormValues)[]) {
-            if (typed[key] !== baseline[key]) Object.assign(next, { [key]: typed[key] });
-          }
-          return next;
-        });
+        const next = { ...freshValues };
+        for (const key of Object.keys(values) as (keyof FormValues)[]) {
+          if (values[key] !== baseline[key]) Object.assign(next, { [key]: values[key] });
+        }
+        // Task 13 review I1: the start (day and time) is ONE field. If the person changed it and someone else moved it too, neither
+        // typed part is kept: both take the colleague's start, and the person chooses again if they still want to move it.
         const typedStart = values.day !== baseline.day || values.time !== baseline.time;
         const startMoved = freshValues.day !== baseline.day || freshValues.time !== baseline.time;
+        if (typedStart && startMoved) {
+          next.day = freshValues.day;
+          next.time = freshValues.time;
+        }
+        setValues(next);
         setSavedStart(typedStart && startMoved ? `${formatDayLong(freshValues.day)}, ${formatTimeOfDay(freshValues.time)}` : undefined);
+        // m1: a field both people changed keeps the person's own value, and a line under it says the colleague's (never the notes' text).
+        const both = (key: "notes" | "userId") =>
+          values[key] !== baseline[key] && freshValues[key] !== baseline[key] && values[key] !== freshValues[key];
+        setChangedToo({
+          notes: both("notes"),
+          person: both("userId") && fresh.userId != null ? (personName(fresh.userId) ?? fresh.userDisplayName ?? words.nameUnavailable) : undefined,
+        });
         setBaseline(freshValues);
         setOriginal(freshOriginal);
         setAppointment(fresh);
@@ -350,7 +363,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
                 ))}
               </Select>
             </Field>
-            <Field label={words.with} error={errors.userId}>
+            <Field label={words.with} error={errors.userId} help={changedToo.person === undefined ? undefined : words.changedPerson(changedToo.person)}>
               <PersonPicker
                 ref={userIdRef}
                 people={pickerPeople(listed)}
@@ -363,7 +376,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
                 }}
               />
             </Field>
-            <Field label={words.notes} error={errors.notes}>
+            <Field label={words.notes} error={errors.notes} help={changedToo.notes ? words.changedNotes : undefined}>
               <TextArea
                 ref={notesRef}
                 rows={3}

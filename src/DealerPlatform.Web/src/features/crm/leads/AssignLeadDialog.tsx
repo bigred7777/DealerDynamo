@@ -4,7 +4,7 @@ import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
 import { useSingleFlight } from "../../../app/useSingleFlight";
-import { Banner, Button, Dialog, Field, PersonPicker, Spinner, useToast } from "../../../ui";
+import { Banner, Button, Dialog, ErrorState, Field, PersonPicker, Spinner, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmKeys } from "../crmKeys";
 import { pickerPeople, useAssignablePeople } from "../crmPeople";
@@ -68,6 +68,8 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
   const [errors, setErrors] = useState<Partial<Record<keyof Choice, string>>>({});
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [reloading, setReloading] = useState(false);
+  // After a Reload: the people someone else chose in a field the person changed too (theirs stays; a line names the colleague's).
+  const [changedToo, setChangedToo] = useState<{ userId?: string | undefined; bdc?: string | undefined }>({});
   const userRef = useRef<HTMLSelectElement>(null);
   const bdcRef = useRef<HTMLSelectElement>(null);
   const listed = people.data ?? [];
@@ -82,10 +84,17 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
         void queryClient.invalidateQueries({ queryKey: crmKeys.customer(opened.customerId) });
         // What the person did not change here follows the lead as it is now (someone else's choice is kept, never reverted).
         const now = choiceOf(fresh);
-        setValues((typed) => ({
-          userId: samePerson(typed.userId, baseline.userId) ? now.userId : typed.userId,
-          bdc: samePerson(typed.bdc, baseline.bdc) ? now.bdc : typed.bdc,
-        }));
+        setValues({
+          userId: samePerson(values.userId, baseline.userId) ? now.userId : values.userId,
+          bdc: samePerson(values.bdc, baseline.bdc) ? now.bdc : values.bdc,
+        });
+        // m1: a field both people changed keeps the person's own choice; the line under it names the colleague's.
+        const both = (key: keyof Choice) => !samePerson(values[key], baseline[key]) && !samePerson(now[key], baseline[key]) && !samePerson(values[key], now[key]);
+        const nameNow = (id: string, sent: string | null) => (id === "" ? words.noBdc : (nameOf(id) ?? sent ?? leadWords.nameUnavailable));
+        setChangedToo({
+          userId: both("userId") ? nameNow(now.userId, fresh.assignedUserDisplayName) : undefined,
+          bdc: both("bdc") ? nameNow(now.bdc, null) : undefined,
+        });
         setBaseline(now);
         setLead(fresh);
         setRefusal(canAssignFrom(fresh.status) ? undefined : { title: words.cannotNow(leadWords.statusName[fresh.status]), final: true });
@@ -179,11 +188,20 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
           </Banner>
         )}
         {people.data === undefined ? (
-          <Spinner label={leadWords.loading} showLabel />
+          people.isError && !people.isFetching ? (
+            <ErrorState title={words.peopleFailed(storeName)} detail={crmErrorMessage(people.error)} onRetry={() => void people.refetch()} headingLevel={3} />
+          ) : (
+            <Spinner label={words.loadingPeople(storeName)} showLabel />
+          )
         ) : (
           !final && (
             <>
-              <Field label={words.salesperson} error={errors.userId} required>
+              <Field
+                label={words.salesperson}
+                error={errors.userId}
+                help={changedToo.userId === undefined ? undefined : words.changedToo(changedToo.userId)}
+                required
+              >
                 <PersonPicker
                   ref={userRef}
                   people={pickerPeople(listed)}
@@ -197,7 +215,7 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
                   }}
                 />
               </Field>
-              <Field label={words.bdc} error={errors.bdc}>
+              <Field label={words.bdc} error={errors.bdc} help={changedToo.bdc === undefined ? undefined : words.changedToo(changedToo.bdc)}>
                 <PersonPicker
                   ref={bdcRef}
                   people={pickerPeople(listed)}

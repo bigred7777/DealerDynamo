@@ -100,19 +100,21 @@ export function useMoveStage() {
 }
 
 /** What became of the lead's opportunity when the lead was closed. */
-export type OpportunityOutcome = "closed" | "none" | "already-closed" | "failed" | "unclear";
+export type OpportunityOutcome = "closed" | "none" | "already-closed" | "sold" | "failed" | "unclear";
 
 /**
  * Reads the opportunity now and marks it Lost with `reason`, with the version just read: the person asked for it to close with the
- * lead, so a stage another write moved it to in the meantime is not a reason to stop. Already Sold or Lost: nothing is sent.
+ * lead, so a stage another write moved it to in the meantime is not a reason to stop. Already Sold or Lost: nothing is sent ("sold"
+ * says a deal was booked meanwhile, Task 13 review m6).
  */
 async function closeOpportunity(
   api: AppMutationContext["api"],
   opportunityId: string,
   reason: string,
-): Promise<"closed" | "already-closed"> {
+): Promise<"closed" | "already-closed" | "sold"> {
   const read = await api.GET("/api/opportunities/{id}", { params: { path: { id: opportunityId } } });
   if (read.data === undefined || !read.response.ok) throw toApiError(read.response, read.error);
+  if (read.data.stage === "Sold") return "sold";
   if (!isOpenStage(read.data.stage)) return "already-closed";
   const { error, response } = await api.POST("/api/opportunities/{id}/stage", {
     params: { path: { id: opportunityId }, header: ifMatchFromRowVersion(read.data.rowVersion) },

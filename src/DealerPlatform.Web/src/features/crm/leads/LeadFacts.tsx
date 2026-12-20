@@ -14,6 +14,8 @@ export interface LeadFactsProps {
   storeName: string;
   /** The people who can be given leads at the lead's store, when read (for the BDC agent's name: the server sends none). */
   people: readonly AssignablePerson[] | undefined;
+  /** Whether reading those people failed (the BDC agent then reads "Name unavailable", not an empty value). */
+  peopleFailed?: boolean | undefined;
 }
 
 /**
@@ -21,12 +23,18 @@ export interface LeadFactsProps {
  * store's clock (measured from the release of a lead held while the account was paused, as the dashboard does), who it is assigned
  * to (names as the server sends them, "Name unavailable" included) and its BDC agent. Never an id, an address or a number.
  */
-export function LeadFacts({ lead, zone, storeName, people }: LeadFactsProps) {
+export function LeadFacts({ lead, zone, storeName, people, peopleFailed = false }: LeadFactsProps) {
   const { can } = useCrmArea();
   const vehicle = vehicleOf(lead);
   const clockFrom = lead.releasedAt ?? lead.receivedAt;
   const bdcName =
-    lead.bdcUserId === null || people === undefined ? undefined : (people.find((p) => same(p.userId, lead.bdcUserId))?.displayName ?? words.bdcGone);
+    lead.bdcUserId === null
+      ? undefined
+      : people === undefined
+        ? peopleFailed
+          ? words.nameUnavailable
+          : undefined
+        : (people.find((p) => same(p.userId, lead.bdcUserId))?.displayName ?? words.bdcGone);
   const assigned =
     lead.assignedUserId === null
       ? can("lead.assign", lead.rooftopId)

@@ -291,7 +291,9 @@ export const workspaceWords = {
     reminder:
       "Before the appointment the customer gets a reminder: a text if they agreed to texts, otherwise an email unless they asked not to get emails. An appointment booked too close to its start gets none.",
     newReminder: "The customer gets a new reminder for the new time, unless it is too close to the start.",
-    savedStart: (when: string) => `Someone else moved it to ${when}. Save keeps the time you chose.`,
+    savedStart: (when: string) => `Someone else moved it to ${when}. Choose the day and time again if you still want to move it.`,
+    changedPerson: (name: string) => `Someone else changed this to ${name}. Save keeps yours.`,
+    changedNotes: "Someone else changed the notes. Save keeps yours.",
     salesStage: (store: string) => `This moves the customer's open opportunity at ${store} to Appointment set.`,
     booked: "Appointment booked.",
     moved: "Appointment saved.",

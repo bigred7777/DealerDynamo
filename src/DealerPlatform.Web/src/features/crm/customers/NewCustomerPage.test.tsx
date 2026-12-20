@@ -7,6 +7,7 @@ import { renderCrmArea, type CrmAreaOptions } from "../../../test/crmArea";
 import { crmStore, crmStoreIds } from "../../../test/fixtures/crm";
 import { customerIdOf } from "../../../test/fixtures/crmCustomers";
 import { appSettled } from "../../../test/settled";
+import { crmWords } from "../crmWords";
 
 const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" });
 const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
@@ -192,7 +193,8 @@ describe("NewCustomerPage", () => {
     { status: 403, slug: "forbidden", words: "You no longer have access to this." },
     { status: 404, slug: "not-found", words: "You can no longer add customers at that store. Choose another store." },
     { status: 409, slug: "conflict", words: "This customer was not saved because something changed at the same time. Try again." },
-    { status: 500, slug: "server-error", words: "Something went wrong on our side. Try again in a few minutes." },
+    { status: 503, slug: "service-unavailable", words: crmWords.problems.busy },
+    { status: 429, slug: "too-many-requests", words: "Refused." },
   ])("A $status refusal says so and keeps what was typed", async ({ status, slug, words }) => {
     const user = userEvent.setup();
     const app = await openForm();
@@ -209,6 +211,27 @@ describe("NewCustomerPage", () => {
         expect(app.account.requests.filter((r) => r.path === "/api/me").length).toBeGreaterThanOrEqual(2);
       });
     }
+    await noAxeViolations();
+  });
+
+  // Task 13 review I3: no answer, or any 5xx but the API's own "unavailable", may have made the customer.
+  it.each([
+    { what: "500 server-error", failure: { status: 500, slug: "server-error", title: "x", times: 1 } },
+    { what: "502 from a proxy", failure: { status: 502, slug: "bad-gateway", title: "x", times: 1 } },
+    { what: "504 from a proxy", failure: { status: 504, slug: "gateway-timeout", title: "x", times: 1 } },
+    { what: "no answer", failure: { status: 0, slug: "", title: "", times: 1, network: true } },
+  ])("An unclear outcome says we could not tell and points to the search: $what", async ({ failure }) => {
+    const user = userEvent.setup();
+    const app = await openForm();
+    app.crm.state.customers.failing["POST /api/customers"] = failure;
+    await user.type(screen.getByRole("textbox", { name: "Last name" }), "Sample");
+    await user.click(save());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell whether the customer was saved.");
+    expect(alert).toHaveTextContent("Search for the customer before you try again, so they are not added twice.");
+    expect(alert).not.toHaveTextContent("was not saved");
+    expect(screen.getByRole("textbox", { name: "Last name" })).toHaveValue("Sample");
+    expect(app.location()).toBe("/crm/customers/new");
     await noAxeViolations();
   });
 

@@ -68,6 +68,10 @@ export const customerWords = {
     forbidden: "You no longer have access to this.",
     storeGone: "You can no longer add customers at that store. Choose another store.",
     conflict: "This customer was not saved because something changed at the same time. Try again.",
+    unclear: {
+      title: "We could not tell whether the customer was saved.",
+      next: "Search for the customer before you try again, so they are not added twice.",
+    },
   },
   fields: {
     companyRequired: "Enter the company name.",
@@ -154,6 +158,7 @@ export const customerWords = {
     clearText:
       "Only clear it when you know the address works now, for example after the customer fixed their mailbox. This clears it for every customer of your dealership with this address.",
     notCleared: "The bounce was not cleared.",
+    unclear: { title: "We could not tell whether the change was saved.", next: "The customer was read again. Check it before you try again." },
   },
   profile: {
     title: "Profile",
@@ -172,6 +177,7 @@ export const customerWords = {
     save: "Save",
     cancel: "Cancel",
     notSaved: "The profile was not saved.",
+    unclear: { title: "We could not tell whether the profile was saved.", next: "The customer was read again. Check it before you try again." },
     staleNext: "Reload to see the record as it is now. What you typed stays.",
     storeGone: "You can no longer choose that store. Choose another one.",
   },

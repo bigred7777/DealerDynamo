@@ -7,7 +7,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Dialog, Field, Select, TextInput } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmKeys } from "../crmKeys";
-import { crmErrorMessage } from "../crmProblems";
+import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
 import { companyMax, nameMax } from "./customerForm";
 import { profilePatch, type ProfileValues } from "./customerProfilePatch";
 import { etagOf, type CustomerRead, type CustomerRecord } from "./customerQueries";
@@ -159,6 +159,12 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
           setRefusal({ title: words.notSaved, line: error.status === 403 ? customerWords.create.forbidden : words.storeGone, stale: false });
           return;
         }
+        if (isUnclearOutcome(error)) {
+          // It may have been saved (Task 13 review I3): read the customer again; what was typed stays, and Save compares with it.
+          void queryClient.invalidateQueries({ queryKey: crmKeys.customer(id) });
+          setRefusal({ title: words.unclear.title, line: words.unclear.next, stale: false });
+          return;
+        }
         setRefusal({ title: words.notSaved, line: crmErrorMessage(error), stale: false });
       }
     });
@@ -177,7 +183,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
       busy={busy}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
             {words.cancel}
           </Button>
           <Button variant="primary" type="submit" form={formId} busy={update.isPending}>
