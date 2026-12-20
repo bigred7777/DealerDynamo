@@ -57,6 +57,8 @@ function offsetAt(instant: Date, zone: string): number {
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
+const dayMs = 24 * 60 * 60 * 1000;
+
 /** The store's calendar day at `now`, as "yyyy-MM-dd". */
 export function storeToday(now: Date, zone: string): string {
   const c = wallClock(now, zone);
@@ -109,6 +111,78 @@ export function formatDay(day: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (match === null) return "";
   return `${String(Number(match[3]))} ${months[Number(match[2]) - 1] ?? ""} ${match[1] ?? ""}`;
+}
+
+const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** The parts of a calendar day "yyyy-MM-dd", or undefined when it is not one (including 30 Feb). */
+function dayParts(day: string): { year: number; month: number; date: number } | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (match === null) return undefined;
+  const [year, month, date] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const check = new Date(Date.UTC(year, month - 1, date));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== date) return undefined;
+  return { year, month, date };
+}
+
+/** The hours and minutes of a time of day "HH:mm" (or "HH:mm:ss", as a time input can give), or undefined when it is not one. */
+function timeParts(time: string): { hour: number; minute: number } | undefined {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d(\.\d+)?)?$/.exec(time);
+  if (match === null) return undefined;
+  return { hour: Number(match[1]), minute: Number(match[2]) };
+}
+
+/**
+ * "Friday, 18 Dec 2026" for a calendar day carried as "yyyy-MM-dd" (a date input's value, the echo beside it); "" if it is not one.
+ * The weekday belongs to the day itself, so no zone is involved.
+ */
+export function formatDayLong(day: string): string {
+  const parts = dayParts(day);
+  if (parts === undefined) return "";
+  const weekday = weekdays[new Date(Date.UTC(parts.year, parts.month - 1, parts.date)).getUTCDay()] ?? "";
+  return `${weekday}, ${String(parts.date)} ${months[parts.month - 1] ?? ""} ${String(parts.year)}`;
+}
+
+/** "8:00 AM" for a time of day carried as "HH:mm" (a time input's value); "" if it is not one. */
+export function formatTimeOfDay(time: string): string {
+  const parts = timeParts(time);
+  if (parts === undefined) return "";
+  const hour12 = parts.hour % 12 === 0 ? 12 : parts.hour % 12;
+  return `${String(hour12)}:${pad(parts.minute)} ${parts.hour < 12 ? crmWords.time.am : crmWords.time.pm}`;
+}
+
+const sameWall = (instant: number, wall: number, zone: string) => {
+  const c = wallClock(new Date(instant), zone);
+  return Date.UTC(c.year, c.month - 1, c.day, c.hour, c.minute) === wall;
+};
+
+/**
+ * The instant (ISO, UTC) at which the store's clock in `zone` reads `time` ("HH:mm") on `day` ("yyyy-MM-dd"): what a task's due time or
+ * an appointment's start is sent as. Never built in the viewer's zone. On a daylight-saving change: a time the clocks skip (2:30 AM on
+ * the spring change) is taken forward by the gap (3:30 AM); a time that happens twice (1:30 AM on the autumn change) is the first of
+ * the two. "" if the day or the time is not one.
+ */
+export function storeInstant(day: string, time: string, zone: string): string {
+  const d = dayParts(day);
+  const t = timeParts(time);
+  if (d === undefined || t === undefined) return "";
+  const wall = Date.UTC(d.year, d.month - 1, d.date, t.hour, t.minute);
+  // The offsets a day either side: at most one change lies between them in any zone.
+  const before = wall - offsetAt(new Date(wall - dayMs), zone);
+  const after = wall - offsetAt(new Date(wall + dayMs), zone);
+  const fits = [before, after].filter((candidate) => sameWall(candidate, wall, zone));
+  // Both fit (no change, or a repeated hour): the earlier. None fits (a skipped hour): the clock before the change, read on, lands
+  // the same distance past it.
+  const instant = fits.length > 0 ? Math.min(...fits) : before;
+  return new Date(instant).toISOString();
+}
+
+/** The store's day ("yyyy-MM-dd") and time ("HH:mm") at `instant` in `zone`, to fill a date and a time input; undefined if not a date. */
+export function storeDayAndTime(instant: string, zone: string): { day: string; time: string } | undefined {
+  const date = new Date(instant);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const c = wallClock(date, zone);
+  return { day: `${String(c.year)}-${pad(c.month)}-${pad(c.day)}`, time: `${pad(c.hour)}:${pad(c.minute)}` };
 }
 
 /** A fixed, recent instant to name zones at (a zone's history can give it another name decades ago; the generic name ignores DST). */

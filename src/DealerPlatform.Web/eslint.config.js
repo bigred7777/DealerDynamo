@@ -246,12 +246,14 @@ export default tseslint.config(
     // finish" from it, and a view as the dealer counts its time left and stops at its end: they read it only from the injected clock
     // (`now`, or the view's `ViewAsClock`), so tests can fix it and nothing quietly depends on the real date. A page's default clock is
     // the one marked exception. Chat (src/features/chat) groups messages by day and labels times from the injected `now` too.
+    // The UI primitives (src/ui) never read the clock at all: a date or time input is given its days by the page.
     files: [
       "src/features/limits/**/*.{ts,tsx}",
       "src/features/onboarding/**/*.{ts,tsx}",
       "src/features/viewas/**/*.{ts,tsx}",
       "src/features/chat/**/*.{ts,tsx}",
       "src/features/crm/**/*.{ts,tsx}",
+      "src/ui/**/*.{ts,tsx}",
     ],
     rules: {
       "no-restricted-syntax": [

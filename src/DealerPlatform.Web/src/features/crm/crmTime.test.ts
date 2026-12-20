@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { formatDay, formatStoreDate, formatStoreDateTime, formatStoreTime, isKnownZone, storeDayRange, storeToday, waitedFor, zoneName } from "./crmTime";
+import {
+  formatDay,
+  formatDayLong,
+  formatStoreDate,
+  formatStoreDateTime,
+  formatStoreTime,
+  formatTimeOfDay,
+  isKnownZone,
+  storeDayAndTime,
+  storeDayRange,
+  storeInstant,
+  storeToday,
+  waitedFor,
+  zoneName,
+} from "./crmTime";
 
 const eastern = "America/New_York";
 const pacific = "America/Los_Angeles";
@@ -57,5 +71,67 @@ describe("crmTime", () => {
     expect(waitedFor("2026-12-17T15:00:00Z", now)).toBe("Waiting 1 day");
     expect(waitedFor("2026-12-15T12:00:00Z", now)).toBe("Waiting 3 days");
     expect(waitedFor("nonsense", now)).toBe("");
+  });
+  it("Formats_a_calendar_day_with_its_weekday", () => {
+    expect(formatDayLong("2026-12-18")).toBe("Friday, 18 Dec 2026");
+    expect(formatDayLong("2026-03-08")).toBe("Sunday, 8 Mar 2026");
+    expect(formatDayLong("2027-01-04")).toBe("Monday, 4 Jan 2027");
+    expect(formatDayLong("")).toBe("");
+    expect(formatDayLong("2026-12-1")).toBe("");
+    expect(formatDayLong("2026-02-30")).toBe("");
+  });
+
+  it("Formats_a_time_of_day", () => {
+    expect(formatTimeOfDay("08:00")).toBe("8:00 AM");
+    expect(formatTimeOfDay("00:05")).toBe("12:05 AM");
+    expect(formatTimeOfDay("12:30")).toBe("12:30 PM");
+    expect(formatTimeOfDay("23:55")).toBe("11:55 PM");
+    expect(formatTimeOfDay("08:00:30")).toBe("8:00 AM");
+    expect(formatTimeOfDay("")).toBe("");
+    expect(formatTimeOfDay("24:00")).toBe("");
+    expect(formatTimeOfDay("8:00")).toBe("");
+  });
+
+  it("A_store_day_and_time_is_an_instant_whatever_the_viewer_s_zone", () => {
+    expect(storeInstant("2026-12-18", "08:00", eastern)).toBe("2026-12-18T13:00:00.000Z");
+    expect(storeInstant("2026-12-18", "08:00", pacific)).toBe("2026-12-18T16:00:00.000Z");
+    // Review Focus 4: 11:30 PM Eastern on 18 Dec is 04:30 UTC on 19 Dec.
+    expect(storeInstant("2026-12-18", "23:30", eastern)).toBe("2026-12-19T04:30:00.000Z");
+    expect(storeInstant("2026-07-01", "09:15", eastern)).toBe("2026-07-01T13:15:00.000Z");
+    expect(storeInstant("", "08:00", eastern)).toBe("");
+    expect(storeInstant("2026-12-18", "", eastern)).toBe("");
+    expect(storeInstant("2026-02-30", "08:00", eastern)).toBe("");
+  });
+
+  it("A_time_skipped_by_the_spring_change_moves_forward_by_the_gap", () => {
+    // 8 Mar 2026: Eastern clocks go from 2:00 AM straight to 3:00 AM (07:00 UTC).
+    expect(storeInstant("2026-03-08", "01:59", eastern)).toBe("2026-03-08T06:59:00.000Z");
+    expect(storeInstant("2026-03-08", "02:30", eastern)).toBe("2026-03-08T07:30:00.000Z");
+    expect(storeDayAndTime("2026-03-08T07:30:00.000Z", eastern)).toEqual({ day: "2026-03-08", time: "03:30" });
+    expect(storeInstant("2026-03-08", "03:00", eastern)).toBe("2026-03-08T07:00:00.000Z");
+  });
+
+  it("A_time_repeated_by_the_autumn_change_is_the_first_of_the_two", () => {
+    // 1 Nov 2026: Eastern clocks go from 2:00 AM back to 1:00 AM (06:00 UTC); 1:30 AM happens twice.
+    expect(storeInstant("2026-11-01", "01:30", eastern)).toBe("2026-11-01T05:30:00.000Z");
+    expect(storeInstant("2026-11-01", "00:30", eastern)).toBe("2026-11-01T04:30:00.000Z");
+    expect(storeInstant("2026-11-01", "02:30", eastern)).toBe("2026-11-01T07:30:00.000Z");
+  });
+
+  it("An_instant_reads_back_as_the_store_s_day_and_time", () => {
+    // Review Focus 4: 03:30 UTC on 19 Dec is still 18 Dec in Eastern Time.
+    expect(storeDayAndTime("2026-12-19T03:30:00Z", eastern)).toEqual({ day: "2026-12-18", time: "22:30" });
+    expect(storeDayAndTime("2026-12-19T03:30:00Z", pacific)).toEqual({ day: "2026-12-18", time: "19:30" });
+    expect(storeDayAndTime("2026-11-01T05:30:00Z", eastern)).toEqual({ day: "2026-11-01", time: "01:30" });
+    expect(storeDayAndTime("2026-11-01T06:30:00Z", eastern)).toEqual({ day: "2026-11-01", time: "01:30" });
+    expect(storeDayAndTime("not a date", eastern)).toBeUndefined();
+    for (const [day, time] of [
+      ["2026-12-18", "08:00"],
+      ["2026-12-18", "23:55"],
+      ["2026-03-08", "03:00"],
+      ["2026-11-01", "00:00"],
+    ] as const) {
+      expect(storeDayAndTime(storeInstant(day, time, pacific), pacific)).toEqual({ day, time });
+    }
   });
 });

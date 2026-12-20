@@ -22,6 +22,11 @@ describe("ui index", () => {
       "ErrorState",
       "PageHeader",
       "CharacterCount",
+      "Pager",
+      "Tabs",
+      "DateInput",
+      "TimeInput",
+      "PersonPicker",
     ];
     for (const name of names) {
       expect(ui, name).toHaveProperty(name);
