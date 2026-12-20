@@ -38,6 +38,11 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/LeadCloseHalf.dc.html` | A lead that was closed while its opportunity stayed open (the second change did not go through): said from the data, with Close the opportunity |
 | `mockups/LeadAssign.dc.html` | A manager reassigns a lead: salesperson and BDC agent from the store's people, the agent kept, and the open opportunity and tasks said to follow |
 | `mockups/LeadReadOnly.dc.html` | A lead at another store than the one selected, where the person may only read leads: its store and time zone said, no status, stage or assign control, no composer |
+| `mockups/Leads.dc.html` | The Leads list at the selected store: filters for status, who has the leads and the days they arrived (applied with Show leads), newest first, open leads nobody has answered marked "Not answered yet", "Nobody" for an unassigned lead and "Name unavailable" when a name cannot be read |
+| `mockups/LeadsFromMyDay.dc.html` | Leads opened from My day's See all: new and assigned to me, with the line saying it includes leads already answered while My day lists only the ones nobody has answered |
+| `mockups/LeadsManagerUnassigned.dc.html` | A sales manager lists the leads nobody has: the Nobody choice (only with lead.assign at the store), said to mean no salesperson yet, duplicates included |
+| `mockups/NewLead.dc.html` | New lead for a phone-up: the store, a known source fixing its category, type, the customer (matched by email or phone), the vehicle of interest, trade-in, comments, and the customer's agreement to texts with what they were told, saying an earlier opt-out stays |
+| `mockups/NewLeadErrors.dc.html` | New lead with problems found before saving: no source, an email address that is not whole, no phone number for the agreed texts, a year out of range and nothing written about what the customer was told |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
