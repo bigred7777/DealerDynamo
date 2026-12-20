@@ -14,7 +14,8 @@ public interface ICrmPeopleNames
     /// The names of <paramref name="userIds"/>, read with one <see cref="PeopleDirectory.NamesOfAsync"/> (none for an empty set). Ids that are
     /// not people of the dealership are absent; a name that does not decrypt is <see cref="PeopleDirectory.UnavailableName"/>. While the
     /// key-encryption key cannot be reached (<see cref="KeyEncryptionUnavailableException"/>), every id maps to
-    /// <see cref="PeopleDirectory.UnavailableName"/> and one Warning is logged, so the list still answers.
+    /// <see cref="PeopleDirectory.UnavailableName"/> and one Warning is logged, so the list still answers. That includes ids that are not people
+    /// of the dealership (absent otherwise): during an outage a non-null name does not prove the id is a person.
     /// </summary>
     Task<IReadOnlyDictionary<Guid, string>> NamesAsync(PlatformDbContext db, IReadOnlyCollection<Guid> userIds, CancellationToken ct);
 }

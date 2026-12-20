@@ -101,6 +101,13 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         Assert.Equal("Jordan Sample", Str(detail, "customerDisplayName"));
         Assert.Equal("Website", Str(detail, "leadSourceName"));
         Assert.Equal("Casey Placeholder", Str(detail, "assignedUserDisplayName"));
+
+        // Task 3 review m2: without a store filter, Morgan (named only on the store B lead the caller cannot see) is never asked of the reader.
+        Names.Reset();
+        var all = Items(await GetJsonAsync(s.Caller, "/api/leads"));
+        Assert.DoesNotContain(s.LeadElsewhere, all.Keys);
+        Assert.NotEmpty(Names.Calls);
+        Assert.DoesNotContain(s.Morgan, Names.Calls.SelectMany(c => c));
     }
 
     [Fact]
@@ -126,6 +133,13 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         var appointment = await GetJsonAsync(s.Caller, $"/api/appointments/{s.AppointmentWithCasey}");
         Assert.Equal("Jordan Sample", Str(appointment, "customerDisplayName"));
         Assert.Equal("Casey Placeholder", Str(appointment, "userDisplayName"));
+
+        // Task 3 review m2: without a store filter, Morgan (only on the store B appointment the caller cannot see) is never asked of the reader.
+        Names.Reset();
+        var everyStore = Items(await GetJsonAsync(s.Caller, "/api/appointments"));
+        Assert.DoesNotContain(s.AppointmentElsewhere, everyStore.Keys);
+        Assert.NotEmpty(Names.Calls);
+        Assert.DoesNotContain(s.Morgan, Names.Calls.SelectMany(c => c));
     }
 
     [Fact]
@@ -143,7 +157,7 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         // was signed in when they were queued; neither does a reply from the customer.
         Assert.Equal(s.Casey.ToString(), Str(items[s.SentByCasey], "userId"));
         Assert.Equal("Casey Placeholder", Str(items[s.SentByCasey], "userDisplayName"));
-        foreach (var id in new[] { s.Inbound, s.AutomatedByMorgan, s.TransactionalByMorgan, s.MarketingByMorgan })
+        foreach (var id in new[] { s.Inbound, s.InboundStampedByMorgan, s.AutomatedByMorgan, s.TransactionalByMorgan, s.MarketingByMorgan })
         {
             Assert.Null(Str(items[id], "userId"));
             Assert.Null(Str(items[id], "userDisplayName"));
@@ -332,7 +346,8 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         Guid LeadJordan, Guid LeadHarbor, Guid LeadNameless, Guid LeadElsewhere,
         Guid TaskOnLead, Guid TaskForCasey, Guid AppointmentWithCasey, Guid AppointmentWithNobody,
         Guid CallByCasey, Guid TaskCompletedByRiley, Guid SystemNote,
-        Guid SentByCasey, Guid Inbound, Guid AutomatedByMorgan, Guid TransactionalByMorgan, Guid MarketingByMorgan);
+        Guid SentByCasey, Guid Inbound, Guid AutomatedByMorgan, Guid TransactionalByMorgan, Guid MarketingByMorgan,
+        Guid InboundStampedByMorgan, Guid AppointmentElsewhere);
 
     /// <summary>
     /// A dealership with stores A and B. The caller, Riley Example, reads customers and leads, assigns, and reads reports at A only. Casey
@@ -375,6 +390,7 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         var taskForCasey = AddTask(db, t, casey, harbor, null, now.AddHours(2));
         var withCasey = AddAppointment(db, t, a, jordan, casey, now.AddDays(1));
         var withNobody = AddAppointment(db, t, a, harbor, null, now.AddDays(1).AddHours(1));
+        var elsewhere = AddAppointment(db, t, b, jordan, morgan, now.AddDays(1).AddHours(2));
 
         var call = AddActivity(db, t, jordan, ActivityKind.Call, casey, now.AddMinutes(-30));
         var completed = AddActivity(db, t, jordan, ActivityKind.TaskCompleted, riley, now.AddMinutes(-29));
@@ -389,11 +405,13 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         var automated = await MessageByAsync(t, morgan, conversation.Id, MessagePurpose.Automated, now.AddMinutes(-18));
         var transactional = await MessageByAsync(t, morgan, conversation.Id, MessagePurpose.Transactional, now.AddMinutes(-17));
         var marketing = await MessageByAsync(t, morgan, conversation.Id, MessagePurpose.Marketing, now.AddMinutes(-16));
+        // Task 3 review m1: a reply from the customer stamped with a person and marked Conversational still names nobody (the Outbound half).
+        var inboundStamped = await MessageByAsync(t, morgan, conversation.Id, MessagePurpose.Conversational, now.AddMinutes(-15), Direction.Inbound);
 
         return new Seed(t, a, b, caller.Client, riley, casey, morgan,
             [(riley, caller.Email, "Riley Example"), (casey, caseyEmail, "Casey Placeholder"), (morgan, morganEmail, "Morgan Sample")],
             jordan, harbor, nameless, leadJordan, leadHarbor, leadNameless, leadElsewhere, taskOnLead, taskForCasey, withCasey, withNobody,
-            call, completed, note, sentByCasey, inbound, automated, transactional, marketing);
+            call, completed, note, sentByCasey, inbound, automated, transactional, marketing, inboundStamped, elsewhere);
     }
 
     private sealed record Page(Guid Store, Guid[] Assignees);
@@ -495,10 +513,10 @@ public sealed class CrmListNamesTests : IAsyncLifetime
         return message.Id;
     }
 
-    private async Task<Guid> MessageByAsync(Guid t, Guid user, Guid conversation, MessagePurpose purpose, DateTime at)
+    private async Task<Guid> MessageByAsync(Guid t, Guid user, Guid conversation, MessagePurpose purpose, DateTime at, Direction direction = Direction.Outbound)
     {
         await using var db = TenantScope.Create(Sql, t, user);
-        var id = AddMessage(db, t, conversation, Direction.Outbound, purpose, at);
+        var id = AddMessage(db, t, conversation, direction, purpose, at);
         await db.SaveChangesAsync();
         return id;
     }
