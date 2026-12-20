@@ -69,7 +69,7 @@
       </div>
 
       <section class="screen-group" id="crm-daily-work" aria-labelledby="crm-daily-work-title">
-        <h2>16 screens</h2>
+        <h2>23 screens</h2>
         <article class="screen" id="crm-my-day">
           <div class="screen-text">
             <h3>My day</h3>
@@ -136,10 +136,10 @@
         <article class="screen" id="crm-customers">
           <div class="screen-text">
             <h3>Customers</h3>
-            <p>Every customer of the dealership, whichever store is selected, 25 to a page. The search box says what it can find: a full email address, a full phone number, or the first letters of a last name or company name. A customer the system thinks may be a duplicate is marked. People who may add customers get New customer.</p>
+            <p>Every customer of the dealership, whichever store is selected, 25 to a page. The search box says what it can find: a full email address, a full phone number, or the first letters of a last name or company name. The list says its order: by last name, and a business with a contact person by that person's last name. A customer the system thinks may be a duplicate is marked. People who may add customers get New customer.</p>
           </div>
           <a class="screen-shot" href="../images/mockups/crm-customers.jpg">
-            <img src="../images/mockups/thumbs/crm-customers.jpg" alt="The Customers list for a demo dealership: a search box with its explanation, a table of names with email addresses and phone numbers, one marked Possible duplicate, a New customer button and a pager showing 1 to 25 of 29." width="640" height="878" loading="lazy" decoding="async">
+            <img src="../images/mockups/thumbs/crm-customers.jpg" alt="The Customers list for a demo dealership: a search box with its explanation, a line saying the list is by last name, a table of names with email addresses and phone numbers, one marked Possible duplicate, a New customer button and a pager showing 1 to 25 of 29." width="640" height="899" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="crm-customers-no-match">
@@ -212,6 +212,69 @@
           </div>
           <a class="screen-shot" href="../images/mockups/crm-customer-profile-stale.jpg">
             <img src="../images/mockups/thumbs/crm-customer-profile-stale.jpg" alt="The Edit profile dialog with a problem saying someone else changed this record after you opened it, what you typed stays, and a Reload button above the fields." width="640" height="716" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-customer-history">
+          <div class="screen-text">
+            <h3>The conversation and history</h3>
+            <p>A customer&#x27;s page opens on History: every text and email in both directions with what happened to it, and the calls, notes and visits people logged, newest first, with earlier history a click away. A message that could not be sent says why in plain words. Above it, writing to the customer from the selected store, to one of the customer&#x27;s own numbers or addresses, with what the customer said about being messaged there shown before sending. A reply that arrives while the page is open appears at the top.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-customer-history.jpg">
+            <img src="../images/mockups/thumbs/crm-customer-history.jpg" alt="A demo customer&#x27;s History tab: Write to the customer with a number that agreed to texts, then the conversation: a reply from the customer, a delivered text, a call, an email not sent because the store used this month&#x27;s email, a note and the comments sent with the lead." width="640" height="843" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-composer-text">
+          <div class="screen-text">
+            <h3>Writing a text from a template</h3>
+            <p>Pick one of the store&#x27;s templates to see its words, with the customer&#x27;s details shown as blanks that are filled in when it is sent. A template is sent as it is; Write my own gives a blank message.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-composer-text.jpg">
+            <img src="../images/mockups/thumbs/crm-composer-text.jpg" alt="The composer with the Test drive follow-up template chosen: its words with blanks for the first name, the vehicle model and your name." width="640" height="817" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-composer-quiet-hours">
+          <div class="screen-text">
+            <h3>Too early to text this customer</h3>
+            <p>Texts keep to quiet hours in the customer&#x27;s time zone as well as the store&#x27;s. A text refused for that says the earliest time it may be sent, in the store&#x27;s time, that nothing was queued, and keeps the message to send then.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-composer-quiet-hours.jpg">
+            <img src="../images/mockups/thumbs/crm-composer-quiet-hours.jpg" alt="A text refused with a problem: Texts cannot be sent to this customer right now, you can send it from 18 Dec 2026, 11:00 AM (Eastern Time), nothing was queued; the message is still in the box." width="640" height="885" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-composer-no-consent">
+          <div class="screen-text">
+            <h3>A number with no agreement to texts</h3>
+            <p>A text to a number where the customer has given no answer about texts is refused. If they agreed when you spoke, Record agreement records it, and the text can be sent again. Nothing else is offered.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-composer-no-consent.jpg">
+            <img src="../images/mockups/thumbs/crm-composer-no-consent.jpg" alt="A text to a demo home number refused with a problem: This customer has not agreed to get texts at this number, with Record agreement." width="640" height="895" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-composer-opted-out">
+          <div class="screen-text">
+            <h3>A number that asked not to get texts</h3>
+            <p>Choosing a number the customer asked not to be texted at turns Send off and says that only the customer can start texts again, by texting START to the store. There is no way round it.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-composer-opted-out.jpg">
+            <img src="../images/mockups/thumbs/crm-composer-opted-out.jpg" alt="The composer with a demo work number that asked not to get texts: a notice saying only the customer can start texts again, and Send text turned off." width="640" height="874" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-composer-no-sender">
+          <div class="screen-text">
+            <h3>A store that cannot send texts yet</h3>
+            <p>A store with no number to text from cannot send texts. The page says so and that only DealerDynamo support can set it up, with the support address.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-composer-no-sender.jpg">
+            <img src="../images/mockups/thumbs/crm-composer-no-sender.jpg" alt="A text refused with a problem: Harbor Motors cannot send texts yet, only DealerDynamo support can set this up." width="640" height="885" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-composer-no-access">
+          <div class="screen-text">
+            <h3>No writing to customers for this store</h3>
+            <p>Messages are sent from the selected store. A person who may only read leads there sees the history but no composer, with the reason and, when another of their stores lets them, where to choose it.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-composer-no-access.jpg">
+            <img src="../images/mockups/thumbs/crm-composer-no-access.jpg" alt="A demo customer&#x27;s History tab with Bay Motors selected: you cannot write to customers for Bay Motors, ask a manager if you need to, you can write from another of your stores; then the conversation." width="640" height="578" loading="lazy" decoding="async">
           </a>
         </article>
       </section>

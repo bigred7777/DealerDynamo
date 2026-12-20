@@ -12,7 +12,7 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/MyDayLoading.dc.html` | My day while it loads |
 | `mockups/MyDayFailed.dc.html` | My day when it could not be loaded, with Try again |
 | `mockups/MyDayToast.dc.html` | My day just after a lead was routed to the salesperson: the "New lead assigned to you" toast with its link, and the lead now in the list |
-| `mockups/Customers.dc.html` | Customers: the dealership's customers, 25 to a page, with the search explained under its box, a possible duplicate marked, and the pager |
+| `mockups/Customers.dc.html` | Customers: the dealership's customers, 25 to a page, with the search explained under its box, the order the list is in, a possible duplicate marked, and the pager |
 | `mockups/CustomersNoMatch.dc.html` | Customers after a search that matched nobody, saying how to search |
 | `mockups/CustomersEmpty.dc.html` | Customers at a dealership with no customers yet |
 | `mockups/NewCustomer.dc.html` | New customer, with the problems found before saving shown on their fields |
@@ -21,6 +21,13 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/CustomerConsentDialog.dc.html` | Recording that the customer agreed to texts at one of their numbers |
 | `mockups/CustomerAskedToStopDialog.dc.html` | Recording that the customer asked to stop email at one of their addresses |
 | `mockups/CustomerProfileStale.dc.html` | Editing the profile after someone else changed the customer: what was typed stays, with Reload |
+| `mockups/CustomerHistory.dc.html` | A customer's page on its History tab: writing to the customer from the selected store above the conversation and history, newest first (a reply, texts delivered, a call, an email not sent with its reason, a note, the lead's comments) |
+| `mockups/ComposerText.dc.html` | Writing a text from one of the store's templates: its words with the customer's details as blanks, filled in when it is sent |
+| `mockups/ComposerQuietHours.dc.html` | A text refused for quiet hours: the earliest time it may be sent, in store time, and that nothing was queued; the message is kept |
+| `mockups/ComposerNoConsent.dc.html` | A text to a number with no agreement: refused, with Record agreement for a customer who agreed when you spoke |
+| `mockups/ComposerOptedOut.dc.html` | A number the customer asked not to be texted at: Send is off and only the customer can start texts again |
+| `mockups/ComposerNoSender.dc.html` | A store that cannot send texts yet: only DealerDynamo support can set it up, with the support address |
+| `mockups/ComposerNoAccess.dc.html` | A person who may only read leads at the selected store: the history, and why there is no composer |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
