@@ -249,6 +249,11 @@ Without `Crm:Webhooks:SigningKey` every signed webhook (email and SMS) is refuse
 key (the Workers host does not use it). Outside the Development and Test environments the API refuses to start without it; in every
 environment, a key that is set must be at least 32 bytes (section 8).
 
+On a local stack started with `aspire run`, the AppHost generates this key on the first run (the parameter `webhook-signing-key`,
+kept in the Aspire secrets file with the other generated keys) and passes it to the API, so signed webhooks can be tried locally;
+`aspire secret get Parameters:webhook-signing-key` from the repository root reads it. The end-to-end suite uses it to post a made-up
+inbound text.
+
 **Rotating the webhook key.** `Crm:Webhooks:PreviousSigningKey` (*secret*, optional, at least 32 bytes when set) is accepted for
 verification only, compared in constant time like the current key. To rotate: put the new key in `SigningKey` and the old one in
 `PreviousSigningKey` on the API, deploy, switch the relay to the new key, then remove `PreviousSigningKey`. A signature made with

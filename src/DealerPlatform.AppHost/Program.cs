@@ -26,6 +26,10 @@ var operatorPassword = DevBootstrap.AddOperatorPassword(builder);
 // database volume, so it is kept between runs; the unsubscribe-link signing key is shared by the API (verifies) and the Workers (issues).
 var kek = DevBootstrap.AddKey(builder, "local-kek");
 var unsubscribeKey = DevBootstrap.AddKey(builder, "unsubscribe-signing-key");
+// The inbound webhooks' signing key (Crm:Webhooks:SigningKey, CRM daily work Task 17): generated on the first run and kept in the Aspire
+// secrets file like the keys above, so a local run can post a signed inbound text or email (the end-to-end suite reads it with
+// `aspire secret get Parameters:webhook-signing-key`). The API refuses every webhook while no key is set, as before.
+var webhookSigningKey = DevBootstrap.AddKey(builder, "webhook-signing-key");
 
 var migrator = builder.AddDotnetProject("migrator", "../DealerPlatform.Migrator/DealerPlatform.Migrator.csproj")
     .WaitFor(database)
@@ -49,7 +53,8 @@ var api = builder.AddDotnetProject("api", "../DealerPlatform.Api/DealerPlatform.
     .WithEnvironment("Redis__ConnectionString", redis)
     .WithEnvironment("Security__Kek__Provider", "Local")
     .WithEnvironment("Encryption__LocalKek", kek)
-    .WithEnvironment("Crm__Unsubscribe__SigningKey", unsubscribeKey);
+    .WithEnvironment("Crm__Unsubscribe__SigningKey", unsubscribeKey)
+    .WithEnvironment("Crm__Webhooks__SigningKey", webhookSigningKey);
 // Plan 7 Task 11: account emails (invitations, password resets) are written to this git-ignored folder, one JSON file each, for the
 // end-to-end tests and for opening an invitation by hand. The API accepts the setting in Development only. Only when running locally
 // (`aspire run`), never in a published manifest: the path is this machine's.
