@@ -261,6 +261,8 @@ public static class CustomerEndpoints
         var deals = await reads.DealsFor(id, scope.AllowedRooftops("deal.read"), ct);
         var repairOrders = await reads.RepairOrdersFor(id, scope.AllowedRooftops("ro.read"), ct);
 
+        // The answer carries the last four of the SSN and every phone and address: never stored by the browser (as the sensitive read).
+        response.Headers.CacheControl = "no-store";
         IfMatch.SetETag(response, customer.RowVersion);
         return TypedResults.Ok(new Customer360(
             customer.Id, customer.Type.ToString(), customer.FirstName, customer.LastName, customer.CompanyName,

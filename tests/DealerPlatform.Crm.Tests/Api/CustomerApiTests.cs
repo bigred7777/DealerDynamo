@@ -168,6 +168,23 @@ public sealed class CustomerApiTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain("secret", body, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// CRM daily work Task 10 review (I2): the customer page carries the last four of the SSN and every phone and address, so the browser
+    /// must never store it (as the sensitive read already says); the ETag is still sent for the next change.
+    /// </summary>
+    [Fact]
+    public async Task Customer360_tells_the_browser_never_to_store_it()
+    {
+        var (user, tenantId, _, _) = await UserAtAAsync();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample", emails: ["jordan.sample@example.com"]);
+
+        var response = await user.Client.GetAsync($"/api/customers/{customerId}");
+
+        await JsonAsync(response, HttpStatusCode.OK);
+        Assert.Contains("no-store", response.Headers.CacheControl?.ToString() ?? "", StringComparison.Ordinal);
+        Assert.NotNull(response.Headers.ETag);
+    }
+
     /// <summary>CRM daily work Task 1 (design 6.10): the customer page's vehicles, deals and repair orders send their enumerations as names, like every other CRM answer.</summary>
     [Fact]
     public async Task Customer360_sends_vehicle_deal_and_repair_order_enums_as_names()
