@@ -412,7 +412,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         Assert.Contains("Database migrated.", first.Output, StringComparison.Ordinal);
         Assert.Equal(0, await AllowsNullAsync(db));
         Assert.True(await PlainColumnExistsAsync(db));
-        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
+        Assert.Equal(StepDAndLater(), await PendingAsync(db));
         await using (var accounts = Accounts(db))
             Assert.Equal(["20261218033246_IdentityInvitePlaintextRemoved"], await accounts.Database.GetPendingMigrationsAsync());
         AssertNoPersonalData(first.Output + first.Error);
@@ -542,7 +542,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
 
         Assert.Equal(0, await AllowsNullAsync(db)); // step (c) of the platform chain went through, step (d) did not
         Assert.True(await PlainColumnExistsAsync(db));
-        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
+        Assert.Equal(StepDAndLater(), await PendingAsync(db));
     }
 
     /// <summary>The conversion guard 011 still runs first: an empty key id (which NOT NULL lets through) refuses step (d) with 50160.</summary>
@@ -561,7 +561,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
             Assert.Equal(50160, (await Assert.ThrowsAsync<SqlException>(() => context.Database.MigrateAsync())).Number);
 
         Assert.True(await PlainColumnExistsAsync(db));
-        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
+        Assert.Equal(StepDAndLater(), await PendingAsync(db));
     }
 
     /// <summary>
@@ -587,7 +587,7 @@ public sealed class PeoplePlaintextRemovedTests(SqlServerFixture sql)
         Assert.Contains("Invitations: ", first.Output, StringComparison.Ordinal); // the account half ran in this run
         Assert.DoesNotContain("People audit rewrite", first.Output, StringComparison.Ordinal);
         Assert.True(await PlainColumnExistsAsync(db));
-        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
+        Assert.Equal(StepDAndLater(), await PendingAsync(db));
         await using (var accounts = Accounts(db))
             Assert.Equal(["20261218033246_IdentityInvitePlaintextRemoved"], await accounts.Database.GetPendingMigrationsAsync());
         Assert.Equal(50162, await SupersededProbeAsync(db));
