@@ -205,7 +205,8 @@ public sealed class LeadService(
                 lead.AssignedUserId = userId;
                 lead.BdcUserId = bdcUserId;
                 db.Entry(lead).Property(l => l.RowVersion).OriginalValue = rowVersion;
-                db.Outbox.Enqueue(CrmEvents.LeadAssigned, new LeadAssignedEvent(lead.Id, lead.CustomerId, lead.RooftopId, userId, bdcUserId), lead.RooftopId);
+                db.Outbox.Enqueue(CrmEvents.LeadAssigned,
+                    new LeadAssignedEvent(lead.Id, lead.CustomerId, lead.RooftopId, userId, bdcUserId, ActorUserId: db.Tenant.UserId), lead.RooftopId);
                 await db.SaveChangesAsync(token);
                 return new PipelineResult(PipelineOutcome.Ok, RowVersion: lead.RowVersion, OpportunityMoved: moved);
             }, ct);

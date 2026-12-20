@@ -60,7 +60,7 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(jordan.UserId, opportunity.SalespersonId);
 
         // The same as a lead routed to them: created and assigned (no unassigned), the sales process's task is theirs, the lead reads so.
-        await AssertAssignedEventsAsync(t, leadId, jordan.UserId);
+        await AssertAssignedEventsAsync(t, leadId, jordan.UserId, actor: jordan.UserId);
         var task = await ReadAsync(t, db => db.Set<CrmTask>().AsNoTracking().SingleAsync(x => x.LeadId == leadId));
         Assert.Equal(jordan.UserId, task.AssignedUserId);
         Assert.True(await ReadAsync(t, db => db.Set<ProcessEnrollment>().AnyAsync(e => e.LeadId == leadId && e.SalesProcessId == processId)));
@@ -74,7 +74,7 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
         var second = (await CreateAsync(jordan, a, "Sales", "alex.sample@example.com")).GetProperty("leadId").GetGuid();
         Assert.Equal(jordan.UserId, await ReadAsync(t, db => db.Set<Lead>().Where(l => l.Id == second).Select(l => l.AssignedUserId).SingleAsync()));
         Assert.Equal(jordan.UserId, await ReadAsync(t, db => db.Set<Opportunity>().Where(o => o.LeadId == second).Select(o => o.SalespersonId).SingleAsync()));
-        await AssertAssignedEventsAsync(t, second, jordan.UserId);
+        await AssertAssignedEventsAsync(t, second, jordan.UserId, actor: jordan.UserId);
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
 
         Assert.Equal(jordan.UserId, await ReadAsync(t, db => db.Set<Lead>().Where(l => l.Id == leadId).Select(l => l.AssignedUserId).SingleAsync()));
         Assert.False(await ReadAsync(t, db => db.Set<Opportunity>().AnyAsync(o => o.LeadId == leadId)));
-        await AssertAssignedEventsAsync(t, leadId, jordan.UserId);
+        await AssertAssignedEventsAsync(t, leadId, jordan.UserId, actor: jordan.UserId);
     }
 
     [Fact]
@@ -103,7 +103,8 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
 
         Assert.Equal(riley, await ReadAsync(t, db => db.Set<Lead>().Where(l => l.Id == leadId).Select(l => l.AssignedUserId).SingleAsync()));
         Assert.Equal(riley, await ReadAsync(t, db => db.Set<Opportunity>().Where(o => o.LeadId == leadId).Select(o => o.SalespersonId).SingleAsync()));
-        await AssertAssignedEventsAsync(t, leadId, riley);
+        // Routed to Riley, but Jordan entered it: the event names Jordan as the one who caused it, so only Riley is told as news.
+        await AssertAssignedEventsAsync(t, leadId, riley, actor: jordan.UserId);
     }
 
     [Fact]
@@ -258,14 +259,18 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
         await db.SaveChangesAsync();
     }
 
-    /// <summary>The lead's events are created and assigned (to <paramref name="assignee"/>, no BDC), as for a lead routed at creation.</summary>
-    private async Task AssertAssignedEventsAsync(Guid tenantId, Guid leadId, Guid assignee)
+    /// <summary>
+    /// The lead's events are created and assigned (to <paramref name="assignee"/>, no BDC), as for a lead routed at creation, and the
+    /// assigned event names <paramref name="actor"/>, the person who entered the lead, as the one who caused it.
+    /// </summary>
+    private async Task AssertAssignedEventsAsync(Guid tenantId, Guid leadId, Guid assignee, Guid actor)
     {
         var events = await LeadEventsAsync(tenantId, leadId);
         Assert.Equal([CrmEvents.LeadAssigned, CrmEvents.LeadCreated], events.Select(e => e.RoutingKey).Order(StringComparer.Ordinal));
         var assigned = events.Single(e => e.RoutingKey == CrmEvents.LeadAssigned).Payload;
         Assert.Equal(assignee, assigned.GetProperty("assignedUserId").GetGuid());
         Assert.Equal(JsonValueKind.Null, assigned.GetProperty("bdcUserId").ValueKind);
+        Assert.Equal(actor, assigned.GetProperty("actorUserId").GetGuid());
     }
 
     /// <summary>The lead's events are created and unassigned (no assigned), as for any lead routing gives nobody.</summary>

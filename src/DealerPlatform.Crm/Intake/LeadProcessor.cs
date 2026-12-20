@@ -278,7 +278,7 @@ public sealed class LeadProcessor(
         {
             if (assignee is { } assignedTo)
                 db.Outbox.Enqueue(CrmEvents.LeadAssigned,
-                    new LeadAssignedEvent(row.Id, customerId, lead.RooftopId, assignedTo, route.BdcUserId), lead.RooftopId);
+                    new LeadAssignedEvent(row.Id, customerId, lead.RooftopId, assignedTo, route.BdcUserId, ActorUserId: enteredBy), lead.RooftopId);
             else
                 db.Outbox.Enqueue(CrmEvents.LeadUnassigned, new LeadUnassignedEvent(row.Id, lead.RooftopId), lead.RooftopId);
         }
