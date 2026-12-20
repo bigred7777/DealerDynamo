@@ -30,6 +30,21 @@ export interface CrmAreaValue {
   storeLostFor: string | undefined;
   /** Clears `storeLostFor` (the shell does, when the person moves on). */
   dismissStoreLost: () => void;
+  /**
+   * The Customers list's last search and page, kept in memory only while the area is open (never in the address, storage or history
+   * state), so Back from a customer shows the same list. Forgotten when the area closes, on reload and when the person changes.
+   */
+  customerSearch: CustomerSearchMemory;
+}
+
+export interface CustomerSearch {
+  text: string;
+  page: number;
+}
+
+export interface CustomerSearchMemory {
+  read: () => CustomerSearch;
+  keep: (search: CustomerSearch) => void;
 }
 
 export const CrmAreaContext = createContext<CrmAreaValue | undefined>(undefined);

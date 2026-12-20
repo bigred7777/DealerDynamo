@@ -1,6 +1,7 @@
 import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
 import { problemResponse } from "../handlers";
+import { customerHandlers, type Customer360, type CustomerRequest, type CustomersState } from "./crmCustomers";
 
 /**
  * A fake of the CRM read endpoints the screens use, typed from the generated schema, answering as the server does (Task 6 for My day):
@@ -139,6 +140,8 @@ export interface FakeCrmOptions {
   stores?: MeRooftop[];
   /** My day by store id (lower-case or not). A store with `lead.read` and no entry answers `emptyDay()`. */
   myDay?: Record<string, MyDay>;
+  /** The dealership's customers (`crmCustomers.ts`). Default: none. */
+  customers?: Customer360[];
 }
 
 export interface CrmRequest {
@@ -165,7 +168,9 @@ export interface HeldRequest {
 export interface FakeCrmServer {
   handlers: HttpHandler[];
   requests: CrmRequest[];
-  state: { stores: MeRooftop[]; myDay: Record<string, MyDay>; failing?: Failure | undefined };
+  state: { stores: MeRooftop[]; myDay: Record<string, MyDay>; failing?: Failure | undefined; customers: CustomersState };
+  /** Every request to `/api/customers...`, with its query, body and If-Match header. */
+  customerRequests: CustomerRequest[];
   /** Holds the next request to `method path` until released (a loading state). */
   hold: (method: string, path: string) => HeldRequest;
   /** How many `getMyDay` reads were made, per store id (lower-case). */
@@ -176,8 +181,10 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
   const state: FakeCrmServer["state"] = {
     stores: options.stores ?? [exampleStore],
     myDay: Object.fromEntries(Object.entries(options.myDay ?? {}).map(([id, day]) => [id.toLowerCase(), day])),
+    customers: { customers: structuredClone(options.customers ?? []), failing: {}, nextId: 9000 },
   };
   const requests: CrmRequest[] = [];
+  const customerRequests: CustomerRequest[] = [];
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
 
   async function heldIfAsked(request: Request): Promise<void> {
@@ -213,10 +220,15 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       return HttpResponse.json(day);
     }),
   ];
+  // The customers' answers wait while a test holds them, as My day's do.
+  handlers.push(
+    ...customerHandlers(state.customers, customerRequests, { stores: () => state.stores, now: () => "2026-12-18T15:00:00Z", hold: heldIfAsked }),
+  );
 
   return {
     handlers,
     requests,
+    customerRequests,
     state,
     hold: (method, path) => {
       let arrive: () => void = () => undefined;

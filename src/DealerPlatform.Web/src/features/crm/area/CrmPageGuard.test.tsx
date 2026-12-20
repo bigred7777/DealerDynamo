@@ -12,7 +12,7 @@ import type { MeRooftop } from "../crmTypes";
 const stand = (name: string, path: string) => [{ path, element: <h1>Test: {name} page</h1> }];
 const pages: CrmPageRoutes = {
   leads: stand("Leads", "leads"),
-  customers: stand("Customers", "customers"),
+  customers: [...stand("Customers", "customers"), ...stand("Customer", "customers/:customerId")],
   tasks: stand("Tasks", "tasks"),
   appointments: stand("Appointments", "appointments"),
   dashboard: stand("Dashboard", "dashboard"),
@@ -21,6 +21,7 @@ const pages: CrmPageRoutes = {
   newCustomer: stand("New customer", "customers/new"),
 };
 const aLead = "/crm/leads/7a3c1f52-0d4e-4b8a-9c61-2f5e8d9b0a14";
+const aCustomer = "/crm/customers/3b9e2a71-5c4d-4e8f-a1b2-6d7c8e9f0a15";
 
 const harbor = (permissions: string[]) => crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors", permissions });
 const bay = (permissions: string[]) => crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions });
@@ -64,6 +65,11 @@ const visits: Visit[] = [
   { who: "a salesperson", stores: salesperson, path: "/crm/leads/new", shows: "New lead" },
   { who: "a customers-only person", stores: customersOnly, path: "/crm/customers/new", shows: undefined },
   { who: "a salesperson", stores: salesperson, path: "/crm/customers/new", shows: "New customer" },
+  // The customer page: customer.read at any store (customers are the whole dealership's); New customer outranks it.
+  { who: "a customers-only person", stores: customersOnly, path: aCustomer, shows: "Customer" },
+  { who: "a person working at a customers-only store", stores: workingAtBay, kept: crmStoreIds.bay, path: aCustomer, shows: "Customer" },
+  { who: "a lead reader without customer.read", stores: leadReadOnly, path: aCustomer, shows: undefined },
+  { who: "a customer writer at another store", stores: [harbor(["customer.read"]), bay(["customer.read", "customer.write"])], path: "/crm/customers/new", shows: "New customer" },
 ];
 
 describe("CrmPageGuard", () => {

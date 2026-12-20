@@ -1,0 +1,99 @@
+import { useState } from "react";
+import { ApiError, isStaleWrite } from "../../../api/problem";
+import { isSessionEnded } from "../../../api/queryClient";
+import { useAuth } from "../../../app/useAuth";
+import { useSingleFlight } from "../../../app/useSingleFlight";
+import { Banner, Button, Pill } from "../../../ui";
+import { CrmPageHeader } from "../area/CrmPageHeader";
+import { useCrmArea } from "../area/useCrmArea";
+import { crmErrorMessage } from "../crmProblems";
+import { etagOf, type CustomerRead } from "./customerQueries";
+import { customerDisplayName, customerWords } from "./customerWords";
+import { useUpdateCustomer } from "./customerWrites";
+import styles from "./customers.module.css";
+
+const words = customerWords.header;
+
+interface Refusal {
+  stale: boolean;
+  line: string;
+}
+
+/**
+ * The customer page's header (design 5.2 screen 6): the name as the h1 (the document title stays "Customer"), the stage, the preferred
+ * way to reach them, the primary store, and the "Possible duplicate" mark. A person with `customer.write` at some store can clear the
+ * mark ("Not a duplicate", a profile change with If-Match); someone else's change since the page was read is said, with Reload, and
+ * nothing is sent again by itself.
+ */
+export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReload: () => void }) {
+  const { me, canAnywhere } = useCrmArea();
+  const auth = useAuth();
+  const runOnce = useSingleFlight();
+  const update = useUpdateCustomer();
+  const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
+  const { customer } = read;
+
+  const store =
+    customer.primaryRooftopId === null
+      ? undefined
+      : (me.rooftops.find((s) => s.rooftopId.toLowerCase() === customer.primaryRooftopId?.toLowerCase())?.name ?? null);
+
+  const notDuplicate = () =>
+    runOnce(async () => {
+      setRefusal(undefined);
+      try {
+        await update.mutateAsync({ id: customer.id, etag: etagOf(read), patch: { possibleDuplicate: false } });
+      } catch (error) {
+        if (isSessionEnded(error)) return;
+        if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
+          setRefusal({ stale: true, line: words.staleNext });
+          return;
+        }
+        if (error instanceof ApiError && error.status === 403) void auth.refresh();
+        setRefusal({ stale: false, line: crmErrorMessage(error) });
+      }
+    });
+
+  return (
+    <>
+      <CrmPageHeader
+        title={customerDisplayName(customer)}
+        documentTitle={customerWords.page.documentTitle}
+        className={styles.header}
+        actions={
+          customer.possibleDuplicate && canAnywhere("customer.write") ? (
+            <Button variant="secondary" busy={update.isPending} onClick={() => void notDuplicate()}>
+              {words.notDuplicate}
+            </Button>
+          ) : undefined
+        }
+      >
+        <p className={styles.headerLine}>
+          <span>{customerWords.stage[customer.lifecycleStage]}</span>
+          {customer.preferredContactMethod !== null && <span>{customerWords.prefers[customer.preferredContactMethod]}</span>}
+          {store !== undefined && <span>{store === null ? words.otherStore : words.primaryStore(store)}</span>}
+          {customer.possibleDuplicate && <Pill tone="warn">{customerWords.list.duplicate}</Pill>}
+        </p>
+      </CrmPageHeader>
+      {refusal !== undefined && (
+        <Banner
+          tone="bad"
+          title={refusal.stale ? words.stale : words.notSaved}
+          action={
+            refusal.stale
+              ? {
+                  label: words.reload,
+                  onClick: () => {
+                    setRefusal(undefined);
+                    onReload();
+                  },
+                }
+              : undefined
+          }
+        >
+          <p>{refusal.line}</p>
+        </Banner>
+      )}
+    </>
+  );
+}

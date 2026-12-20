@@ -27,6 +27,9 @@ import { CrmHome } from "../features/crm/area/CrmHome";
 import { CrmPageGuard } from "../features/crm/area/CrmPageGuard";
 import { crmPageRules, type CrmPageName } from "../features/crm/area/crmPages";
 import { CrmShell } from "../features/crm/area/CrmShell";
+import { CustomerPage } from "../features/crm/customers/CustomerPage";
+import { CustomersPage } from "../features/crm/customers/CustomersPage";
+import { NewCustomerPage } from "../features/crm/customers/NewCustomerPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -138,7 +141,13 @@ export function crmAreaRoutesWith(pages: CrmPageRoutes): RouteObject[] {
  * and `newLead: [{ path: routePatterns.crmNewLead, element: <NewLeadPage /> }]`. A record page shows the area's not-found page itself
  * when the API answers 404 for its record.
  */
-export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({});
+export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({
+  customers: [
+    { path: routePatterns.crmCustomers, element: <CustomersPage /> },
+    { path: routePatterns.crmCustomer, element: <CustomerPage /> },
+  ],
+  newCustomer: [{ path: routePatterns.crmNewCustomer, element: <NewCustomerPage /> }],
+});
 
 /**
  * The CRM area's element: its guard, its state (store, clock, zones) and its shell, with the way into chat. Tests pass a fixed clock and

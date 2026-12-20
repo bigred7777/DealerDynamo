@@ -45,6 +45,7 @@ describe("CRM landing", () => {
     await waitFor(() => {
       expect(app.location()).toBe("/crm/customers");
     });
+    expect(await screen.findByRole("heading", { level: 1, name: "Customers" })).toBeInTheDocument();
     await appSettled();
     expect(app.crm.myDayReads()).toBe(0);
   });

@@ -23,6 +23,8 @@ export const crmKeys = {
   dashboard: (storeId: string, from: string, to: string) => [...root, "dashboard", id(storeId), from, to] as const,
   /** Prefixes, for re-reading every query of a kind (live updates, `useCrmLive`): a store's lead lists, every lead, task and appointment list. */
   leadLists: (storeId: string) => [...root, "leads", id(storeId)] as const,
+  /** Every page of every customer search (a write that changes a list row re-reads them). */
+  customerLists: () => [...root, "customers"] as const,
   leadRecords: () => [...root, "lead"] as const,
   taskLists: () => [...root, "tasks"] as const,
   appointmentLists: () => [...root, "appointments"] as const,

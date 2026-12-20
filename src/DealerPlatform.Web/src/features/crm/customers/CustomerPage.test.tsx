@@ -1,0 +1,200 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { renderCrmArea, type CrmAreaOptions } from "../../../test/crmArea";
+import { crmStore, crmStoreIds, exampleStore } from "../../../test/fixtures/crm";
+import { customer360, customerIdOf, sensitiveFixture, type Customer360 } from "../../../test/fixtures/crmCustomers";
+import { appSettled } from "../../../test/settled";
+import { crmKeys } from "../crmKeys";
+
+/** The CRM feature's own source files (not tests), by path from this folder's parent. */
+const crmSources = import.meta.glob<string>(["../**/*.ts", "../**/*.tsx", "!../**/*.test.ts", "!../**/*.test.tsx"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+const id = customerIdOf(1);
+const readOnly = crmStore({ ...exampleStore, roles: ["Office"], permissions: ["customer.read"] });
+
+/** `null`: no such customer (the server answers 404). */
+async function openCustomer(customer: Customer360 | null = customer360(1), options: CrmAreaOptions = {}, path = `/crm/customers/${id}`) {
+  const app = renderCrmArea(path, { ...options, crm: { ...options.crm, customers: customer === null ? [] : [customer] } });
+  if (customer !== null) await screen.findByRole("tab", { name: "Details" });
+  return app;
+}
+
+async function noAxeViolations() {
+  await appSettled();
+  expect(await axe(document.body)).toHaveNoViolations();
+}
+
+const header = () => screen.getByRole("heading", { level: 1 }).closest("header")?.parentElement as HTMLElement;
+
+describe("CustomerPage", () => {
+  it("Loading_shows_a_status", async () => {
+    const app = renderCrmArea(`/crm/customers/${id}`, { crm: { customers: [customer360(1)] } });
+    const held = app.crm.hold("GET", `/api/customers/${id}`);
+    await held.arrived;
+    expect(await screen.findByRole("status", { name: "Loading the customer" })).toBeInTheDocument();
+    await axe(document.body).then((result) => {
+      expect(result).toHaveNoViolations();
+    });
+    held.release();
+    expect(await screen.findByRole("heading", { level: 1, name: "Jordan Sample" })).toBeInTheDocument();
+  });
+
+  it("Not_a_record_id_reads_nothing_and_is_not_found", async () => {
+    const app = renderCrmArea("/crm/customers/jordan-sample", { crm: { customers: [customer360(1)] } });
+    expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+    await appSettled();
+    expect(app.crm.customerRequests).toHaveLength(0);
+  });
+
+  it("A_404_shows_the_not_found_page", async () => {
+    const app = await openCustomer(null);
+    expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+    expect(app.crm.customerRequests.map((r) => `${r.method} ${r.path}`)).toEqual([`GET /api/customers/${id}`]);
+    await noAxeViolations();
+  });
+
+  it("Failed_says_so_and_Try_again_reads_again", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea(`/crm/customers/${id}`, { crm: { customers: [customer360(1)] } });
+    app.crm.state.customers.failing[`GET /api/customers/${id}`] = { status: 500, slug: "server-error", title: "Server error.", times: 3 };
+    expect(await screen.findByRole("heading", { level: 2, name: "This customer could not be loaded" })).toBeInTheDocument();
+    await noAxeViolations();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Jordan Sample" })).toBeInTheDocument();
+  });
+
+  it("Header_shows_name_stage_preference_store_and_the_duplicate_mark", async () => {
+    await openCustomer(
+      customer360(1, { lifecycleStage: "Customer", preferredContactMethod: "Sms", primaryRooftopId: exampleStore.rooftopId, possibleDuplicate: true }),
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Jordan Sample" })).toBeInTheDocument();
+    const top = header();
+    expect(top).toHaveTextContent("Customer");
+    expect(top).toHaveTextContent("Prefers texts");
+    expect(top).toHaveTextContent("Primary store: Example Motors");
+    expect(top).toHaveTextContent("Possible duplicate");
+    expect(within(top).getByRole("button", { name: "Not a duplicate" })).toBeInTheDocument();
+    await noAxeViolations();
+  });
+
+  it.each([
+    { method: "Email" as const, words: "Prefers email" },
+    { method: "Call" as const, words: "Prefers calls" },
+  ])("Preference $method reads $words", async ({ method, words }) => {
+    await openCustomer(customer360(1, { preferredContactMethod: method, primaryRooftopId: crmStoreIds.office }));
+    expect(header()).toHaveTextContent(words);
+    expect(header()).toHaveTextContent("Primary store: one you do not work at");
+    expect(header()).toHaveTextContent("Prospect");
+  });
+
+  it("Document_title_is_Customer_never_the_name", async () => {
+    await openCustomer();
+    await waitFor(() => {
+      expect(document.title).toMatch(/^Customer\b/);
+    });
+    expect(document.title).not.toMatch(/Jordan|Sample/);
+  });
+
+  it("A_100_character_name_wraps", async () => {
+    const long = "Jordan" + "x".repeat(94);
+    await openCustomer(customer360(1, { firstName: null, lastName: long }));
+    expect(screen.getByRole("heading", { level: 1, name: long })).toBeInTheDocument();
+    // The rule itself (`.header h1 { overflow-wrap: anywhere }`) is checked in config/crmCustomerStyles.test.ts: jsdom lays nothing out.
+    expect(header().className.split(" ").some((name) => /(^|_)header(_|$)/.test(name))).toBe(true);
+  });
+
+  it("Not_a_duplicate_sends_If_Match_and_clears_the_mark", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomer(customer360(1, { possibleDuplicate: true }));
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    await waitFor(() => {
+      expect(header()).not.toHaveTextContent("Possible duplicate");
+    });
+    const patch = app.crm.customerRequests.find((r) => r.method === "PATCH");
+    expect(patch?.body).toEqual({ possibleDuplicate: false });
+    expect(patch?.ifMatch).toBe('"AAAAAAAAB9E="');
+    expect(screen.queryByRole("button", { name: "Not a duplicate" })).not.toBeInTheDocument();
+  });
+
+  it("Not_a_duplicate_stale_says_so_and_Reload_reads_again", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomer(customer360(1, { possibleDuplicate: true }));
+    // Someone else changed the customer after the page read it.
+    const stored = app.crm.state.customers.customers[0] as Customer360;
+    stored.rowVersion = "AAAAAAAAB9I=";
+    stored.lifecycleStage = "Customer";
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Someone else changed this record after you opened it.");
+    expect(header()).toHaveTextContent("Possible duplicate");
+    await noAxeViolations();
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(header()).toHaveTextContent("Customer");
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // Nothing was sent again by itself.
+    expect(app.crm.customerRequests.filter((r) => r.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("Tabs_have_Details_selected", async () => {
+    await openCustomer();
+    const tabs = screen.getByRole("tablist", { name: "Customer" });
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Details"]);
+    expect(screen.getByRole("tab", { name: "Details" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Details" })).toBeInTheDocument();
+  });
+
+  it("A_read_only_person_sees_no_duplicate_control", async () => {
+    await openCustomer(customer360(1, { possibleDuplicate: true }), { stores: [readOnly] });
+    expect(header()).toHaveTextContent("Possible duplicate");
+    expect(screen.queryByRole("button", { name: "Not a duplicate" })).not.toBeInTheDocument();
+    await noAxeViolations();
+  });
+
+  it("Never_shows_keeps_logs_or_sends_the_sensitive_fields", async () => {
+    const user = userEvent.setup();
+    const calls = (["log", "info", "warn", "error", "debug"] as const).map((name) => vi.spyOn(console, name));
+    const app = await openCustomer(customer360(1, { possibleDuplicate: true }));
+    // The server's answer did carry both.
+    expect(app.crm.state.customers.customers[0]).toMatchObject(sensitiveFixture);
+    const values = Object.values(sensitiveFixture);
+    const page = document.body.innerHTML;
+    for (const value of values) expect(page).not.toContain(value);
+    // The query cache: no key and no value, in any query.
+    const cached = JSON.stringify(app.queryClient.getQueryCache().getAll().map((query) => query.state.data));
+    expect(cached).not.toMatch(/ssnLast4|sensitiveRowVersion/);
+    for (const value of values) expect(cached).not.toContain(value);
+    expect(JSON.stringify(app.queryClient.getQueryData(crmKeys.customer(id)))).toContain("Jordan");
+    // A write sends neither back.
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    await waitFor(() => {
+      expect(app.crm.customerRequests.some((r) => r.method === "PATCH")).toBe(true);
+    });
+    await appSettled();
+    const sent = JSON.stringify(app.crm.customerRequests.map((r) => [r.body, r.ifMatch, r.query]));
+    expect(sent).not.toMatch(/ssnLast4|sensitiveRowVersion/);
+    for (const value of values) expect(sent).not.toContain(value);
+    const said = calls.flatMap((spy) => spy.mock.calls.flat().map((arg) => String(arg))).join("\n");
+    for (const value of values) expect(said).not.toContain(value);
+    // And after the re-read the write caused, still nowhere.
+    const again = JSON.stringify(app.queryClient.getQueryCache().getAll().map((query) => query.state.data));
+    for (const value of values) expect(again).not.toContain(value);
+    for (const value of values) expect(document.body.innerHTML).not.toContain(value);
+  });
+
+  it("Only_the_customer_read_mentions_the_sensitive_fields", () => {
+    const files = Object.keys(crmSources);
+    expect(files.length).toBeGreaterThan(10);
+    expect(files).toContain("../area/CrmShell.tsx");
+    const mentioning = files.filter((file) => /ssnLast4|sensitiveRowVersion/.test(crmSources[file] ?? ""));
+    expect(mentioning).toEqual(["./customerQueries.ts"]);
+  });
+});
+
