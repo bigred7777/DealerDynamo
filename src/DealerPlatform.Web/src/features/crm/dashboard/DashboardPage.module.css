@@ -54,10 +54,16 @@
 .status {
   margin: 0;
   font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
 }
 
-.status:empty {
+/* Before the first answer an empty line takes no room; once figures are shown it keeps one line's height (Task 17 review m4). */
+.status:empty:not([data-holds-height]) {
   position: absolute;
+}
+
+.status[data-holds-height] {
+  min-height: calc(var(--font-size-md) * var(--line-height-body));
 }
 
 .note {

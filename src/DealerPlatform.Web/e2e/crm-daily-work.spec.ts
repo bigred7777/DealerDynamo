@@ -174,7 +174,8 @@ test("the manager enters a phone lead by hand: it is theirs, and their own actio
   await morganPage.getByLabel("Last name").fill(customer.last);
   await morganPage.getByLabel("Email address").fill(customer.email);
   await morganPage.getByLabel("Phone number").fill(customer.phone);
-  const ownPush = watchHubPush(morganPage, hub, ["notify", "assigned"], "crm.lead.created");
+  // The toast (and its own-action rule) acts on crm.lead.assigned, which the server sends after crm.lead.created: wait for that one.
+  const ownPush = watchHubPush(morganPage, hub, ["assigned", "notify"], "crm.lead.assigned");
   const rileyHeard = watchHubPush(rileyPage, hub, ["notify", "assigned"], "crm.lead.created");
   leadDay = storeClock().day;
   await morganPage.getByRole("button", { name: "Create the lead" }).click();
@@ -221,6 +222,7 @@ test("the manager assigns the lead to the salesperson, whose open page gets the 
 
   await gotoWithHub(rileyPage, "/crm", hub);
   await expect(myDaySection(rileyPage, "New leads waiting for you").getByRole("listitem").filter({ hasText: customer.name })).toContainText("Waiting");
+  await expectAccessibleAtBothWidths(rileyPage, "My day with a new lead waiting");
 });
 
 test("a text to a number with no agreement is refused before anything is queued", async () => {
@@ -246,20 +248,26 @@ test("after their agreement is recorded a text is queued in the store's hours, o
   await expect(composer(rileyPage).getByText(/^Agreed to texts on \d{1,2} [A-Z][a-z]{2} \d{4}/)).toBeVisible();
 
   const window = textWindow();
+  const answer = rileyPage.waitForResponse((r) => r.request().method() === "POST" && /\/api\/customers\/[^/]+\/messages$/.test(new URL(r.url()).pathname));
   await composer(rileyPage).getByRole("button", { name: "Send text" }).click();
-  const queued = toast(rileyPage, "Message queued to send.");
-  const quiet = composer(rileyPage).getByText("Texts cannot be sent to this customer right now.");
-  if (window === "open") await expect(queued).toBeVisible();
-  else if (window === "closed") await expect(quiet).toBeVisible();
-  else await expect(queued.or(quiet)).toBeVisible();
+  const sent = await answer;
+  // The store's clock decides; within 3 minutes of 8:00 AM or 9:00 PM either answer is right.
+  if (window === "open") expect(sent.status()).toBe(202);
+  else if (window === "closed") expect(sent.status()).toBe(409);
+  else expect([202, 409]).toContain(sent.status());
 
-  if (await quiet.isVisible()) {
+  if (sent.status() === 409) {
+    expect(((await sent.json()) as { type?: string }).type ?? "").toMatch(/quiet-hours$/);
+    await expect(composer(rileyPage).getByText("Texts cannot be sent to this customer right now.")).toBeVisible();
     await expect(composer(rileyPage).getByText(/^You can send it from \d{1,2} [A-Z][a-z]{2} \d{4}, 8:00 AM \(Eastern Time\)\. Nothing was queued/)).toBeVisible();
     await expect(rileyPage.getByText("Text to the customer", { exact: true })).toHaveCount(0);
+    await expectAccessibleAtBothWidths(rileyPage, "the composer's quiet-hours refusal");
   } else {
+    await expect(toast(rileyPage, "Message queued to send.")).toBeVisible();
     await expect(rileyPage.getByText("Text to the customer", { exact: true })).toBeVisible(live);
     // The worker took it and the sending gate held it: a test dealer's texting is not live.
     await expect(rileyPage.getByText(textGate)).toBeVisible(afterWorker);
+    await expectAccessibleAtBothWidths(rileyPage, "the lead page's History with a text not sent");
   }
 });
 
@@ -271,6 +279,7 @@ test("an email is queued, shown in the history, and held by the store's sending 
   await expect(toast(rileyPage, "Message queued to send.")).toBeVisible();
   await expect(rileyPage.getByText("Email to the customer", { exact: true })).toBeVisible(live);
   await expect(rileyPage.getByText(emailGate)).toBeVisible(afterWorker);
+  await expectAccessibleAtBothWidths(rileyPage, "the lead page's History with an email not sent");
 });
 
 test("a reply from the customer raises a toast on the salesperson's open page and waits for their answer", async ({ request }) => {
@@ -282,10 +291,15 @@ test("a reply from the customer raises a toast on the salesperson's open page an
   const replied = toast(rileyPage, "A customer replied");
   await expect(replied).toBeVisible(live);
   await expect(myDaySection(rileyPage, "Customers waiting for your reply")).toContainText(customer.name, afterPush);
+  // Focus holds the toast open (as hovering does, whatever the window's width) while axe runs at both widths.
+  await replied.getByRole("link", { name: "Open the customer" }).focus();
+  await expectAccessibleAtBothWidths(rileyPage, "My day with a customer waiting and the reply toast");
+  await expect(replied).toBeVisible();
   await replied.hover();
   await replied.getByRole("link", { name: "Open the customer" }).click();
   await expect(heading(rileyPage, customer.name)).toBeVisible();
   await expect(rileyPage.getByText("Text from the customer", { exact: true })).toBeVisible();
+  await expectAccessibleAtBothWidths(rileyPage, "the customer page's History");
 });
 
 test("a logged call answers the customer and the lead", async () => {
@@ -328,6 +342,7 @@ test("tasks added on the lead are on My day, and one is completed from Tasks", a
   const due = myDaySection(rileyPage, "Your tasks due today or overdue");
   await expect(due).toContainText(firstTask);
   await expect(due).toContainText(secondTask);
+  await expectAccessibleAtBothWidths(rileyPage, "My day with tasks due");
   await menu(rileyPage).getByRole("link", { name: "Tasks" }).click();
   await expect(heading(rileyPage, "Tasks")).toBeVisible();
   const row = rileyPage.getByRole("listitem").filter({ has: rileyPage.getByRole("heading", { level: 3, name: firstTask }) });
@@ -365,7 +380,8 @@ test("an appointment is booked after a customer search, confirmed and marked as 
   await expect(dialog(rileyPage)).toBeHidden();
   await expect(toast(rileyPage, "Appointment booked.")).toBeVisible();
 
-  if (!slot.today) await rileyPage.getByRole("button", { name: "Next day" }).click();
+  // Booking does not move the page's day; for a slot tomorrow type its day (clicking Next day could go one too far across midnight).
+  if (!slot.today) await rileyPage.getByRole("group", { name: "Choose the day" }).getByLabel(/^Day/).fill(slot.day);
   const list = rileyPage.getByRole("list", { name: `Appointments on ${shortDay(slot.day)}` });
   const row = list.getByRole("listitem").filter({ hasText: customer.name });
   await expect(row).toBeVisible(live);
@@ -390,6 +406,7 @@ test("an appointment is booked after a customer search, confirmed and marked as 
     showedMarked = true;
     await rileyPage.goto("/crm");
     await expect(myDaySection(rileyPage, "Your appointments today")).toContainText(customer.name);
+    await expectAccessibleAtBothWidths(rileyPage, "My day with an appointment today");
   }
 });
 
@@ -467,7 +484,8 @@ test("the manager's dashboard counts the store's days; a salesperson has none, e
   await expect(dashboardFigure(morganPage, "Appointments set").locator("dd").first()).toHaveText("1");
   if (showedMarked) await expect(dashboardFigure(morganPage, "Showed").locator("dd").first()).toHaveText("1");
   await expect(dashboardFigure(morganPage, "Lost").locator("dd").first()).toHaveText("1");
-  await expect(morganPage.getByRole("table", { name: /^Leads by source at / }).getByRole("row").filter({ hasText: source })).toContainText("1");
+  // Leads 1 and Sold 0 for the run's own source (its name is the row header, so a "1" in it cannot pass this).
+  await expect(morganPage.getByRole("table", { name: /^Leads by source at / }).getByRole("row").filter({ hasText: source }).getByRole("cell")).toHaveText(["1", "0"]);
   const byPerson = morganPage.getByRole("table", { name: /^Figures by person at / });
   await expect(byPerson.getByRole("row").filter({ hasText: riley.name })).toBeVisible();
   await expect(byPerson.getByRole("row").filter({ hasText: morgan.name })).toBeVisible();
@@ -484,11 +502,13 @@ test("the manager's dashboard counts the store's days; a salesperson has none, e
   await expect(heading(rileyPage, "Page not found")).toBeVisible();
   await expect(menu(rileyPage).getByRole("link", { name: "Dashboard" })).toHaveCount(0);
   expect(dashboardReads, "no dashboard read for a salesperson").toEqual([]);
+  await expectAccessibleAtBothWidths(rileyPage, "Page not found in the CRM area");
 });
 
 test("an office person lands on chat and sees only Customers in the CRM area", async () => {
   await signIn(caseyPage, accountOf(casey));
   await expect(caseyPage).toHaveURL(/\/chat$/);
+  await expectAccessibleAtBothWidths(caseyPage, "chat, where an office person lands");
   await menu(caseyPage).getByRole("link", { name: "CRM" }).click();
   await expect(caseyPage).toHaveURL(/\/crm\/customers$/);
   await expect(heading(caseyPage, "Customers")).toBeVisible();
@@ -499,6 +519,7 @@ test("an office person lands on chat and sees only Customers in the CRM area", a
   await expectAccessibleAtBothWidths(caseyPage, "Customers for an office person");
   await caseyPage.goto("/crm/dashboard");
   await expect(heading(caseyPage, "Page not found")).toBeVisible();
+  await expectAccessibleAtBothWidths(caseyPage, "Page not found for an office person");
 });
 
 test("signing out forgets the kept store", async () => {

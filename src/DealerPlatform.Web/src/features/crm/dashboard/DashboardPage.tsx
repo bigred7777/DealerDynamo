@@ -297,9 +297,11 @@ export function DashboardPage() {
       </form>
       {/*
         Always present, so each new answer is announced (Task 16 review m4: the days and the time of the read, emptied while a read runs,
-        so a Refresh is heard even when nothing else changed); empty (and out of the flow) while it loads. Focus never moves.
+        so a Refresh is heard even when nothing else changed). Before the first answer it is empty and out of the flow; once figures are
+        on screen it keeps its height while it is empty, so a Refresh or a re-read does not move the figures (Task 17 review m4). Focus
+        never moves.
       */}
-      <p role="status" className={styles.status} data-testid="dashboard-status">
+      <p role="status" className={styles.status} data-testid="dashboard-status" data-holds-height={data !== undefined ? "" : undefined}>
         {data !== undefined && !query.isError && !query.isPlaceholderData && !query.isFetching
           ? `${words.showing(days)} ${words.asOf(formatStoreTime(data.readAt, storeZone))}`
           : ""}

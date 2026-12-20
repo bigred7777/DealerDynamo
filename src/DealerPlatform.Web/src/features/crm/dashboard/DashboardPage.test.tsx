@@ -340,6 +340,29 @@ describe("DashboardPage", () => {
     expect(refresh).toHaveFocus();
   });
 
+  it("The_status_line_keeps_its_height_while_a_Refresh_runs_and_takes_none_before_the_first_answer", async () => {
+    // Task 17 review m4: the stylesheet takes an empty line out of the flow only without data-holds-height, so the figures do not move.
+    const user = userEvent.setup();
+    const app = openDashboard();
+    const first = app.crm.hold("GET", "/api/crm/dashboard");
+    await first.arrived;
+    expect(statusLine()).toHaveTextContent(/^$/);
+    expect(statusLine()).not.toHaveAttribute("data-holds-height");
+    first.release();
+    await figuresShown();
+    expect(statusLine()).toHaveAttribute("data-holds-height");
+    const held = app.crm.hold("GET", "/api/crm/dashboard");
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await held.arrived;
+    expect(statusLine()).toHaveTextContent(/^$/);
+    expect(statusLine()).toHaveAttribute("data-holds-height");
+    held.release();
+    await waitFor(() => {
+      expect(statusLine()).not.toHaveTextContent(/^$/);
+    });
+    expect(statusLine()).toHaveAttribute("data-holds-height");
+  });
+
   it("A_500_reads_who_I_am_again_once_and_says_it_failed_with_no_retry", async () => {
     const user = userEvent.setup();
     const app = openDashboard({ crm: { dashboardFailing: { status: 500, slug: "server-error", title: "An unexpected error occurred.", times: 1 } } });
