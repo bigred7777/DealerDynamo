@@ -1,5 +1,5 @@
-import { ApiError, NetworkError, problemType } from "../../../api/problem";
-import { crmErrorMessage } from "../crmProblems";
+import { ApiError, problemType } from "../../../api/problem";
+import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
 import { formatStoreDateTime, zoneName } from "../crmTime";
 import { workspaceWords } from "./workspaceWords";
 
@@ -47,7 +47,7 @@ function invalidSend(error: ApiError, ctx: RefusalContext): Refusal {
  * customer can start messages again, and nothing is offered.
  */
 export function refusalFor(error: unknown, ctx: RefusalContext): Refusal {
-  if (error instanceof NetworkError) return words.unclear;
+  if (isUnclearOutcome(error)) return words.unclear;
   if (!(error instanceof ApiError)) return { title: words.notSent, next: crmErrorMessage(error) };
   if (error.status === 400) return invalidSend(error, ctx);
   if (error.status === 409) {

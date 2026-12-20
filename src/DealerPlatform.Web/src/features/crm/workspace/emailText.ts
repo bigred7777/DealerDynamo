@@ -13,11 +13,19 @@ const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;
  * plain text (escaping it itself), remove this function's use in the same change, or every customer gets "&amp;" for "&".
  */
 export function escapeEmailText(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => entities[c] ?? c).replace(/\r\n|\r|\n/g, "<br>\n");
+  return (
+    text
+      .replace(/[&<>"']/g, (c) => entities[c] ?? c)
+      // A mail client collapses runs of spaces: every second space of a run (a tab counts as one) is a non-breaking one, so the
+      // customer sees the spacing that was typed.
+      .replace(/\t/g, " ")
+      .replace(/ {2,}/g, (run) => Array.from(run, (_, i) => (i % 2 === 1 ? "&nbsp;" : " ")).join(""))
+      .replace(/\r\n|\r|\n/g, "<br>\n")
+  );
 }
 
 /** Elements that end a line where they close. */
-const blocks = new Set(["P", "DIV", "LI", "TR", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "TABLE", "UL", "OL"]);
+const blocks = new Set(["p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "table", "ul", "ol"]);
 
 /**
  * An outbound email's body (HTML) as the text the customer reads: parsed into an inert document (`DOMParser` runs no script and loads
@@ -34,12 +42,14 @@ export function emailBodyAsText(html: string): string {
         let text = child.textContent ?? "";
         // `escapeEmailText` writes "<br>\n": the source's own break after a <br> is not a second line.
         if (afterBreak) text = text.replace(/^\r?\n/, "");
-        lines.push(text.replace(/\r?\n/g, " "));
+        // A non-breaking space (written by escapeEmailText to keep typed spacing) reads as the space that was typed.
+        lines.push(text.replace(/\r?\n/g, " ").replace(/\u00a0/g, " "));
         afterBreak = false;
       } else if (child instanceof Element) {
-        const tag = child.tagName;
-        if (tag === "SCRIPT" || tag === "STYLE" || tag === "HEAD" || tag === "TEMPLATE") continue;
-        if (tag === "BR") {
+        // The local name, lower-cased: an SVG or MathML element keeps the case it was written in (an SVG <script> is "script").
+        const tag = child.localName.toLowerCase();
+        if (tag === "script" || tag === "style" || tag === "head" || tag === "template") continue;
+        if (tag === "br") {
           lines.push("\n");
           afterBreak = true;
           continue;

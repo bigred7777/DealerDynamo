@@ -34,8 +34,10 @@ function Entry({ entry, zone }: { entry: HistoryEntry; zone: string }) {
         {entry.later !== undefined && <p className={styles.line}>{entry.later}</p>}
         {entry.subject !== null && entry.subject !== "" && <p className={styles.line}>{words.subject(entry.subject)}</p>}
         {/* Text only: an outbound email's HTML is read as text from an inert parse, never put into the page as HTML. */}
-        <p className={styles.body}>{entry.html ? emailBodyAsText(entry.body) : entry.body}</p>
-        {entry.by !== undefined && <p className={styles.muted}>{words.sentBy(entry.by)}</p>}
+        <p dir="auto" className={styles.body}>
+          {entry.html ? emailBodyAsText(entry.body) : entry.body}
+        </p>
+        {entry.by !== undefined && <p className={styles.muted}>{entry.state === "NotSent" ? words.loggedBy(entry.by) : words.sentBy(entry.by)}</p>}
       </li>
     );
   }
@@ -54,7 +56,11 @@ function Entry({ entry, zone }: { entry: HistoryEntry; zone: string }) {
           {line}
         </p>
       ))}
-      {entry.body !== undefined && entry.body !== "" && <p className={styles.body}>{entry.body}</p>}
+      {entry.body !== undefined && entry.body !== "" && (
+        <p dir="auto" className={styles.body}>
+          {entry.body}
+        </p>
+      )}
       {entry.by !== undefined && <p className={styles.muted}>{words.loggedBy(entry.by)}</p>}
     </li>
   );
@@ -68,13 +74,17 @@ function Entry({ entry, zone }: { entry: HistoryEntry; zone: string }) {
  */
 export function History() {
   const { customer, zone } = useWorkspace();
+  const { openHistories } = useCrmArea();
   const headingId = useId();
+  // While this history is on screen, a reply from this customer is announced here, not also by a toast (useCrmLive).
+  useEffect(() => openHistories.add(customer.id), [openHistories, customer.id]);
   const timeline = useTimeline(customer.id);
   const items = timeline.data?.pages.flatMap((page) => page.items) ?? [];
   const entries = historyItems(items);
 
   // A reply that arrives while the list is open is announced (not the first read, not a page of earlier history).
-  const [news, setNews] = useState("");
+  // Each announcement is a new node in the status region (`n` is its key), so a second reply with the same words is announced again.
+  const [news, setNews] = useState({ text: "", n: 0 });
   const [seen, setSeen] = useState<ReadonlySet<string> | undefined>(undefined);
   const newestIds = entries.map((e) => e.id).join(",");
   const [seenFor, setSeenFor] = useState("");
@@ -83,7 +93,9 @@ export function History() {
     const now = new Set(entries.map((e) => e.id));
     if (seen !== undefined) {
       const fresh = entries.find((e) => !seen.has(e.id) && e.kind === "message" && e.direction === "Inbound");
-      if (fresh !== undefined && fresh.kind === "message" && entries.indexOf(fresh) === 0) setNews(words.newReply(fresh.channel));
+      if (fresh !== undefined && fresh.kind === "message" && entries.indexOf(fresh) === 0) {
+        setNews((before) => ({ text: words.newReply(fresh.channel), n: before.n + 1 }));
+      }
     }
     setSeen(now);
   }
@@ -138,7 +150,7 @@ export function History() {
         {words.heading}
       </h2>
       <p role="status" className={styles.news} data-testid="history-news">
-        {news}
+        {news.text !== "" && <span key={news.n}>{news.text}</span>}
       </p>
       {body}
     </section>

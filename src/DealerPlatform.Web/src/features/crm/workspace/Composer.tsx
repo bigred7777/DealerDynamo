@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -93,9 +93,26 @@ export function Composer() {
   const send = useSendMessage();
   const ids = useId();
   const messageRef = useRef<HTMLTextAreaElement>(null);
+  const subjectRef = useRef<HTMLInputElement>(null);
   const [refused, setRefused] = useState<unknown>(undefined);
   const [fieldError, setFieldError] = useState<{ field: "body" | "subject"; message: string } | undefined>(undefined);
   const [consentOpen, setConsentOpen] = useState(false);
+  // After a send the message field gets focus once it is on the page again (a template send brings it back in the next render).
+  const focusMessage = useRef(false);
+  useEffect(() => {
+    if (!focusMessage.current || messageRef.current === null) return;
+    focusMessage.current = false;
+    messageRef.current.focus();
+  });
+  // A refusal belongs to the store that was asked: a change of store clears it (and any field error), and keeps the draft.
+  const [refusedAt, setRefusedAt] = useState(actingStoreId);
+  if (refusedAt !== actingStoreId) {
+    setRefusedAt(actingStoreId);
+    setRefused(undefined);
+    setFieldError(undefined);
+  }
+  // The customer is read again after a refusal: until that read settles, no next step is offered (it may rest on stale consent).
+  const customerFetching = useIsFetching({ queryKey: crmKeys.customer(customer.id) }) > 0;
 
   const channel = draft.channel ?? defaultChannel(customer);
   const points = pointsOf(customer, channel);
@@ -103,6 +120,7 @@ export function Composer() {
   const templates = useSendingTemplates(actingStoreId, channel, true);
   const template = draft.templateId === "" ? undefined : templates.data?.find((t) => t.id === draft.templateId);
   const day = (instant: string) => formatStoreDate(instant, zone);
+  const sentLength = (text: string) => (channel === "Email" ? escapeEmailText(text).length : text.length);
 
   // The history is read again after a send, since no push tells of a message sent or delivered; the timers go with the composer.
   const rereads = useRef<number[]>([]);
@@ -148,6 +166,7 @@ export function Composer() {
   const canRecordAgreement = ws.canLogForCustomer && channel === "Sms" && chosen?.consent === "None";
 
   const actionFor = (action: "recordConsent" | "details" | undefined) => {
+    if (refused !== undefined && customerFetching) return undefined;
     if (action === "recordConsent" && canRecordAgreement) {
       return {
         label: words.recordAgreement,
@@ -167,7 +186,8 @@ export function Composer() {
       const body = draft.body.trim();
       const subject = draft.subject.trim();
       const tooLittle = template === undefined && body === "";
-      const tooMuch = template === undefined && body.length > maxBody[channel];
+      // An email is measured as the server measures it: the escaped text that is sent.
+      const tooMuch = template === undefined && sentLength(body) > maxBody[channel];
       if (tooLittle || tooMuch) {
         setFieldError({ field: "body", message: tooLittle ? words.typeMessage : words.tooLong(maxBody[channel]) });
         messageRef.current?.focus();
@@ -175,6 +195,7 @@ export function Composer() {
       }
       if (channel === "Email" && subject.length > maxSubject) {
         setFieldError({ field: "subject", message: words.subjectTooLong });
+        subjectRef.current?.focus();
         return;
       }
       try {
@@ -199,7 +220,7 @@ export function Composer() {
             }, after),
           );
         }
-        messageRef.current?.focus();
+        focusMessage.current = true;
       } catch (error) {
         send.reset();
         if (isSessionEnded(error)) return;
@@ -322,6 +343,7 @@ export function Composer() {
               error={fieldError?.field === "subject" ? fieldError.message : undefined}
             >
               <TextInput
+                ref={subjectRef}
                 value={draft.subject}
                 autoComplete="off"
                 onChange={(event) => {
@@ -343,7 +365,7 @@ export function Composer() {
                   }}
                 />
               </Field>
-              <CharacterCount value={draft.body} max={maxBody[channel]} always />
+              <CharacterCount value={channel === "Email" ? escapeEmailText(draft.body.trim()) : draft.body} max={maxBody[channel]} always />
             </>
           ) : (
             <div className={styles.preview}>
@@ -378,7 +400,7 @@ export function Composer() {
           )}
 
           <div className={styles.actions}>
-            <Button type="submit" variant="primary" busy={send.isPending} disabled={blocked !== undefined} aria-describedby={notice === undefined ? undefined : noticeId}>
+            <Button type="submit" variant="primary" busy={send.isPending} aria-disabled={blocked !== undefined ? true : undefined} aria-describedby={notice === undefined ? undefined : noticeId}>
               {words.send(channel)}
             </Button>
           </div>

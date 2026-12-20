@@ -35,6 +35,17 @@ export interface CrmAreaValue {
    * state), so Back from a customer shows the same list. Forgotten when the area closes, on reload and when the person changes.
    */
   customerSearch: CustomerSearchMemory;
+  /**
+   * The customers whose History is on screen now (ids, in memory only): a reply from one of them is announced by that History, so the
+   * live updates raise no toast for it (they still read it).
+   */
+  openHistories: OpenHistories;
+}
+
+export interface OpenHistories {
+  /** Notes `customerId` as on screen; the returned function takes it off again (for an effect's clean-up). */
+  add: (customerId: string) => () => void;
+  has: (customerId: string) => boolean;
 }
 
 export interface CustomerSearch {

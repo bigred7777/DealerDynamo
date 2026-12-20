@@ -5,7 +5,7 @@ import { readStoreChoice, writeStoreChoice } from "../../../app/crmStoreChoice";
 import { LoadingPage } from "../../../app/guardViews";
 import { useAuth } from "../../../app/useAuth";
 import { isKnownZone } from "../crmTime";
-import { CrmAreaContext, type CrmAreaValue, type CustomerSearch, type CustomerSearchMemory } from "./crmAreaContext";
+import { CrmAreaContext, type CrmAreaValue, type CustomerSearch, type CustomerSearchMemory, type OpenHistories } from "./crmAreaContext";
 import { chooseStore } from "./storeChoice";
 
 export interface CrmAreaProviderProps {
@@ -81,6 +81,23 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
     customerSearch.keep({ text: "", page: 1 });
   }, [userId, customerSearch]);
 
+  // The customers whose History is on screen (a count per id, so two mounts of one History do not undo each other).
+  const [openHistories] = useState<OpenHistories>(() => {
+    const open = new Map<string, number>();
+    return {
+      add: (customerId) => {
+        const id = customerId.toLowerCase();
+        open.set(id, (open.get(id) ?? 0) + 1);
+        return () => {
+          const left = (open.get(id) ?? 1) - 1;
+          if (left <= 0) open.delete(id);
+          else open.set(id, left);
+        };
+      },
+      has: (customerId) => open.has(customerId.toLowerCase()),
+    };
+  });
+
   const viewerZone = givenZone ?? browserZone();
   const value = useMemo<CrmAreaValue | undefined>(() => {
     if (me === undefined || store === undefined) return undefined;
@@ -99,8 +116,9 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
       storeLostFor,
       dismissStoreLost,
       customerSearch,
+      openHistories,
     };
-  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch]);
+  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, openHistories]);
 
   if (value === undefined) {
     // Only between a lost right and the guard taking the person away.

@@ -19,6 +19,7 @@ import {
   workspaceStoreId,
 } from "../../../test/crmWorkspace";
 import { appSettled } from "../../../test/settled";
+import { useNavigate } from "react-router";
 
 const composer = () => screen.getByRole("region", { name: "Write to the customer" });
 const messageField = () => within(composer()).getByRole("textbox", { name: "Message" });
@@ -44,6 +45,12 @@ const storageText = (storage: Storage) =>
     const key = storage.key(i) ?? "";
     return `${key}=${storage.getItem(key) ?? ""}`;
   }).join("\n");
+
+/** Send is off for assistive technology and clicks, yet stays a focusable button (never natively disabled). */
+function expectSendOff() {
+  expect(sendButton()).toHaveAttribute("aria-disabled", "true");
+  expect(sendButton()).not.toBeDisabled();
+}
 
 async function noAxeViolations() {
   await appSettled();
@@ -101,7 +108,7 @@ describe("Composer", () => {
     const user = userEvent.setup();
     const app = await openWorkspace();
     await user.selectOptions(toField(), "Work (555) 010-0002, asked not to get texts");
-    expect(sendButton()).toBeDisabled();
+    expectSendOff();
     expect(composer()).toHaveTextContent("This customer asked not to get texts at this number.");
     expect(composer()).toHaveTextContent("Only the customer can start texts again, by texting START to the store.");
     expect(within(composer()).queryByRole("button", { name: "Record agreement" })).not.toBeInTheDocument();
@@ -117,10 +124,10 @@ describe("Composer", () => {
     await openWorkspace();
     await chooseChannel(user, "Email");
     await user.selectOptions(toField(), "Other customer3@example.com, asked not to get email");
-    expect(sendButton()).toBeDisabled();
+    expectSendOff();
     expect(composer()).toHaveTextContent("This customer asked not to get email at this address.");
     await user.selectOptions(toField(), "Work customer2@example.com, bounced");
-    expect(sendButton()).toBeDisabled();
+    expectSendOff();
     expect(composer()).toHaveTextContent("Email to this address bounced, so it was not sent.");
     await noAxeViolations();
     await user.click(within(composer()).getByRole("button", { name: "Open Details" }));
@@ -327,7 +334,7 @@ describe("Composer", () => {
       expect(composer()).toHaveTextContent("Asked not to get texts on 18 Dec 2026");
     });
     expect(within(composer()).getByRole("alert")).toHaveTextContent("This customer asked not to get texts at this number.");
-    expect(sendButton()).toBeDisabled();
+    expectSendOff();
     expect(within(composer()).queryByRole("button", { name: "Record agreement" })).not.toBeInTheDocument();
   });
 
@@ -533,5 +540,157 @@ describe("Composer", () => {
     await user.type(messageField(), "Hello");
     await user.click(sendButton());
     expect(await within(composer()).findByRole("alert")).toHaveTextContent("You can send it from 19 Dec 2026, 8:00 AM (Central Time).");
+  });
+  it("A_refusal_is_cleared_when_the_store_changes_and_the_draft_is_kept", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace({
+      stores: [crmStore({ ...bay }), crmStore({ ...harbor })],
+      customer: workspaceCustomer({ leads: [] }),
+      crm: { senders: { [bay.rooftopId]: ["Email"] } },
+    });
+    await user.type(messageField(), "Half written");
+    await user.click(sendButton());
+    expect(await within(composer()).findByRole("alert")).toHaveTextContent("Bay Motors cannot send texts yet.");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Harbor Motors");
+    await waitFor(() => {
+      expect(composer()).toHaveTextContent("Sending from Harbor Motors");
+    });
+    expect(within(composer()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(composer()).not.toHaveTextContent("cannot send texts yet");
+    expect(messageField()).toHaveValue("Half written");
+    expect(messageField()).not.toHaveAttribute("aria-invalid", "true");
+    expect(app.crm.sends).toHaveLength(1);
+    await noAxeViolations();
+  });
+
+  it("A_field_error_is_cleared_when_the_store_changes", async () => {
+    const user = userEvent.setup();
+    await openWorkspace({ stores: [crmStore({ ...bay }), crmStore({ ...harbor })], customer: workspaceCustomer({ leads: [] }) });
+    await user.click(sendButton());
+    expect(await within(composer()).findByText("Type a message.")).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Harbor Motors");
+    await waitFor(() => {
+      expect(composer()).toHaveTextContent("Sending from Harbor Motors");
+    });
+    expect(within(composer()).queryByText("Type a message.")).not.toBeInTheDocument();
+  });
+
+  it("Send_keeps_focus_and_is_aria_disabled_when_a_refusal_turns_it_off", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace();
+    (app.crm.state.customers.consents ??= {})["Sms:+15550100001"] = consent("Sms", "OptOut", "2026-12-18T14:00:00Z");
+    await user.type(messageField(), "Hello");
+    await user.click(sendButton());
+    await within(composer()).findByRole("alert");
+    await waitFor(() => {
+      expect(sendButton()).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(sendButton()).not.toBeDisabled();
+    expect(sendButton()).toHaveFocus();
+    expect(sendButton()).toHaveAccessibleDescription(/asked not to get texts at this number/);
+    await user.click(sendButton());
+    await user.keyboard("{Enter}");
+    await appSettled();
+    expect(app.crm.sends).toHaveLength(1);
+    await noAxeViolations();
+  });
+
+  it.each([
+    { status: 500, raw: true },
+    { status: 502, raw: true },
+    { status: 504, raw: true },
+    { status: 502, raw: false },
+  ])("A $status answer that may come after the send says we could not tell and reads the history again", async ({ status, raw }) => {
+    const user = userEvent.setup();
+    const app = await openWorkspace();
+    app.crm.state.messages.refuseSend = { status, slug: "internal-error", raw };
+    const reads = app.crm.state.messages.timelineReads;
+    await user.type(messageField(), "Maybe sent");
+    await user.click(sendButton());
+    const alert = await within(composer()).findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell whether this was sent.");
+    expect(alert).toHaveTextContent("Check the history before you send it again.");
+    expect(alert).not.toHaveTextContent("It was not sent.");
+    expect(messageField()).toHaveValue("Maybe sent");
+    await waitFor(() => {
+      expect(app.crm.state.messages.timelineReads).toBeGreaterThan(reads);
+    });
+  });
+
+  it("An_email_is_measured_as_it_is_sent_escaped", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace();
+    await chooseChannel(user, "Email");
+    // 20,001 characters typed; 100,005 once "&" is written "&amp;" for the inbox.
+    paste("&".repeat(20_001));
+    expect(composer()).toHaveTextContent("100,005 of 100,000 characters");
+    await user.click(sendButton());
+    expect(await within(composer()).findByText("Shorten the message: at most 100,000 characters.")).toBeInTheDocument();
+    expect(app.crm.sends).toHaveLength(0);
+  });
+
+  it("After_a_template_send_focus_is_on_the_message_field", async () => {
+    const user = userEvent.setup();
+    await openWorkspace({ templates: { [workspaceStoreId]: [template(1)] } });
+    await waitFor(() => {
+      expect(within(templateField()).getAllByRole("option")).toHaveLength(2);
+    });
+    await user.selectOptions(templateField(), "Template 1");
+    await user.click(sendButton());
+    await queued();
+    await waitFor(() => {
+      expect(messageField()).toHaveFocus();
+    });
+  });
+
+  it("A_subject_too_long_puts_focus_on_Subject", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace();
+    await chooseChannel(user, "Email");
+    const subject = within(composer()).getByRole("textbox", { name: "Subject" });
+    fireEvent.change(subject, { target: { value: "S".repeat(201) } });
+    paste("Hello");
+    await user.click(sendButton());
+    expect(await within(composer()).findByText("Shorten the subject: at most 200 characters.")).toBeInTheDocument();
+    expect(subject).toHaveFocus();
+    expect(app.crm.sends).toHaveLength(0);
+  });
+
+  it("No_next_step_is_offered_until_the_customer_read_after_a_refusal_settles", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace();
+    app.crm.state.messages.refuseSend = { status: 409, slug: "sms-no-optin", extensions: { reason: "sms-no-optin" } };
+    await user.selectOptions(toField(), "Home (555) 010-0003");
+    const held = app.crm.hold("GET", `/api/customers/${workspaceCustomerId}`);
+    await user.type(messageField(), "Hello");
+    await user.click(sendButton());
+    const alert = await within(composer()).findByRole("alert");
+    await held.arrived;
+    expect(within(alert).queryByRole("button")).not.toBeInTheDocument();
+    held.release();
+    expect(await within(alert).findByRole("button", { name: "Record agreement" })).toBeInTheDocument();
+  });
+
+  it("One_customer_s_draft_never_appears_on_another_customer_s_page", async () => {
+    const user = userEvent.setup();
+    const other = customer360(2, { leads: [] });
+    function GoToOther() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => void navigate(`/crm/customers/${other.id}`)}>
+          Test: other customer
+        </button>
+      );
+    }
+    const app = await openWorkspace({ extra: <GoToOther /> });
+    app.crm.state.customers.customers.push(other);
+    await user.type(messageField(), "For customer one only");
+    await user.click(screen.getByRole("button", { name: "Test: other customer" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(other.firstName ?? "");
+    });
+    await screen.findByRole("region", { name: "Write to the customer" });
+    expect(messageField()).toHaveValue("");
+    expect(document.body.textContent).not.toContain("For customer one only");
   });
 });

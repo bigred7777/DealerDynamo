@@ -30,3 +30,16 @@ export function crmErrorMessage(error: unknown): string {
 export function mayBeAccessChange(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
+
+/**
+ * Whether a failed write leaves it unknown if the server did the work: no answer at all, a 502 or 504 (a gateway gave up waiting), or
+ * any other answer of 500 or above that is not the API's own problem document (it may come after the work was saved). The API's own
+ * refusals before doing anything (a 503 `service-unavailable`, for example) are not unclear. Screens say "We could not tell whether
+ * ..." and read the list again, so nothing is done twice by mistake.
+ */
+export function isUnclearOutcome(error: unknown): boolean {
+  if (error instanceof NetworkError) return true;
+  if (!(error instanceof ApiError) || error.status < 500) return false;
+  if (error.status === 502 || error.status === 504) return true;
+  return !(error.type ?? "").startsWith(problemType(""));
+}

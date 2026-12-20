@@ -12,6 +12,11 @@ describe("escapeEmailText", () => {
     expect(escapeEmailText("Hello {{customer.firstName}}")).toBe("Hello {{customer.firstName}}");
   });
 
+  it("keeps typed spacing: every second space of a run is non-breaking, a tab is a space", () => {
+    expect(escapeEmailText("a  b   c\td")).toBe("a &nbsp;b &nbsp; c d");
+    expect(escapeEmailText("one space")).toBe("one space");
+  });
+
   it("treats a Windows line break as one break", () => {
     expect(escapeEmailText("one\r\ntwo")).toBe("one<br>\ntwo");
   });
@@ -21,6 +26,11 @@ describe("emailBodyAsText", () => {
   it("shows what was typed back exactly as typed", () => {
     const typed = 'Hi Jordan & family,\n<script>alert("x")</script>\n\nSee you at 5 > 4';
     expect(emailBodyAsText(escapeEmailText(typed))).toBe(typed);
+    expect(emailBodyAsText(escapeEmailText("Price:    $20,000"))).toBe("Price:    $20,000");
+  });
+
+  it("drops an SVG script or style, whatever its case", () => {
+    expect(emailBodyAsText("<p>Hello</p><svg><script>alert(1)</script><style>p{}</style></svg>")).toBe("Hello");
   });
 
   it("reads a template's HTML as text, with paragraphs and breaks as lines, and runs nothing", () => {

@@ -95,4 +95,26 @@ describe("refusalFor", () => {
       next: "Check the history before you send it again.",
     });
   });
+
+  it.each([
+    ["a 500 with no problem document", new ApiError(500, "Something went wrong on our side.")],
+    ["a 500 from a proxy with its own type", new ApiError(500, "Error.", { type: "about:blank" })],
+    ["a 502", new ApiError(502, "Bad gateway.")],
+    ["a 502 even with the API's problem type", new ApiError(502, "Bad gateway.", { type: problemType("internal-error") })],
+    ["a 504", new ApiError(504, "Gateway timeout.")],
+    ["a 503 that is not the API's own", new ApiError(503, "Unavailable.")],
+  ])("%s_says_we_could_not_tell", (_name, error) => {
+    expect(refusalFor(error, text)).toEqual({
+      title: "We could not tell whether this was sent.",
+      next: "Check the history before you send it again.",
+    });
+  });
+
+  it("the_API_s_own_503_and_500_keep_their_words", () => {
+    expect(refusalFor(new ApiError(503, "Busy.", { type: problemType("service-unavailable") }), text)).toEqual({
+      title: "It was not sent.",
+      next: "DealerDynamo is busy. Try again in a minute.",
+    });
+    expect(refusalFor(new ApiError(500, "Something went wrong on our side.", { type: problemType("internal-error") }), text).title).toBe("It was not sent.");
+  });
 });

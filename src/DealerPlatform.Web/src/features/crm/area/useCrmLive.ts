@@ -156,6 +156,12 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
       if (read !== undefined && now - read >= 0 && now - read < liveTwinDropMs) return;
     }
     const raised = toastFor(nudge, area);
+    // A reply from a customer whose History is on screen is read at once and announced there: no toast says it again.
+    if (raised !== undefined && nudge.type === "crm.message.received" && nudge.customerId !== undefined && area.openHistories.has(nudge.customerId)) {
+      readAt.current.set(twinKey(nudge), now);
+      queue.urgent(keys);
+      return;
+    }
     const last = raised === undefined ? undefined : shownAt.current.get(raised.key);
     if (raised === undefined || (last !== undefined && now - last < liveToastRepeatMs)) {
       queue.add(keys);

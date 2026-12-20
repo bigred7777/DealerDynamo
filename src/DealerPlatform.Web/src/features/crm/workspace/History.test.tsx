@@ -208,4 +208,69 @@ describe("History", () => {
     expect(app.location()).not.toContain("7731");
     expect(JSON.stringify(app.locationState() ?? null)).not.toContain("7731");
   });
+  it("A_reply_on_the_open_history_is_announced_once_with_no_toast_and_a_second_reply_is_announced_again", async () => {
+    const app = await openWorkspace({ timeline: [historyMessage(1, 30)] });
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    const status = screen.getByTestId("history-news");
+    // Every node added to the status region is one announcement.
+    const said: string[] = [];
+    const watcher = new MutationObserver((records) => {
+      for (const record of records) for (const node of record.addedNodes) said.push(node.textContent ?? "");
+    });
+    watcher.observe(status, { childList: true, characterData: true, subtree: true });
+    const push = (n: number, body: string) => {
+      const reply = historyMessage(n, 0, { direction: "Inbound", deliveryStatus: "Received", body });
+      app.crm.state.messages.timeline[workspaceCustomerId.toLowerCase()]?.unshift(reply);
+      act(() => {
+        const payload = { messageId: reply.id, customerId: workspaceCustomerId, rooftopId: workspaceStoreId, assignedUserId: fakeMe.userId };
+        fakeRealtime().emitCrm("assigned", "crm.message.received", payload);
+        fakeRealtime().emitCrm("notify", "crm.message.received", payload);
+      });
+    };
+    push(2, "First made-up reply.");
+    expect(await within(historyList()).findByText("First made-up reply.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(status).toHaveTextContent("New text from the customer. It is at the top of the history.");
+    });
+    // The page announces it; no toast says it again.
+    expect(screen.queryByText("A customer replied")).not.toBeInTheDocument();
+    // A second push inside 5 seconds waits in the live queue (Task 9): its timers are run here, not waited for.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      push(3, "Second made-up reply.");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await within(historyList()).findByText("Second made-up reply.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(said.filter((text) => text === "New text from the customer. It is at the top of the history.")).toHaveLength(2);
+    });
+    watcher.disconnect();
+    expect(screen.queryByText("A customer replied")).not.toBeInTheDocument();
+    await noAxeViolations();
+  });
+
+  it("A_message_that_was_not_sent_says_By_not_Sent_by", async () => {
+    await openWorkspace({
+      timeline: [
+        historyMessage(1, 5, { deliveryStatus: "Failed", userDisplayName: "Casey Placeholder" }),
+        historyMessage(2, 10, { deliveryStatus: "Delivered", userDisplayName: "Casey Placeholder" }),
+      ],
+    });
+    expect(rows()[0]).toHaveTextContent("Not sent");
+    expect(rows()[0]).toHaveTextContent("By Casey Placeholder");
+    expect(rows()[0]).not.toHaveTextContent("Sent by");
+    expect(rows()[1]).toHaveTextContent("Sent by Casey Placeholder");
+  });
+
+  it("Bodies_read_in_their_own_direction", async () => {
+    await openWorkspace({ timeline: [historyMessage(1, 5, { direction: "Inbound", deliveryStatus: "Received", body: "Made-up reply." }), historyActivity(2, 10, { body: "Made-up note." })] });
+    expect(within(historyList()).getByText("Made-up reply.")).toHaveAttribute("dir", "auto");
+    expect(within(historyList()).getByText("Made-up note.")).toHaveAttribute("dir", "auto");
+  });
 });

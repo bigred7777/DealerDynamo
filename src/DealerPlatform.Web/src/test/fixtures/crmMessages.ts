@@ -30,6 +30,8 @@ export interface SendRefusal {
   extensions?: Record<string, unknown> | undefined;
   /** How many sends it answers (default 1). */
   times?: number | undefined;
+  /** Answer with a plain text body, not a problem document (as a gateway or proxy does). */
+  raw?: boolean | undefined;
 }
 
 export interface MessagesState {
@@ -156,6 +158,7 @@ export function messageHandlers(state: MessagesState, sends: SendRequest[], opti
       if (refusal !== undefined && (refusal.times ?? 1) > 0) {
         refusal.times = (refusal.times ?? 1) - 1;
         if (refusal.times === 0) state.refuseSend = undefined;
+        if (refusal.raw === true) return new HttpResponse("Bad gateway", { status: refusal.status, headers: { "Content-Type": "text/plain" } });
         return problemResponse(refusal.status, refusal.slug, refusal.title ?? "Refused.", refusal.extensions);
       }
       const channel = body.channel;
