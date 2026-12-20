@@ -18,7 +18,7 @@ The public website for Dealer Dynamo: a landing page and pages of product screen
 
 The screens are shown with one picture per screen design, in ten groups that follow the product's areas: signing in, the staff
 console, viewing as a dealer, the dealership administration area, people, chat and the CRM (people and chat are built, not yet
-released; the CRM is being built).
+released; the CRM's daily work screens are built and not yet released to dealers).
 Each screen has a heading, one to three sentences on what it is for, and a thumbnail that links to the full-size picture. All data in
 the pictures is made-up demo data (Harbor Motors and other invented dealers, `example.com` addresses and fictional 555 phone numbers).
 
