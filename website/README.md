@@ -16,8 +16,9 @@ The public website for Dealer Dynamo: a landing page and pages of product screen
 
 ## The screens pages
 
-The screens are shown with one picture per screen design, in nine groups that follow the product's areas: signing in, the staff
-console, viewing as a dealer, the dealership administration area, people and chat (people and chat are built, not yet released).
+The screens are shown with one picture per screen design, in ten groups that follow the product's areas: signing in, the staff
+console, viewing as a dealer, the dealership administration area, people, chat and the CRM (people and chat are built, not yet
+released; the CRM is being built).
 Each screen has a heading, one to three sentences on what it is for, and a thumbnail that links to the full-size picture. All data in
 the pictures is made-up demo data (Harbor Motors and other invented dealers, `example.com` addresses and fictional 555 phone numbers).
 
@@ -36,7 +37,8 @@ group's `id`:
 | `screens/dealer-administration.html` | Dealership administration | 7 |
 | `screens/people.html` | People | 33 |
 | `screens/chat.html` | Chat | 34 |
-| | In all | 120 |
+| `screens/crm-daily-work.html` | CRM: daily work | 6 |
+| | In all | 126 |
 
 A group page has a breadcrumb back to the overview, the group's title and introduction, a heading with its number of screens, the
 screens themselves (each an `<article class="screen">` with an `id`), and links to the previous and next group at the bottom. The
@@ -52,6 +54,12 @@ The pictures are taken from the HTML mockups made in the design tool (the `.dc.h
 dealer list, are in `docs/design/admin-console/mockups/`). Each artboard was opened in headless Chrome at the artboard's own width (1280 px, or 720 px for
 the sign-in pages) and captured at its full height. The design tool's wrapper is not needed: in a copy of the file, the `<x-dc>` and
 `<helmet>` tags are unwrapped, the styles from `<helmet>` go into `<head>`, and the design tool's scripts are removed.
+
+The CRM screens (from 20 Dec 2026, `screens/crm-daily-work.html`) are pictures of the built app itself rather than of hand-made
+mockups: the production build is served as plain files, a Playwright script answers the API with made-up demo data and fixes the
+clock, and each state is captured at 1280 px wide, trimmed to its content. The same run saves the rendered page, with the app's own
+stylesheet, as the state's `.dc.html` artboard in `docs/design/crm/mockups/`, so the picture and the artboard match the screen as
+built.
 
 ### Adding a screen
 
@@ -75,8 +83,8 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-`images/mockups/` is 8.63 MB with 120 screens: 5.45 MB of full-size pictures at quality 30 and 3.17 MB of thumbnails at
-quality 75. That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
+`images/mockups/` is 8.92 MB with 126 screens: 5.64 MB of full-size pictures at quality 30 and 3.28 MB of thumbnails at
+quality 75 (the six CRM screens added 0.30 MB). That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
 quality 85, where small text stays clean, the same pictures come to 14.9 MB. Before adding pictures, trim empty space below a
 screen, and keep the folder from growing more than the new screens need.
 
