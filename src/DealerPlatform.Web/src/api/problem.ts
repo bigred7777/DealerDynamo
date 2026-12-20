@@ -41,6 +41,10 @@ export class ApiError extends Error {
    * `webhook-limit-reached`), host names only, read by the server in that request. `ours`: DealerDynamo's own webhook host.
    */
   readonly webhookHosts?: readonly WebhookHost[];
+  /** A text refused for quiet hours (409 `quiet-hours`): the earliest instant it may be sent (ISO 8601, UTC). */
+  readonly notBefore?: string;
+  /** A send refused by the customer's consent: the consent rule's reason slug (the `reason` member, for example `sms-no-optin`). */
+  readonly consentReason?: string;
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -54,6 +58,8 @@ export class ApiError extends Error {
     if (details.correlationId !== undefined) this.correlationId = details.correlationId;
     if (details.blockingStep !== undefined) this.blockingStep = details.blockingStep;
     if (details.webhookHosts !== undefined) this.webhookHosts = details.webhookHosts;
+    if (details.notBefore !== undefined) this.notBefore = details.notBefore;
+    if (details.consentReason !== undefined) this.consentReason = details.consentReason;
   }
 }
 
@@ -73,6 +79,8 @@ export interface ApiErrorDetails {
   correlationId?: string | undefined;
   blockingStep?: string | undefined;
   webhookHosts?: readonly WebhookHost[] | undefined;
+  notBefore?: string | undefined;
+  consentReason?: string | undefined;
 }
 
 /**
@@ -124,7 +132,19 @@ export function toApiError(response: Response, body: unknown): ApiError {
     correlationId: text(problem["correlationId"]),
     blockingStep: text(problem["blockingStep"]),
     webhookHosts: webhookHostsOf(problem["webhookHosts"]),
+    notBefore: instantOf(problem["notBefore"]),
+    consentReason: slugOf(problem["reason"]),
   });
+}
+
+/** An ISO 8601 instant the server wrote (`notBefore`), else undefined. */
+function instantOf(value: unknown): string | undefined {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value) ? value : undefined;
+}
+
+/** A short machine slug (`reason`: `sms-no-optin`), else undefined: never free text. */
+function slugOf(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(value) && value.length <= 64 ? value : undefined;
 }
 
 /** The `webhookHosts` member when it is a list of `{host, ours}` (anything else in it is left out), else undefined. */

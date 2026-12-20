@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 import { ApiError } from "../../../api/problem";
 import { NotFoundPage } from "../../../app/NotFoundPage";
@@ -6,6 +6,10 @@ import { isRecordId } from "../../../app/paths";
 import { useAuth } from "../../../app/useAuth";
 import { ErrorState, Spinner, Tabs, type TabItem } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
+import { useCrmArea } from "../area/useCrmArea";
+import { HistoryPanel } from "../workspace/History";
+import { Workspace } from "../workspace/Workspace";
+import { workspaceWords } from "../workspace/workspaceWords";
 import { crmErrorMessage } from "../crmProblems";
 import { CustomerDetails } from "./CustomerDetails";
 import { CustomerHeader } from "./CustomerHeader";
@@ -16,15 +20,30 @@ import styles from "./customers.module.css";
 const words = customerWords.page;
 
 /**
- * The customer page's tabs, in order. The first is the one shown on arrival. Task 11 puts History first (`id: "history"`), Task 12 adds
- * Tasks and appointments (`id: "work"`) after it; Details stays last. The tab chosen is never in the address.
+ * The customer page's tabs, in order: History (Task 11) first and shown on arrival; Task 12 adds Tasks and appointments (`id: "work"`)
+ * after it; Details stays last. The tab chosen is never in the address.
  */
 function customerTabs(read: CustomerRead, reload: () => void): TabItem[] {
-  return [{ id: "details", title: words.details, content: <CustomerDetails read={read} onReload={reload} /> }];
+  return [
+    { id: "history", title: workspaceWords.tab, content: <HistoryPanel /> },
+    { id: "details", title: words.details, content: <CustomerDetails read={read} onReload={reload} /> },
+  ];
 }
 
 function CustomerRecordPage({ id }: { id: string }) {
   const read = useCustomer(id);
+  const { store } = useCrmArea();
+  const [tab, setTab] = useState("history");
+  // "Open Details" from the composer: the Details tab, with focus on it so the person is where the page says.
+  const [focusTab, setFocusTab] = useState(false);
+  const showDetails = useCallback(() => {
+    setTab("details");
+    setFocusTab(true);
+  }, []);
+  useEffect(() => {
+    if (!focusTab) return;
+    document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }, [focusTab, tab]);
   const auth = useAuth();
   // A 403 may mean the person lost customer.read a moment ago: read who they are again, once, so the guard can act on it.
   const rechecked = useRef(false);
@@ -49,7 +68,18 @@ function CustomerRecordPage({ id }: { id: string }) {
   return (
     <div className={styles.page}>
       <CustomerHeader read={read.data} onReload={reload} />
-      <Tabs label={words.tabs} tabs={customerTabs(read.data, reload)} />
+      {/* The page acts for the selected store (design 5.3): messages are sent from it. */}
+      <Workspace customer={read.data.customer} actingStoreId={store.rooftopId} onShowDetails={showDetails}>
+        <Tabs
+          label={words.tabs}
+          tabs={customerTabs(read.data, reload)}
+          value={tab}
+          onValueChange={(next) => {
+            setTab(next);
+            setFocusTab(false);
+          }}
+        />
+      </Workspace>
     </div>
   );
 }

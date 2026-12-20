@@ -1,0 +1,94 @@
+/* The composer above the history (design 5.3). Tokens only. */
+.composer {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+
+.from,
+.muted {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.channels {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  float: left;
+  margin-right: var(--space-3);
+  padding: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.radio {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.consent {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.line {
+  margin: 0;
+}
+
+.preview {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.previewLabel {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.previewText {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.blocked {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--color-banner-warn-border);
+  border-radius: var(--radius-card);
+  background: var(--color-banner-warn-bg);
+}
+
+.blockedTitle {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+}

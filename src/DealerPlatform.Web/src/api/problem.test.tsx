@@ -10,7 +10,7 @@ import { renderWithProviders } from "../test/render";
 import { server } from "../test/server";
 import { api } from "./client";
 import { ifMatch, readEtag } from "./etag";
-import { ApiError, isStaleWrite, toApiError } from "./problem";
+import { ApiError, isStaleWrite, problemType, toApiError } from "./problem";
 import { useAppMutation } from "./useAppMutation";
 
 function problem(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -265,4 +265,17 @@ describe("reasonCodeOf", () => {
     ]);
     expect(toApiError(problem(409, {}), { type: problemType("conflict") }).webhookHosts).toBeUndefined();
   });
+
+  it("Send_refusals_keep_the_earliest_time_and_the_consent_reason_and_nothing_else", () => {
+    const quiet = toApiError(problem(409, {}), { type: problemType("quiet-hours"), notBefore: "2026-12-19T13:00:00Z" });
+    expect(quiet.notBefore).toBe("2026-12-19T13:00:00Z");
+    expect(quiet.consentReason).toBeUndefined();
+    const consent = toApiError(problem(409, {}), { type: problemType("sms-no-optin"), reason: "sms-no-optin" });
+    expect(consent.consentReason).toBe("sms-no-optin");
+    // Not an instant, or not a short slug: dropped.
+    const odd = toApiError(problem(409, {}), { type: problemType("quiet-hours"), notBefore: "tomorrow", reason: "Jordan Sample opted out" });
+    expect(odd.notBefore).toBeUndefined();
+    expect(odd.consentReason).toBeUndefined();
+  });
 });
+

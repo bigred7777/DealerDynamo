@@ -132,6 +132,14 @@ export interface CustomersState {
 
 const consentKey = (channel: string, point: string) => `${channel}:${point}`;
 
+/** The latest consent of a point for the whole dealership (the fake's store, else the point's own row on `customer`). */
+export function pointConsent(state: CustomersState, channel: "Sms" | "Email", point: string, customer: Customer360): "OptIn" | "OptOut" | undefined {
+  const stored = state.consents?.[consentKey(channel, point)];
+  if (stored !== undefined) return stored.status;
+  const own = channel === "Email" ? customer.emails.find((e) => e.address === point)?.consents : customer.phones.find((p) => p.number === point)?.consents;
+  return own?.find((c) => c.channel === channel)?.status;
+}
+
 /** "+15550100001" for "(555) 010-0001", "555-010-0001", "15550100001"; null when it is not 10 digits (11 starting with 1). */
 function normalizePhone(raw: string): string | null {
   const digits = raw.replace(/\D/g, "");

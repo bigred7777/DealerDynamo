@@ -32,7 +32,8 @@ const withConsents = (overrides: Partial<Customer360> = {}) =>
 
 async function openDetails(customer: Customer360 = withConsents(), options: CrmAreaOptions = {}) {
   const app = renderCrmArea(`/crm/customers/${id}`, { ...options, crm: { ...options.crm, customers: [customer] } });
-  await screen.findByRole("tab", { name: "Details" });
+  // History is the tab shown on arrival (Task 11): open Details.
+  await userEvent.click(await screen.findByRole("tab", { name: "Details" }));
   await appSettled();
   return app;
 }

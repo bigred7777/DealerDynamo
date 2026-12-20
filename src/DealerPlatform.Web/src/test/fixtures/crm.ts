@@ -1,7 +1,8 @@
 import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
 import { problemResponse } from "../handlers";
-import { customerHandlers, type Customer360, type CustomerRequest, type CustomersState } from "./crmCustomers";
+import { customerHandlers, pointConsent, type Customer360, type CustomerRequest, type CustomersState } from "./crmCustomers";
+import { messageHandlers, type MessagesState, type SendRequest, type SendingTemplate, type TimelineItem } from "./crmMessages";
 
 /**
  * A fake of the CRM read endpoints the screens use, typed from the generated schema, answering as the server does (Task 6 for My day):
@@ -142,6 +143,12 @@ export interface FakeCrmOptions {
   myDay?: Record<string, MyDay>;
   /** The dealership's customers (`crmCustomers.ts`). Default: none. */
   customers?: Customer360[];
+  /** Each customer's history, newest first, by customer id (`crmMessages.ts`). Default: none. */
+  timeline?: Record<string, TimelineItem[]>;
+  /** Sending templates by store id. Default: none. */
+  templates?: Record<string, SendingTemplate[]>;
+  /** The channels a store has a sender address for, by store id. A store not listed has both. */
+  senders?: Record<string, ("Sms" | "Email")[]>;
 }
 
 export interface CrmRequest {
@@ -168,7 +175,9 @@ export interface HeldRequest {
 export interface FakeCrmServer {
   handlers: HttpHandler[];
   requests: CrmRequest[];
-  state: { stores: MeRooftop[]; myDay: Record<string, MyDay>; failing?: Failure | undefined; customers: CustomersState };
+  state: { stores: MeRooftop[]; myDay: Record<string, MyDay>; failing?: Failure | undefined; customers: CustomersState; messages: MessagesState };
+  /** Every send (`POST /api/customers/{id}/messages`) with its body. */
+  sends: SendRequest[];
   /** Every request to `/api/customers...`, with its query, body and If-Match header. */
   customerRequests: CustomerRequest[];
   /** Holds the next request to `method path` until released (a loading state). */
@@ -182,7 +191,17 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
     stores: options.stores ?? [exampleStore],
     myDay: Object.fromEntries(Object.entries(options.myDay ?? {}).map(([id, day]) => [id.toLowerCase(), day])),
     customers: { customers: structuredClone(options.customers ?? []), failing: {}, nextId: 9000 },
+    messages: {
+      timeline: Object.fromEntries(Object.entries(structuredClone(options.timeline ?? {})).map(([id, items]) => [id.toLowerCase(), items])),
+      templates: Object.fromEntries(Object.entries(structuredClone(options.templates ?? {})).map(([id, list]) => [id.toLowerCase(), list])),
+      senders: Object.fromEntries(Object.entries(options.senders ?? {}).map(([id, list]) => [id.toLowerCase(), list])),
+      senderName: "Dana Example",
+      timelineReads: 0,
+      templateReads: [],
+    },
   };
+  const sends: SendRequest[] = [];
+  let messageNumber = 0;
   const requests: CrmRequest[] = [];
   const customerRequests: CustomerRequest[] = [];
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
@@ -223,12 +242,21 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
   // The customers' answers wait while a test holds them, as My day's do.
   handlers.push(
     ...customerHandlers(state.customers, customerRequests, { stores: () => state.stores, now: () => "2026-12-18T15:00:00Z", hold: heldIfAsked }),
+    ...messageHandlers(state.messages, sends, {
+      stores: () => state.stores,
+      customers: state.customers,
+      consentOf: (channel, point, customer) => pointConsent(state.customers, channel, point, customer),
+      now: () => "2026-12-18T15:00:00Z",
+      hold: heldIfAsked,
+      nextId: () => crmId("e9", (messageNumber += 1)),
+    }),
   );
 
   return {
     handlers,
     requests,
     customerRequests,
+    sends,
     state,
     hold: (method, path) => {
       let arrive: () => void = () => undefined;
