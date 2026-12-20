@@ -91,3 +91,15 @@
 .link:hover {
   color: var(--color-link-hover);
 }
+
+/*
+ * On <html> while toasts show (set by ToastProvider): room at the bottom of the page about as tall as one linked toast and its gap from
+ * the edge, so the page's last rows can be scrolled clear of the toasts and a focused element scrolls above them.
+ */
+.roomForToasts {
+  scroll-padding-bottom: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+}
+
+.roomForToasts main {
+  padding-bottom: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+}

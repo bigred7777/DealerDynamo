@@ -9,6 +9,8 @@ import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
 export const toastDuration = 6000;
+/** The most toasts shown at once: a new one closes the oldest, so the stack never hides much of the page. */
+export const maxVisibleToasts = 3;
 
 interface ToastEntry {
   id: number;
@@ -172,7 +174,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       show(message: string, options?: ToastOptions) {
         const id = nextId.current++;
-        setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link }]);
+        // At the cap, the oldest shown closes first (focus inside it goes back as on Close).
+        const shown = document.querySelectorAll(`[${toastIdAttribute}]`);
+        const oldest = shown.length >= maxVisibleToasts ? shown[0] : undefined;
+        if (oldest !== undefined) dismiss(Number(oldest.getAttribute(toastIdAttribute)), oldest.contains(document.activeElement));
+        setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link }].slice(-maxVisibleToasts));
         return id;
       },
       dismiss(id: number) {
@@ -189,6 +195,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const rememberReturnFocus = useCallback((from: HTMLElement | null) => {
     returnFocusRef.current = from;
   }, []);
+
+  // While toasts show, the page keeps room at its bottom (a class on <html>, see Toast.module.css), so its last rows can be scrolled
+  // clear of them and a focused element scrolls above them.
+  const showing = toasts.length > 0;
+  useEffect(() => {
+    const room = styles.roomForToasts;
+    if (!showing || room === undefined) return undefined;
+    const root = document.documentElement;
+    root.classList.add(room);
+    return () => {
+      root.classList.remove(room);
+    };
+  }, [showing]);
 
   const regionProps = { [toastRegionAttribute]: "" };
 

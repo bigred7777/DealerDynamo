@@ -400,4 +400,105 @@ describe("Toast", () => {
     await user.click(screen.getByRole("button", { name: "Test: close the first" }));
     expect(visible().getAllByRole("listitem")).toHaveLength(1);
   });
+  it("shows at most three toasts: a fourth closes the oldest", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    function Many() {
+      const toast = useToast();
+      const [n, setN] = useState(1);
+      return (
+        <Button
+          variant="primary"
+          onClick={() => {
+            toast.show(`Saved ${String(n)}.`);
+            setN(n + 1);
+          }}
+        >
+          Save
+        </Button>
+      );
+    }
+    render(
+      <ToastProvider>
+        <Many />
+      </ToastProvider>,
+    );
+    for (let i = 0; i < 4; i += 1) await user.click(screen.getByRole("button", { name: "Save" }));
+    const items = visible().getAllByRole("listitem");
+    expect(items.map((item) => item.querySelector("p")?.textContent)).toEqual(["Saved 2.", "Saved 3.", "Saved 4."]);
+    // Five at once (no render between them) still shows three.
+    function Burst() {
+      const toast = useToast();
+      return (
+        <Button
+          variant="secondary"
+          onClick={() => {
+            for (let i = 1; i <= 5; i += 1) toast.show(`Burst ${String(i)}.`);
+          }}
+        >
+          Burst
+        </Button>
+      );
+    }
+    render(
+      <ToastProvider>
+        <Burst />
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Burst" }));
+    const regions = screen.getAllByRole("region", { name: "Notifications" });
+    expect(within(regions[1] as HTMLElement).getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("an oldest toast closed by a new one puts focus back as Close does", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    function Many() {
+      const toast = useToast();
+      return (
+        <Button
+          variant="primary"
+          onClick={() => {
+            toast.show("Saved.");
+          }}
+        >
+          Save
+        </Button>
+      );
+    }
+    render(
+      <ToastProvider>
+        <Many />
+      </ToastProvider>,
+    );
+    const save = screen.getByRole("button", { name: "Save" });
+    for (let i = 0; i < 3; i += 1) await user.click(save);
+    const first = visible().getAllByRole("button", { name: "Close" })[0] as HTMLElement;
+    // Focus arrives in the oldest toast from Save, then a fourth toast is raised (as a push would).
+    save.focus();
+    await user.tab();
+    expect(first).toHaveFocus();
+    act(() => {
+      save.click();
+    });
+    expect(visible().getAllByRole("listitem")).toHaveLength(3);
+    expect(save).toHaveFocus();
+  });
+
+  it("keeps room at the bottom of the page only while toasts show", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    render(
+      <ToastProvider>
+        <Saver />
+      </ToastProvider>,
+    );
+    const root = document.documentElement;
+    const before = root.className;
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(root.className).not.toBe(before);
+    expect(root.className).toMatch(/roomForToasts/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(toastDuration + 100);
+    });
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+    expect(root.className).toBe(before);
+  });
 });

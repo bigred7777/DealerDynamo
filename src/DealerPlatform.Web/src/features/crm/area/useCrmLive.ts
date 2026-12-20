@@ -12,8 +12,19 @@ import { useCrmArea } from "./useCrmArea";
 
 /** The same toast (type and record) is shown at most once in this time, by the area's clock. */
 export const liveToastRepeatMs = 60_000;
+/**
+ * After a personal push was read at once, its tenant-wide twin (same type and record) is dropped for this long: the server sends both,
+ * with no order between them, and the twin's keys were just read.
+ */
+export const liveTwinDropMs = 5000;
 
 const same = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
+
+/** A push's type and the record it is about, for telling the `notify` and `assigned` copies of one event apart from other events. */
+function twinKey(nudge: CrmNudge): string {
+  const record = nudge.leadId ?? nudge.customerId ?? nudge.appointmentId ?? nudge.opportunityId ?? "";
+  return `${nudge.type}:${record.toLowerCase()}`;
+}
 
 /**
  * The queries a CRM nudge makes stale (design 5.4: a push only says which lists to read again), or undefined when it lacks the id its
@@ -88,7 +99,8 @@ export interface UseCrmLiveOptions {
  * The CRM area's live updates (design 5.4), mounted by the area's shell, so nothing of it runs outside `/crm`:
  * - a push for a store that is not one of the person's CRM stores, or one that is malformed, is dropped: nothing is read, no toast;
  * - every other push marks its queries stale through one coalescing queue (`crmLiveQueue`), read only if they are on screen;
- * - "New lead assigned to you" and "A customer replied" raise a toast with a link (and read at once, at most once per 5 seconds);
+ * - "New lead assigned to you" and "A customer replied" raise a toast with a link (and read at once, at most once per 5 seconds); the
+ *   tenant-wide copy of such a push, arriving after it, is dropped for 5 seconds (its keys were just read);
  * - after a reconnect (not the first connect) every CRM query is read again through the same queue, since pushes may have been missed;
  * - leaving the area closes the area's toasts and marks what was still waiting stale.
  * Nothing about a push is logged or kept beyond memory.
@@ -100,6 +112,8 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
   // The queue lives as long as the area (an external thing, so kept in a ref): created on mount, disposed when the area goes.
   const queueRef = useRef<LiveQueue | undefined>(undefined);
   const shownAt = useRef(new Map<string, number>());
+  // Personal pushes read at once, by `twinKey`, with when: their tenant-wide twin arriving after them is not read again.
+  const readAt = useRef(new Map<string, number>());
 
   useEffect(() => {
     const created = createLiveQueue((queryKey, refetchType) => {
@@ -128,14 +142,19 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     if (!area.stores.some((store) => same(store.rooftopId, nudge.rooftopId))) return;
     const keys = liveKeysFor(nudge);
     if (keys === undefined) return;
-    const raised = toastFor(nudge, area);
     const now = area.now().getTime();
+    if (!nudge.personal) {
+      const read = readAt.current.get(twinKey(nudge));
+      if (read !== undefined && now - read >= 0 && now - read < liveTwinDropMs) return;
+    }
+    const raised = toastFor(nudge, area);
     const last = raised === undefined ? undefined : shownAt.current.get(raised.key);
     if (raised === undefined || (last !== undefined && now - last < liveToastRepeatMs)) {
       queue.add(keys);
       return;
     }
     shownAt.current.set(raised.key, now);
+    readAt.current.set(twinKey(nudge), now);
     queue.urgent(keys);
     ownToasts.current.add(toast.show(raised.message, { link: raised.link }));
   });
