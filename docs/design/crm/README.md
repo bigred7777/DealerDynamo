@@ -11,6 +11,7 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/MyDayNoTimeZone.dc.html` | My day at a store with no time zone set: tasks and appointments replaced by a note |
 | `mockups/MyDayLoading.dc.html` | My day while it loads |
 | `mockups/MyDayFailed.dc.html` | My day when it could not be loaded, with Try again |
+| `mockups/MyDayToast.dc.html` | My day just after a lead was routed to the salesperson: the "New lead assigned to you" toast with its link, and the lead now in the list |
 | `mockups/canvas.json` | Layout of the screens on the design canvas, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
