@@ -51,7 +51,7 @@ describe("History", () => {
   it("History_is_the_first_tab_and_shown_on_arrival", async () => {
     await openWorkspace();
     const tabs = screen.getByRole("tablist", { name: "Customer" });
-    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["History", "Details"]);
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["History", "Tasks and appointments", "Details"]);
     expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
   });
 

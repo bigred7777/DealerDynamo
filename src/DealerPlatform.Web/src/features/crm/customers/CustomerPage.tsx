@@ -8,6 +8,7 @@ import { ErrorState, Spinner, Tabs, type TabItem } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
 import { HistoryPanel } from "../workspace/History";
+import { WorkPanel } from "../workspace/WorkPanel";
 import { Workspace } from "../workspace/Workspace";
 import { workspaceWords } from "../workspace/workspaceWords";
 import { crmErrorMessage } from "../crmProblems";
@@ -20,19 +21,21 @@ import styles from "./customers.module.css";
 const words = customerWords.page;
 
 /**
- * The customer page's tabs, in order: History (Task 11) first and shown on arrival; Task 12 adds Tasks and appointments (`id: "work"`)
- * after it; Details stays last. The tab chosen is never in the address.
+ * The customer page's tabs, in order: History (Task 11) first and shown on arrival; Tasks and appointments (Task 12) for a person who
+ * reads leads somewhere (the lists need `lead.read`; a customers-only person gets no tab and no request); Details last. The tab chosen
+ * is never in the address.
  */
-function customerTabs(read: CustomerRead, reload: () => void): TabItem[] {
+function customerTabs(read: CustomerRead, reload: () => void, readsLeads: boolean): TabItem[] {
   return [
     { id: "history", title: workspaceWords.tab, content: <HistoryPanel /> },
+    ...(readsLeads ? [{ id: "work", title: workspaceWords.work.tab, content: <WorkPanel /> }] : []),
     { id: "details", title: words.details, content: <CustomerDetails read={read} onReload={reload} /> },
   ];
 }
 
 function CustomerRecordPage({ id }: { id: string }) {
   const read = useCustomer(id);
-  const { store } = useCrmArea();
+  const { store, canAnywhere } = useCrmArea();
   const [tab, setTab] = useState("history");
   // "Open Details" from the composer: the Details tab, with focus on it so the person is where the page says.
   const [focusTab, setFocusTab] = useState(false);
@@ -55,6 +58,7 @@ function CustomerRecordPage({ id }: { id: string }) {
   }, [refusal, auth]);
 
   const reload = () => void read.refetch();
+  const tabs = read.data === undefined ? [] : customerTabs(read.data, reload, canAnywhere("lead.read"));
 
   if (read.data === undefined) {
     if (read.error instanceof ApiError && read.error.status === 404) return <NotFoundPage />;
@@ -72,8 +76,8 @@ function CustomerRecordPage({ id }: { id: string }) {
       <Workspace customer={read.data.customer} actingStoreId={store.rooftopId} onShowDetails={showDetails}>
         <Tabs
           label={words.tabs}
-          tabs={customerTabs(read.data, reload)}
-          value={tab}
+          tabs={tabs}
+          value={tabs.some((t) => t.id === tab) ? tab : "history"}
           onValueChange={(next) => {
             setTab(next);
             setFocusTab(false);

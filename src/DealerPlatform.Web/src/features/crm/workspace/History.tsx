@@ -6,6 +6,7 @@ import { formatStoreDateTime } from "../crmTime";
 import { Composer } from "./Composer";
 import { emailBodyAsText } from "./emailText";
 import { historyItems, type HistoryEntry } from "./historyItems";
+import { LogButtons } from "./LogActivityDialog";
 import { useWorkspace } from "./workspaceContext";
 import { useTimeline } from "./workspaceQueries";
 import { workspaceWords } from "./workspaceWords";
@@ -159,7 +160,7 @@ export function History() {
 
 /**
  * The History tab (design 5.3): writing to the customer above the history, when the person may write from the acting store; else a
- * line saying why (and, on the customer page, that another of their stores would let them).
+ * line saying why (and, on the customer page, that another of their stores would let them). Then logging a call, note or visit.
  */
 export function HistoryPanel() {
   const ws = useWorkspace();
@@ -177,6 +178,7 @@ export function HistoryPanel() {
           {elsewhere && <p className={styles.line}>{workspaceWords.composer.otherStore}</p>}
         </div>
       )}
+      <LogButtons />
       <History />
     </div>
   );

@@ -168,10 +168,10 @@ describe("CustomerPage", () => {
     expect(app.crm.customerRequests.filter((r) => r.method === "PATCH")).toHaveLength(1);
   });
 
-  it("Tabs_are_History_then_Details_with_History_shown_on_arrival", async () => {
+  it("Tabs_are_History_Tasks_and_appointments_then_Details_with_History_shown_on_arrival", async () => {
     await openCustomer();
     const tabs = screen.getByRole("tablist", { name: "Customer" });
-    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["History", "Details"]);
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["History", "Tasks and appointments", "Details"]);
     expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel", { name: "History" })).toBeInTheDocument();
   });

@@ -4,6 +4,9 @@ import { renderCrmArea, type CrmAreaOptions, type CrmAreaResult } from "./crmAre
 import { crmId, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "./fixtures/crm";
 import { consent, customer360, emailPoint, phonePoint, type Customer360 } from "./fixtures/crmCustomers";
 import { timelineItem, type SendingTemplate, type TimelineItem } from "./fixtures/crmMessages";
+import type { WorkState } from "./fixtures/crmWork";
+import { fakeMe } from "./fakeAccount";
+import userEvent from "@testing-library/user-event";
 import { appSettled } from "./settled";
 
 /**
@@ -98,6 +101,8 @@ export interface WorkspaceOptions extends CrmAreaOptions {
   customer?: Customer360;
   timeline?: TimelineItem[];
   templates?: Record<string, SendingTemplate[]>;
+  /** Tasks, appointments and people (Task 12). */
+  work?: Partial<WorkState>;
 }
 
 /** The customer page on its History tab, with the history read. */
@@ -110,6 +115,7 @@ export async function openWorkspace(options: WorkspaceOptions = {}): Promise<Crm
       customers: [customer],
       timeline: { [customer.id]: options.timeline ?? [] },
       templates: options.templates ?? {},
+      ...(options.work === undefined ? {} : { work: options.work }),
     },
   });
   await screen.findByRole("tab", { name: "History" });
@@ -118,3 +124,69 @@ export async function openWorkspace(options: WorkspaceOptions = {}): Promise<Crm
 }
 
 export { salespersonCodes };
+
+// Task 12: tasks and appointments of the workspace customer.
+
+type TaskItem = components["schemas"]["TaskItem"];
+type AppointmentItem = components["schemas"]["AppointmentItem"];
+
+/** Bay Motors in Pacific time, where the person sells (a store in another zone). */
+export const bayPacific = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", timeZone: "America/Los_Angeles" });
+/** A manager at Example Motors (lead.assign there). */
+export const exampleManager = crmStore({ ...exampleStore, roles: ["SalesManager"], permissions: [...salespersonCodes, "lead.assign"] });
+/** Example Motors where the person may read leads and nothing more. */
+export const exampleReadOnly = crmStore({ ...exampleStore, roles: ["BDC"], permissions: ["customer.read", "lead.read"] });
+/** A colleague who can be given work. */
+export const colleague = { userId: "00000000-0000-4000-8000-0000000000b2", displayName: "Morgan Example" };
+export const me = { userId: fakeMe.userId, displayName: fakeMe.displayName };
+
+/** Task `n` of the workspace customer: on the customer alone, the signed-in person's, due 4:00 PM Eastern on 18 Dec 2026. */
+export function customerTask(n: number, overrides: Partial<TaskItem> = {}): TaskItem {
+  return {
+    id: crmId("7c", n),
+    title: `Made-up task ${String(n)}`,
+    type: "Call",
+    priority: "Normal",
+    status: "Open",
+    dueAt: "2026-12-18T21:00:00Z",
+    completedAt: null,
+    assignedUserId: me.userId,
+    customerId: workspaceCustomerId,
+    leadId: null,
+    opportunityId: null,
+    rowVersion: `AAAAAAAAB${String.fromCharCode(65 + (n % 26))}E=`,
+    customerDisplayName: "Jordan Sample",
+    assignedUserDisplayName: me.displayName,
+    ...overrides,
+  };
+}
+
+/** Appointment `n` of the workspace customer at Example Motors with the signed-in person, 2:00 to 3:00 PM Eastern on 19 Dec 2026. */
+export function customerAppointment(n: number, overrides: Partial<AppointmentItem> = {}): AppointmentItem {
+  return {
+    id: crmId("ac", n),
+    rooftopId: workspaceStoreId,
+    customerId: workspaceCustomerId,
+    type: "Sales",
+    scheduledStart: "2026-12-19T19:00:00Z",
+    scheduledEnd: "2026-12-19T20:00:00Z",
+    userId: me.userId,
+    status: "Scheduled",
+    notes: null,
+    reminderDueAt: "2026-12-18T19:00:00Z",
+    reminderSentAt: null,
+    rowVersion: `AAAAAAAAC${String.fromCharCode(65 + (n % 26))}E=`,
+    customerDisplayName: "Jordan Sample",
+    userDisplayName: me.displayName,
+    ...overrides,
+  };
+}
+
+/** The customer page on its Tasks and appointments tab, with both lists read. */
+export async function openWork(options: WorkspaceOptions = {}): Promise<CrmAreaResult> {
+  const app = await openWorkspace(options);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("tab", { name: "Tasks and appointments" }));
+  await appSettled();
+  return app;
+}

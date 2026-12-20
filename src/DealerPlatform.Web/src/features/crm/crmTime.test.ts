@@ -94,6 +94,8 @@ describe("crmTime", () => {
 
   it("A_store_day_and_time_is_an_instant_whatever_the_viewer_s_zone", () => {
     expect(storeInstant("2026-12-18", "08:00", eastern)).toBe("2026-12-18T13:00:00.000Z");
+    // Task 12's brief named this localToInstant: a task due 5:00 PM Eastern.
+    expect(storeInstant("2026-12-18", "17:00", "America/New_York")).toBe("2026-12-18T22:00:00.000Z");
     expect(storeInstant("2026-12-18", "08:00", pacific)).toBe("2026-12-18T16:00:00.000Z");
     // Review Focus 4: 11:30 PM Eastern on 18 Dec is 04:30 UTC on 19 Dec.
     expect(storeInstant("2026-12-18", "23:30", eastern)).toBe("2026-12-19T04:30:00.000Z");

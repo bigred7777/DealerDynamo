@@ -16,3 +16,15 @@ describe("history styles", () => {
     expect(rule).toMatch(/overflow-wrap:\s*anywhere/);
   });
 });
+
+const workStylesheet = fileURLToPath(new URL("../src/features/crm/workspace/Work.module.css", import.meta.url));
+
+describe("tasks and appointments styles (Task 12)", () => {
+  it("Typed_notes_keep_their_line_breaks_and_titles_and_notes_wrap_anywhere", () => {
+    const css = readFileSync(workStylesheet, "utf8");
+    const body = /\.body\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(body).toMatch(/white-space:\s*pre-wrap/);
+    expect(body).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(/\.title\s*\{([^}]*)\}/.exec(css)?.[1] ?? "").toMatch(/overflow-wrap:\s*anywhere/);
+  });
+});

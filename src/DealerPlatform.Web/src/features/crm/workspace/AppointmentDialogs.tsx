@@ -1,0 +1,548 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useId, useRef, useState, type SubmitEvent } from "react";
+import { ApiError, isStaleWrite } from "../../../api/problem";
+import { isSessionEnded } from "../../../api/queryClient";
+import { useAuth } from "../../../app/useAuth";
+import { useSingleFlight } from "../../../app/useSingleFlight";
+import { Banner, Button, CharacterCount, Checkbox, DateInput, Dialog, Field, PersonPicker, Select, TextArea, TimeInput, useToast } from "../../../ui";
+import { useCrmArea } from "../area/useCrmArea";
+import { crmKeys } from "../crmKeys";
+import { pickerPeople, useAssignablePeople } from "../crmPeople";
+import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
+import { crmWords } from "../crmWords";
+import { formatDayLong, formatTimeOfDay, storeDayAndTime, storeToday, zoneName } from "../crmTime";
+import type { AppointmentItem } from "../crmTypes";
+import { useBookAppointment, useChangeAppointmentStatus, useMoveAppointment, type AppointmentType, type ChangeAppointmentStatus } from "./appointmentWrites";
+import { checkAppointment, type AppointmentField } from "./workForms";
+import { isConflict, readAppointment } from "./workQueries";
+import { appointmentLengths } from "./workRules";
+import { workspaceWords } from "./workspaceWords";
+import styles from "./Work.module.css";
+
+const words = workspaceWords.appointments;
+const same = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && a.toLowerCase() === b.toLowerCase();
+const live = (status: AppointmentItem["status"]) => status === "Scheduled" || status === "Confirmed";
+
+interface Refusal {
+  title: string;
+  line?: string | undefined;
+  stale?: boolean | undefined;
+  /** The appointment can no longer be changed: only Close is left. */
+  final?: boolean | undefined;
+  /** 409 overlap: the person's name; "Book it anyway" for `lead.assign`. */
+  overlap?: boolean | undefined;
+}
+
+export interface BookAppointmentDialogProps {
+  /** Where it is booked (the store acted for), or, to reschedule, the appointment's own store. */
+  storeId: string;
+  customerId: string;
+  /** The store's zone: the day and start are on its clock. */
+  zone: string;
+  /** The appointment to reschedule; undefined to book a new one. */
+  appointment?: AppointmentItem | undefined;
+  onClose: () => void;
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
+}
+
+const types: readonly AppointmentType[] = ["Sales", "Service", "Delivery"];
+
+/**
+ * Books an appointment at a store, or reschedules one (design 5.3). Type (new ones only: the server keeps an appointment's type), the
+ * day and start on the store's clock (a time that has passed is refused when it was chosen here), the length, with whom (the people
+ * who can be given work at the store; no "No one yet" once someone is set, as the server cannot take a person off) and notes. Before
+ * saving it says what the server will do: a reminder to the customer by text or email if they agreed (and there is time for one), and
+ * for a sales booking the opportunity's stage. A move sends only what changed, and the original start when the day and time are as
+ * they were. An overlap names the person; a manager may book it anyway. A change someone else made first is said, with Reload.
+ */
+export function BookAppointmentDialog({ storeId, customerId, zone, appointment: opened, onClose, returnFocusTo }: BookAppointmentDialogProps) {
+  const { me, can, now, viewerZone } = useCrmArea();
+  const book = useBookAppointment();
+  const move = useMoveAppointment();
+  const write = opened === undefined ? book : move;
+  const queryClient = useQueryClient();
+  const auth = useAuth();
+  const toast = useToast();
+  const runOnce = useSingleFlight();
+  const formId = useId();
+  const people = useAssignablePeople(storeId, can("lead.read", storeId));
+  const canOverride = can("lead.assign", storeId);
+  const storeName = me.rooftops.find((s) => same(s.rooftopId, storeId))?.name ?? "";
+  const [appointment, setAppointment] = useState(opened);
+  const [original] = useState(() => {
+    if (opened === undefined) return undefined;
+    const at = storeDayAndTime(opened.scheduledStart, zone);
+    return at === undefined ? undefined : { ...at, start: opened.scheduledStart };
+  });
+  const openedLength = opened === undefined ? 60 : Math.max(1, Math.round((Date.parse(opened.scheduledEnd) - Date.parse(opened.scheduledStart)) / 60_000));
+  const [values, setValues] = useState({
+    type: opened?.type ?? "Sales",
+    day: original?.day ?? storeToday(now(), zone),
+    time: original?.time ?? "",
+    length: openedLength,
+    userId: opened === undefined ? undefined : (opened.userId ?? ""),
+    notes: opened?.notes ?? "",
+  });
+  const [errors, setErrors] = useState<Partial<Record<AppointmentField | "userId", string>>>({});
+  const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
+  const [allowOverlap, setAllowOverlap] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const dayRef = useRef<HTMLInputElement>(null);
+  const timeRef = useRef<HTMLInputElement>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
+  const userIdRef = useRef<HTMLSelectElement>(null);
+  const set = <K extends keyof typeof values>(key: K, value: (typeof values)[K]) => {
+    setValues((current) => ({ ...current, [key]: value }));
+  };
+
+  // A new booking is with the person themselves when they can be given work here; nobody until the list says so.
+  const listed = people.data ?? [];
+  const userId = values.userId ?? (listed.some((p) => same(p.userId, me.userId)) ? me.userId : "");
+  const personName = (id: string) =>
+    listed.find((p) => same(p.userId, id))?.displayName ?? (same(id, appointment?.userId) ? (appointment?.userDisplayName ?? undefined) : undefined);
+  const moved = original !== undefined && (values.day !== original.day || values.time !== original.time);
+  const lengths: number[] = appointmentLengths.includes(openedLength as (typeof appointmentLengths)[number]) ? [...appointmentLengths] : [...appointmentLengths, openedLength].sort((a, b) => a - b);
+
+  const reload = () =>
+    runOnce(async () => {
+      if (appointment === undefined) return;
+      setReloading(true);
+      try {
+        void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+        const fresh = await readAppointment(appointment.id);
+        if (fresh === undefined || !live(fresh.status)) {
+          setRefusal({ title: words.cannotChange, final: true });
+          return;
+        }
+        setAppointment(fresh);
+        setRefusal(undefined);
+      } catch (error) {
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error), stale: true });
+      } finally {
+        setReloading(false);
+      }
+    });
+
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void runOnce(async () => {
+      const checked = checkAppointment(values, now(), zone, original);
+      if (!checked.ok) {
+        setErrors(checked.errors);
+        const first = (["day", "time", "notes"] as const).find((field) => checked.errors[field] !== undefined);
+        if (first !== undefined) ({ day: dayRef, time: timeRef, notes: notesRef })[first].current?.focus();
+        return;
+      }
+      setErrors({});
+      const overlapAllowed = refusal?.overlap === true && allowOverlap;
+      setRefusal(undefined);
+      const { start, end, notes } = checked.value;
+      try {
+        if (appointment === undefined) {
+          await book.mutateAsync({
+            storeId,
+            customerId,
+            type: values.type,
+            scheduledStart: start,
+            scheduledEnd: end,
+            userId: userId === "" ? undefined : userId,
+            notes: notes === "" ? undefined : notes,
+            allowOverlap: overlapAllowed,
+          });
+          book.reset();
+          toast.show(words.booked);
+        } else {
+          const changes: { scheduledStart?: string; scheduledEnd?: string; userId?: string; notes?: string } = {};
+          if (Date.parse(start) !== Date.parse(appointment.scheduledStart)) changes.scheduledStart = start;
+          if (Date.parse(end) !== Date.parse(appointment.scheduledEnd)) changes.scheduledEnd = end;
+          if (userId !== "" && !same(userId, appointment.userId)) changes.userId = userId;
+          if (notes !== (appointment.notes ?? "")) changes.notes = notes;
+          if (Object.keys(changes).length === 0) {
+            onClose();
+            return;
+          }
+          await move.mutateAsync({ appointment, changes, allowOverlap: overlapAllowed });
+          move.reset();
+          toast.show(words.moved);
+        }
+        onClose();
+      } catch (error) {
+        write.reset();
+        if (isSessionEnded(error)) return;
+        setAllowOverlap(false);
+        if (isConflict(error, "overlap")) {
+          const name = userId === "" ? "" : (personName(userId) ?? crmWords.myDay.customerWithNoName);
+          setRefusal({ title: words.overlap(name), line: canOverride ? undefined : words.overlapNext, overlap: true });
+          return;
+        }
+        if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
+          // 412: changed by someone else; 428: sent without a version (the app's own words). Either way: Reload, then again.
+          setRefusal({ title: error instanceof ApiError && error.status === 428 ? error.message : words.stale, line: words.staleNext, stale: true });
+          return;
+        }
+        if (isConflict(error, "invalid-status")) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+          setRefusal({ title: words.cannotChange, final: true });
+          return;
+        }
+        if (error instanceof ApiError && error.status === 400 && error.fieldErrors !== undefined) {
+          const found: Partial<Record<AppointmentField | "userId", string>> = {};
+          if ("userId" in error.fieldErrors) {
+            const name = userId === "" ? undefined : personName(userId);
+            found.userId = name === undefined ? words.someoneGone : words.personGone(name);
+            void queryClient.invalidateQueries({ queryKey: crmKeys.people(storeId) });
+          }
+          if ("notes" in error.fieldErrors) found.notes = words.notesTooLong;
+          if ("scheduledEnd" in error.fieldErrors || "scheduledStart" in error.fieldErrors) found.time = words.wholeTime;
+          if (Object.keys(found).length > 0) {
+            setErrors(found);
+            if (found.userId !== undefined) userIdRef.current?.focus();
+            return;
+          }
+        }
+        if (isUnclearOutcome(error)) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+          setRefusal({ title: words.unclear.title, line: words.unclear.next });
+          return;
+        }
+        if (mayBeAccessChange(error)) void auth.refresh();
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error) });
+      }
+    });
+  };
+
+  const echoTime = values.time === "" ? "" : zone === viewerZone ? formatTimeOfDay(values.time) : workspaceWords.tasks.zoneEcho(formatTimeOfDay(values.time), zoneName(zone));
+  const busy = write.isPending || reloading;
+  const final = refusal?.final === true;
+  const current = appointment?.userId == null ? undefined : { id: appointment.userId, name: appointment.userDisplayName ?? "Name unavailable" };
+
+  return (
+    <Dialog
+      title={appointment === undefined ? words.bookTitle : words.rescheduleTitle}
+      description={words.at(storeName, zoneName(zone))}
+      onClose={onClose}
+      busy={busy}
+      returnFocusTo={returnFocusTo}
+      footer={
+        final ? null : (
+          <>
+            <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
+              {workspaceWords.log.cancel}
+            </Button>
+            <Button variant="primary" type="submit" form={formId} busy={write.isPending}>
+              {appointment === undefined ? words.save : words.saveMove}
+            </Button>
+          </>
+        )
+      }
+    >
+      <form id={formId} className={styles.form} noValidate onSubmit={submit}>
+        {refusal !== undefined && (
+          <Banner
+            tone={final ? "warn" : "bad"}
+            title={refusal.title}
+            action={refusal.stale === true ? { label: words.reload, onClick: () => void reload() } : undefined}
+          >
+            {refusal.line !== undefined && <p>{refusal.line}</p>}
+          </Banner>
+        )}
+        {refusal?.overlap === true && canOverride && (
+          <Checkbox
+            label={words.overlapAnyway}
+            checked={allowOverlap}
+            onChange={(event) => {
+              setAllowOverlap(event.target.checked);
+            }}
+          />
+        )}
+        {!final && (
+          <>
+            {appointment === undefined && (
+              <Field label={words.type}>
+                <Select
+                  value={values.type}
+                  onChange={(event) => {
+                    set("type", event.target.value as AppointmentType);
+                  }}
+                >
+                  {types.map((type) => (
+                    <option key={type} value={type}>
+                      {crmWords.appointmentType[type]}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+            <div className={styles.pair}>
+              <Field label={words.day} error={errors.day} required>
+                <DateInput
+                  ref={dayRef}
+                  value={values.day}
+                  echo={formatDayLong(values.day)}
+                  onChange={(event) => {
+                    set("day", event.target.value);
+                  }}
+                />
+              </Field>
+              <Field label={words.start} error={errors.time} required>
+                <TimeInput
+                  ref={timeRef}
+                  value={values.time}
+                  echo={echoTime}
+                  onChange={(event) => {
+                    set("time", event.target.value);
+                  }}
+                />
+              </Field>
+            </div>
+            <Field label={words.length}>
+              <Select
+                value={String(values.length)}
+                onChange={(event) => {
+                  set("length", Number(event.target.value));
+                }}
+              >
+                {lengths.map((minutes) => (
+                  <option key={minutes} value={String(minutes)}>
+                    {words.lengths[minutes] ?? words.minutesLength(minutes)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label={words.with} error={errors.userId}>
+              <PersonPicker
+                ref={userIdRef}
+                people={pickerPeople(listed)}
+                youId={me.userId}
+                noneLabel={current === undefined ? words.nobody : undefined}
+                current={current}
+                value={userId}
+                onChange={(event) => {
+                  set("userId", event.target.value);
+                }}
+              />
+            </Field>
+            <Field label={words.notes} error={errors.notes}>
+              <TextArea
+                ref={notesRef}
+                rows={3}
+                value={values.notes}
+                onChange={(event) => {
+                  set("notes", event.target.value);
+                }}
+              />
+            </Field>
+            <CharacterCount value={values.notes} max={500} />
+            {appointment === undefined ? (
+              <>
+                <p className={styles.line}>{words.reminder}</p>
+                {values.type === "Sales" && <p className={styles.line}>{words.salesStage(storeName)}</p>}
+              </>
+            ) : (
+              moved && <p className={styles.line}>{words.newReminder}</p>
+            )}
+          </>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+export interface AppointmentStatusActionsProps {
+  appointment: AppointmentItem;
+  /** The appointment's store's zone (for Reschedule). */
+  zone: string;
+  /** Where focus goes after a change (the row's heading), as the buttons that were pressed may be gone. */
+  focusAfter?: (() => HTMLElement | null | undefined) | undefined;
+}
+
+type Ask = Exclude<ChangeAppointmentStatus["status"], "Confirmed">;
+const asks: Record<Ask, { title: string; text: string; yes: string; variant: "primary" | "danger" }> = {
+  Showed: { title: words.askShowed, text: words.askShowedText, yes: words.yesShowed, variant: "primary" },
+  NoShow: { title: words.askNoShow, text: words.askNoShowText, yes: words.yesNoShow, variant: "primary" },
+  Cancelled: { title: words.askCancel, text: words.askCancelText, yes: words.yesCancel, variant: "danger" },
+};
+
+/**
+ * What a person may do to a live appointment, as the server's table allows (Scheduled: Confirm, Showed, No-show, Cancel; Confirmed:
+ * Showed, No-show, Cancel) and Reschedule; nothing without `appointment.write` at the appointment's own store. Confirm runs at once;
+ * Showed, No-show and Cancel cannot be undone, so they ask first (Cancel says the customer is not told). Each change sends If-Match from
+ * the row's version; one someone else changed first is said by the row, with Reload.
+ */
+export function AppointmentStatusActions({ appointment, zone, focusAfter }: AppointmentStatusActionsProps) {
+  const { can } = useCrmArea();
+  const change = useChangeAppointmentStatus();
+  const queryClient = useQueryClient();
+  const auth = useAuth();
+  const toast = useToast();
+  const runOnce = useSingleFlight();
+  const [asking, setAsking] = useState<Ask | undefined>(undefined);
+  const [moving, setMoving] = useState(false);
+  const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
+  const [reloading, setReloading] = useState(false);
+  // Set when the asked change was made: the dialog then hands focus to the row's heading (the button pressed may be gone).
+  const changed = useRef(false);
+  const rescheduleRef = useRef<HTMLButtonElement>(null);
+
+  if (!can("appointment.write", appointment.rooftopId)) return null;
+  // Once the appointment is no longer live nothing is offered; a dialog still open for the change that ended it closes from here.
+  const offered = live(appointment.status);
+
+  const reload = () =>
+    runOnce(async () => {
+      setReloading(true);
+      try {
+        await queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+        setRefusal(undefined);
+      } finally {
+        setReloading(false);
+      }
+    });
+
+  /** Sends the change; true when it was made. Refusals are said by the row (or the asking dialog). */
+  const run = async (status: ChangeAppointmentStatus["status"]): Promise<boolean> => {
+    let done = false;
+    await runOnce(async () => {
+      setRefusal(undefined);
+      try {
+        await change.mutateAsync({ appointment, status });
+        change.reset();
+        changed.current = true;
+        toast.show(status === "Confirmed" ? words.confirmed : words.statusDone[status]);
+        done = true;
+      } catch (error) {
+        change.reset();
+        if (isSessionEnded(error)) return;
+        if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
+          setRefusal({ title: error instanceof ApiError && error.status === 428 ? error.message : words.stale, line: words.staleAction, stale: true });
+          return;
+        }
+        if (isConflict(error, "invalid-transition") || isConflict(error, "invalid-status")) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+          setRefusal({ title: words.cannotChange });
+          return;
+        }
+        if (isUnclearOutcome(error)) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+          setRefusal({ title: words.unclear.title, line: workspaceWords.appointments.unclearChange });
+          return;
+        }
+        if (mayBeAccessChange(error)) void auth.refresh();
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error) });
+      }
+    });
+    return done;
+  };
+
+  const banner =
+    refusal === undefined ? null : (
+      <Banner tone="bad" title={refusal.title} action={refusal.stale === true ? { label: words.reload, onClick: () => void reload() } : undefined}>
+        {refusal.line !== undefined && <p>{refusal.line}</p>}
+      </Banner>
+    );
+  const busy = change.isPending || reloading;
+
+  return (
+    <>
+      {asking === undefined && offered && banner}
+      {offered && (
+      <div className={styles.actions}>
+        {appointment.status === "Scheduled" && (
+          <Button
+            variant="secondary"
+            busy={busy && asking === undefined}
+            onClick={() => {
+              void run("Confirmed").then((done) => {
+                if (done) {
+                  changed.current = false;
+                  focusAfter?.()?.focus();
+                }
+              });
+            }}
+          >
+            {words.confirm}
+          </Button>
+        )}
+        <Button
+          ref={rescheduleRef}
+          variant="secondary"
+          onClick={() => {
+            setRefusal(undefined);
+            setMoving(true);
+          }}
+        >
+          {words.reschedule}
+        </Button>
+        {(["Showed", "NoShow", "Cancelled"] as const).map((status) => (
+          <Button
+            key={status}
+            variant="secondary"
+            onClick={() => {
+              setRefusal(undefined);
+              setAsking(status);
+            }}
+          >
+            {status === "Showed" ? words.showed : status === "NoShow" ? words.noShow : words.cancel}
+          </Button>
+        ))}
+      </div>
+      )}
+      {asking !== undefined && (
+        <Dialog
+          title={asks[asking].title}
+          description={asks[asking].text}
+          onClose={() => {
+            setAsking(undefined);
+            setRefusal(undefined);
+          }}
+          busy={busy}
+          returnFocusTo={() => {
+            const done = changed.current;
+            changed.current = false;
+            return done ? focusAfter?.() : undefined;
+          }}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                aria-disabled={busy ? true : undefined}
+                onClick={() => {
+                  setAsking(undefined);
+                  setRefusal(undefined);
+                }}
+              >
+                {words.keep}
+              </Button>
+              <Button
+                variant={asks[asking].variant}
+                busy={change.isPending}
+                onClick={() => {
+                  const status = asking;
+                  void run(status).then((done) => {
+                    if (done) setAsking(undefined);
+                  });
+                }}
+              >
+                {asks[asking].yes}
+              </Button>
+            </>
+          }
+        >
+          {banner}
+        </Dialog>
+      )}
+      {moving && (
+        <BookAppointmentDialog
+          storeId={appointment.rooftopId}
+          customerId={appointment.customerId}
+          zone={zone}
+          appointment={appointment}
+          onClose={() => {
+            setMoving(false);
+          }}
+          returnFocusTo={() => (rescheduleRef.current?.isConnected === true ? rescheduleRef.current : focusAfter?.())}
+        />
+      )}
+    </>
+  );
+}

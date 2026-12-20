@@ -3,6 +3,7 @@ import type { components } from "../../api/schema";
 import { problemResponse } from "../handlers";
 import { customerHandlers, pointConsent, type Customer360, type CustomerRequest, type CustomersState } from "./crmCustomers";
 import { messageHandlers, type MessagesState, type SendRequest, type SendingTemplate, type TimelineItem } from "./crmMessages";
+import { emptyWork, workHandlers, type WorkRequest, type WorkState } from "./crmWork";
 
 /**
  * A fake of the CRM read endpoints the screens use, typed from the generated schema, answering as the server does (Task 6 for My day):
@@ -149,6 +150,8 @@ export interface FakeCrmOptions {
   templates?: Record<string, SendingTemplate[]>;
   /** The channels a store has a sender address for, by store id. A store not listed has both. */
   senders?: Record<string, ("Sms" | "Email")[]>;
+  /** Tasks, appointments and the people who can be given work (`crmWork.ts`). Default: none, and the signed-in person at every store. */
+  work?: Partial<WorkState>;
 }
 
 export interface CrmRequest {
@@ -175,7 +178,9 @@ export interface HeldRequest {
 export interface FakeCrmServer {
   handlers: HttpHandler[];
   requests: CrmRequest[];
-  state: { stores: MeRooftop[]; myDay: Record<string, MyDay>; failing?: Failure | undefined; customers: CustomersState; messages: MessagesState };
+  state: { stores: MeRooftop[]; myDay: Record<string, MyDay>; failing?: Failure | undefined; customers: CustomersState; messages: MessagesState; work: WorkState };
+  /** Every request to the logging, task, appointment and people endpoints, with its body and If-Match header. */
+  workRequests: WorkRequest[];
   /** Every send (`POST /api/customers/{id}/messages`) with its body. */
   sends: SendRequest[];
   /** Every request to `/api/customers...`, with its query, body and If-Match header. */
@@ -199,7 +204,9 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       timelineReads: 0,
       templateReads: [],
     },
+    work: { ...emptyWork(), ...structuredClone(options.work ?? {}) },
   };
+  const workRequests: WorkRequest[] = [];
   const sends: SendRequest[] = [];
   let messageNumber = 0;
   const requests: CrmRequest[] = [];
@@ -250,6 +257,13 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       hold: heldIfAsked,
       nextId: () => crmId("e9", (messageNumber += 1)),
     }),
+    ...workHandlers(state.work, workRequests, {
+      stores: () => state.stores,
+      customers: state.customers,
+      messages: state.messages,
+      now: () => "2026-12-18T15:00:00Z",
+      hold: heldIfAsked,
+    }),
   );
 
   return {
@@ -257,6 +271,7 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
     requests,
     customerRequests,
     sends,
+    workRequests,
     state,
     hold: (method, path) => {
       let arrive: () => void = () => undefined;
