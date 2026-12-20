@@ -51,7 +51,6 @@ export const taskWords = {
   noDue: "No due date",
   completedOn: (when: string) => `Completed ${when}`,
   cancelled: "Cancelled",
-  assignedTo: (name: string) => `Assigned to ${name}`,
   highPriority: "High priority",
   customerNoName: "Customer with no name",
   nameUnavailable: "Name unavailable",

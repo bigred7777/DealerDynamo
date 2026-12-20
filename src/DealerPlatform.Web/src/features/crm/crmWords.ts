@@ -23,6 +23,7 @@ export const crmWords = {
   store: {
     label: "Store",
     zoneLine: (zone: string) => `Times are in ${zone}, the store's time zone.`,
+    zoneLineOf: (zone: string, store: string) => `Times are in ${zone}, the time zone of ${store}.`,
     noZoneLine: "This store has no time zone set. Times are in your own time zone.",
     lost: "You no longer have access to the store you were working in.",
     nowShowing: (store: string) => `Showing ${store}.`,

@@ -48,8 +48,10 @@ export function useRowRules(tasks: readonly TaskItem[], person: TaskPerson): (ta
   const undecided = tasks.filter((task) => actionsWithoutStore(task, person) === undefined);
   const leadIds = [...new Set(undecided.flatMap((t) => (t.leadId === null ? [] : [t.leadId.toLowerCase()])))];
   const opportunityIds = [...new Set(undecided.flatMap((t) => (t.opportunityId === null ? [] : [t.opportunityId.toLowerCase()])))];
-  const leads = useQueries({ queries: leadIds.map((id) => ({ ...leadQueryOptions(id), retry: false })) });
-  const opportunities = useQueries({ queries: opportunityIds.map((id) => ({ ...opportunityQueryOptions(id), retry: false })) });
+  // A record's store never changes: these observers never read it again by themselves (Task 15 review m6; staleness is per observer,
+  // so the lead page keeps its own freshness for the same query).
+  const leads = useQueries({ queries: leadIds.map((id) => ({ ...leadQueryOptions(id), retry: false, staleTime: Infinity })) });
+  const opportunities = useQueries({ queries: opportunityIds.map((id) => ({ ...opportunityQueryOptions(id), retry: false, staleTime: Infinity })) });
   const storeOf = (ids: string[], reads: typeof leads | typeof opportunities, id: string) => reads[ids.indexOf(id.toLowerCase())]?.data?.rooftopId;
   return (task) => {
     const known = actionsWithoutStore(task, person);
@@ -64,8 +66,13 @@ export function useRowRules(tasks: readonly TaskItem[], person: TaskPerson): (ta
 
 /** The stores of one task, read for the Reassign dialog when the list did not need them (someone else's lead task). */
 export function useTaskStores(task: TaskItem, enabled: boolean): { stores: string[] | undefined; failed: boolean } {
-  const lead = useQuery({ ...leadQueryOptions(task.leadId ?? ""), enabled: enabled && task.leadId !== null, retry: false });
-  const opportunity = useQuery({ ...opportunityQueryOptions(task.opportunityId ?? ""), enabled: enabled && task.opportunityId !== null, retry: false });
+  const lead = useQuery({ ...leadQueryOptions(task.leadId ?? ""), enabled: enabled && task.leadId !== null, retry: false, staleTime: Infinity });
+  const opportunity = useQuery({
+    ...opportunityQueryOptions(task.opportunityId ?? ""),
+    enabled: enabled && task.opportunityId !== null,
+    retry: false,
+    staleTime: Infinity,
+  });
   const failed = lead.isError || opportunity.isError;
   const leadDone = task.leadId === null || lead.data !== undefined;
   const opportunityDone = task.opportunityId === null || opportunity.data !== undefined;

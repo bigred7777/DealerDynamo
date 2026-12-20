@@ -150,6 +150,11 @@ export function LeadsPage() {
   };
 
   const data = list.data;
+  // Task 15 review I2: a kept page past the end (leads left the filter since) moves back to the last page that has any.
+  if (data !== undefined && data.items.length === 0 && data.total > 0 && applied.page > 1) {
+    const last = Math.max(1, Math.ceil(data.total / data.pageSize));
+    if (last !== applied.page) setApplied((current) => ({ ...current, page: last }));
+  }
   let body;
   if (data === undefined) {
     body = list.isError ? (

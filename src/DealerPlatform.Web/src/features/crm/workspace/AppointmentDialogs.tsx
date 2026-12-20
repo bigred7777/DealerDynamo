@@ -43,6 +43,11 @@ export interface BookAppointmentDialogProps {
   appointment?: AppointmentItem | undefined;
   /** The customer's name, said as "For {name}" where nothing else on screen says whom it is for (Task 15's Appointments page). */
   forCustomer?: string | undefined;
+  /**
+   * Where the appointment went when the list it was opened from no longer shows it (Task 15 review I1), given the appointment as the
+   * dialog knows it now (after a Reload, as it is saved); undefined while the list still shows it. The dialog stays open and says so.
+   */
+  elsewhere?: ((current: AppointmentItem) => string | undefined) | undefined;
   onClose: () => void;
   returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
@@ -87,7 +92,7 @@ function formValuesOf(row: AppointmentItem | undefined, original: { day: string;
  * for a sales booking the opportunity's stage. A move sends only what changed, and the original start when the day and time are as
  * they were. An overlap names the person; a manager may book it anyway. A change someone else made first is said, with Reload.
  */
-export function BookAppointmentDialog({ storeId, customerId, zone, appointment: opened, forCustomer, onClose, returnFocusTo }: BookAppointmentDialogProps) {
+export function BookAppointmentDialog({ storeId, customerId, zone, appointment: opened, forCustomer, elsewhere, onClose, returnFocusTo }: BookAppointmentDialogProps) {
   const { me, can, now, viewerZone } = useCrmArea();
   const book = useBookAppointment();
   const move = useMoveAppointment();
@@ -277,6 +282,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const busy = write.isPending || reloading;
   const final = refusal?.final === true;
   const current = appointment?.userId == null ? undefined : { id: appointment.userId, name: appointment.userDisplayName ?? words.nameUnavailable };
+  const whereNow = appointment === undefined ? undefined : elsewhere?.(appointment);
 
   return (
     <Dialog
@@ -300,6 +306,9 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
     >
       <form id={formId} className={styles.form} noValidate onSubmit={submit}>
         {forCustomer !== undefined && <p className={styles.line}>{workspaceWords.forCustomer(forCustomer)}</p>}
+        <p role="status" className={styles.whereNow}>
+          {whereNow}
+        </p>
         {refusal !== undefined && (
           <Banner
             tone={final ? "warn" : "bad"}
@@ -414,14 +423,6 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   );
 }
 
-export interface AppointmentStatusActionsProps {
-  appointment: AppointmentItem;
-  /** The appointment's store's zone (for Reschedule). */
-  zone: string;
-  /** Where focus goes after a change (the row's heading), as the buttons that were pressed may be gone. */
-  focusAfter?: (() => HTMLElement | null | undefined) | undefined;
-}
-
 type Ask = Exclude<ChangeAppointmentStatus["status"], "Confirmed">;
 const asks: Record<Ask, { title: string; text: string; yes: string; variant: "primary" | "danger" }> = {
   Showed: { title: words.askShowed, text: words.askShowedText, yes: words.yesShowed, variant: "primary" },
@@ -429,30 +430,91 @@ const asks: Record<Ask, { title: string; text: string; yes: string; variant: "pr
   Cancelled: { title: words.askCancel, text: words.askCancelText, yes: words.yesCancel, variant: "danger" },
 };
 
+/** A status change asked from a row: Showed, No-show and Cancel ask first; Reschedule opens its own dialog. */
+export type AppointmentAsk = Ask | "reschedule";
+
 /**
- * What a person may do to a live appointment, as the server's table allows (Scheduled: Confirm, Showed, No-show, Cancel; Confirmed:
- * Showed, No-show, Cancel) and Reschedule, with Showed only from the start of the appointment's day and No-show only from its start; nothing without `appointment.write` at the appointment's own store. Confirm runs at once;
- * Showed, No-show and Cancel cannot be undone, so they ask first (Cancel says the customer is not told). Each change sends If-Match from
- * the row's version; one someone else changed first is said by the row, with Reload.
+ * An appointment dialog held by the list that shows the rows (Task 15 review I1), so it outlives the row: the opened appointment, its
+ * store's zone, and what was asked.
  */
-export function AppointmentStatusActions({ appointment, zone, focusAfter }: AppointmentStatusActionsProps) {
-  const { can, now } = useCrmArea();
+export interface HeldAppointmentDialog {
+  ask: AppointmentAsk;
+  appointment: AppointmentItem;
+  zone: string;
+}
+
+/**
+ * Sends a status change for `appointment` with its version and says any refusal (a change someone else made first, with Reload; one
+ * the appointment no longer allows; an unclear outcome; a refusal that may mean an access change re-reads `/api/me`).
+ */
+function useStatusChange(appointment: AppointmentItem) {
   const change = useChangeAppointmentStatus();
   const queryClient = useQueryClient();
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
-  const [asking, setAsking] = useState<Ask | undefined>(undefined);
-  const [moving, setMoving] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
+
+  /** Sends the change; true when it was made. */
+  const run = async (status: ChangeAppointmentStatus["status"]): Promise<boolean> => {
+    let done = false;
+    await runOnce(async () => {
+      setRefusal(undefined);
+      try {
+        await change.mutateAsync({ appointment, status });
+        change.reset();
+        toast.show(status === "Confirmed" ? words.confirmed : words.statusDone[status]);
+        done = true;
+      } catch (error) {
+        change.reset();
+        if (isSessionEnded(error)) return;
+        if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
+          setRefusal({ title: error instanceof ApiError && error.status === 428 ? error.message : words.stale, line: words.staleAction, stale: true });
+          return;
+        }
+        if (isConflict(error, "invalid-transition") || isConflict(error, "invalid-status")) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+          setRefusal({ title: words.cannotChange, final: true });
+          return;
+        }
+        if (isUnclearOutcome(error)) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+          setRefusal({ title: words.unclear.title, line: workspaceWords.appointments.unclearChange });
+          return;
+        }
+        if (mayBeAccessChange(error)) void auth.refresh();
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error) });
+      }
+    });
+    return done;
+  };
+
+  return { run, refusal, setRefusal, runOnce, pending: change.isPending, queryClient };
+}
+
+export interface AppointmentStatusActionsProps {
+  appointment: AppointmentItem;
+  /** The appointment's store's zone (Showed and No-show are offered by its clock). */
+  zone: string;
+  /** Asks the list to open a dialog (Reschedule, Showed, No-show, Cancel) for this row, with the button pressed. */
+  onAsk: (ask: AppointmentAsk, opener: HTMLElement) => void;
+  /** Where focus goes after Confirm (the row's heading), as the button pressed is gone. */
+  focusAfter?: (() => HTMLElement | null | undefined) | undefined;
+}
+
+/**
+ * What a person may do to a live appointment, as the server's table allows (Scheduled: Confirm, Showed, No-show, Cancel; Confirmed:
+ * Showed, No-show, Cancel) and Reschedule, with Showed only from the start of the appointment's day and No-show only from its start;
+ * nothing without `appointment.write` at the appointment's own store. Confirm runs at once (a refusal is said in the row, with Reload);
+ * the others open a dialog the LIST holds (`onAsk`, `AppointmentDialogHost`), so the dialog and what was typed in it outlive the row.
+ */
+export function AppointmentStatusActions({ appointment, zone, onAsk, focusAfter }: AppointmentStatusActionsProps) {
+  const { can, now } = useCrmArea();
+  const { run, refusal, setRefusal, runOnce, pending, queryClient } = useStatusChange(appointment);
   const [reloading, setReloading] = useState(false);
-  // Set when the asked change was made: the dialog then hands focus to the row's heading (the button pressed may be gone).
-  const changed = useRef(false);
-  const rescheduleRef = useRef<HTMLButtonElement>(null);
 
   if (!can("appointment.write", appointment.rooftopId)) return null;
-  // Once the appointment is no longer live nothing is offered; a dialog still open for the change that ended it closes from here.
-  const offered = live(appointment.status);
+  if (!live(appointment.status)) return null;
   // m1: No-show only once the appointment has started; Showed from the start of its day on the store's clock (an early arrival).
   const at = now().getTime();
   const startDay = storeDayAndTime(appointment.scheduledStart, zone)?.day;
@@ -473,65 +535,23 @@ export function AppointmentStatusActions({ appointment, zone, focusAfter }: Appo
         setReloading(false);
       }
     });
-
-  /** Sends the change; true when it was made. Refusals are said by the row (or the asking dialog). */
-  const run = async (status: ChangeAppointmentStatus["status"]): Promise<boolean> => {
-    let done = false;
-    await runOnce(async () => {
-      setRefusal(undefined);
-      try {
-        await change.mutateAsync({ appointment, status });
-        change.reset();
-        changed.current = true;
-        toast.show(status === "Confirmed" ? words.confirmed : words.statusDone[status]);
-        done = true;
-      } catch (error) {
-        change.reset();
-        if (isSessionEnded(error)) return;
-        if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
-          setRefusal({ title: error instanceof ApiError && error.status === 428 ? error.message : words.stale, line: words.staleAction, stale: true });
-          return;
-        }
-        if (isConflict(error, "invalid-transition") || isConflict(error, "invalid-status")) {
-          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
-          setRefusal({ title: words.cannotChange });
-          return;
-        }
-        if (isUnclearOutcome(error)) {
-          void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
-          setRefusal({ title: words.unclear.title, line: workspaceWords.appointments.unclearChange });
-          return;
-        }
-        if (mayBeAccessChange(error)) void auth.refresh();
-        setRefusal({ title: words.notSaved, line: crmErrorMessage(error) });
-      }
-    });
-    return done;
-  };
-
-  const banner =
-    refusal === undefined ? null : (
-      <Banner tone="bad" title={refusal.title} action={refusal.stale === true ? { label: words.reload, onClick: () => void reload() } : undefined}>
-        {refusal.line !== undefined && <p>{refusal.line}</p>}
-      </Banner>
-    );
-  const busy = change.isPending || reloading;
+  const busy = pending || reloading;
 
   return (
     <>
-      {asking === undefined && offered && banner}
-      {offered && (
+      {refusal !== undefined && (
+        <Banner tone="bad" title={refusal.title} action={refusal.stale === true ? { label: words.reload, onClick: () => void reload() } : undefined}>
+          {refusal.line !== undefined && <p>{refusal.line}</p>}
+        </Banner>
+      )}
       <div className={styles.actions}>
         {appointment.status === "Scheduled" && (
           <Button
             variant="secondary"
-            busy={busy && asking === undefined}
+            busy={busy}
             onClick={() => {
               void run("Confirmed").then((done) => {
-                if (done) {
-                  changed.current = false;
-                  focusAfter?.()?.focus();
-                }
+                if (done) focusAfter?.()?.focus();
               });
             }}
           >
@@ -539,85 +559,159 @@ export function AppointmentStatusActions({ appointment, zone, focusAfter }: Appo
           </Button>
         )}
         <Button
-          ref={rescheduleRef}
           variant="secondary"
-          onClick={() => {
+          onClick={(event) => {
             setRefusal(undefined);
-            setMoving(true);
+            onAsk("reschedule", event.currentTarget);
           }}
         >
           {words.reschedule}
         </Button>
-        {(["Showed", "NoShow", "Cancelled"] as const).filter((status) => timely[status]).map((status) => (
-          <Button
-            key={status}
-            variant="secondary"
-            onClick={() => {
-              setRefusal(undefined);
-              setAsking(status);
-            }}
-          >
-            {status === "Showed" ? words.showed : status === "NoShow" ? words.noShow : words.cancel}
-          </Button>
-        ))}
+        {(["Showed", "NoShow", "Cancelled"] as const)
+          .filter((status) => timely[status])
+          .map((status) => (
+            <Button
+              key={status}
+              variant="secondary"
+              onClick={(event) => {
+                setRefusal(undefined);
+                onAsk(status, event.currentTarget);
+              }}
+            >
+              {status === "Showed" ? words.showed : status === "NoShow" ? words.noShow : words.cancel}
+            </Button>
+          ))}
       </div>
-      )}
-      {asking !== undefined && (
-        <Dialog
-          title={asks[asking].title}
-          description={asks[asking].text}
-          onClose={() => {
-            setAsking(undefined);
-            setRefusal(undefined);
-          }}
-          busy={busy}
-          returnFocusTo={() => {
-            const done = changed.current;
-            changed.current = false;
-            return done ? focusAfter?.() : undefined;
-          }}
-          footer={
-            <>
-              <Button
-                variant="secondary"
-                aria-disabled={busy ? true : undefined}
-                onClick={() => {
-                  setAsking(undefined);
-                  setRefusal(undefined);
-                }}
-              >
-                {words.keep}
-              </Button>
-              <Button
-                variant={asks[asking].variant}
-                busy={change.isPending}
-                onClick={() => {
-                  const status = asking;
-                  void run(status).then((done) => {
-                    if (done) setAsking(undefined);
-                  });
-                }}
-              >
-                {asks[asking].yes}
-              </Button>
-            </>
-          }
-        >
-          {banner}
-        </Dialog>
-      )}
-      {moving && (
-        <BookAppointmentDialog
-          storeId={appointment.rooftopId}
-          customerId={appointment.customerId}
-          zone={zone}
-          appointment={appointment}
-          onClose={() => {
-            setMoving(false);
-          }}
-          returnFocusTo={() => (rescheduleRef.current?.isConnected === true ? rescheduleRef.current : focusAfter?.())}
-        />
-      )}
     </>
+  );
+}
+
+interface AppointmentStatusDialogProps {
+  appointment: AppointmentItem;
+  status: Ask;
+  elsewhere?: ((current: AppointmentItem) => string | undefined) | undefined;
+  onClose: () => void;
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
+}
+
+/**
+ * Asks before Showed, No-show or Cancel (they cannot be undone; Cancel says the customer is not told). A change someone else made first
+ * is said with Reload, which reads the appointment as it is now: one that is no longer live can only be closed.
+ */
+function AppointmentStatusDialog({ appointment: opened, status, elsewhere, onClose, returnFocusTo }: AppointmentStatusDialogProps) {
+  const [appointment, setAppointment] = useState(opened);
+  const { run, refusal, setRefusal, runOnce, pending, queryClient } = useStatusChange(appointment);
+  const [reloading, setReloading] = useState(false);
+  // A newer copy from the list (a push, a refetch) replaces the one opened, while it is the same appointment.
+  const [seen, setSeen] = useState(opened);
+  if (seen !== opened) {
+    setSeen(opened);
+    if (opened.id === appointment.id) setAppointment(opened);
+  }
+
+  const reload = () =>
+    runOnce(async () => {
+      setReloading(true);
+      try {
+        void queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+        const fresh = await readAppointment(appointment.id);
+        if (fresh === undefined || !live(fresh.status)) {
+          if (fresh !== undefined) setAppointment(fresh);
+          setRefusal({ title: words.cannotChange, final: true });
+          return;
+        }
+        setAppointment(fresh);
+        setRefusal(undefined);
+      } catch (error) {
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error), stale: true });
+      } finally {
+        setReloading(false);
+      }
+    });
+
+  const busy = pending || reloading;
+  const final = refusal?.final === true;
+  const whereNow = elsewhere?.(appointment);
+  const ask = asks[status];
+  return (
+    <Dialog
+      title={ask.title}
+      description={ask.text}
+      onClose={onClose}
+      busy={busy}
+      returnFocusTo={returnFocusTo}
+      footer={
+        final ? null : (
+          <>
+            <Button variant="secondary" aria-disabled={busy ? true : undefined} onClick={onClose}>
+              {words.keep}
+            </Button>
+            <Button
+              variant={ask.variant}
+              busy={pending}
+              onClick={() => {
+                void run(status).then((done) => {
+                  if (done) onClose();
+                });
+              }}
+            >
+              {ask.yes}
+            </Button>
+          </>
+        )
+      }
+    >
+      <p role="status" className={styles.whereNow}>
+        {whereNow}
+      </p>
+      {refusal !== undefined && (
+        <Banner
+          tone={final ? "warn" : "bad"}
+          title={refusal.title}
+          action={refusal.stale === true ? { label: words.reload, onClick: () => void reload() } : undefined}
+        >
+          {refusal.line !== undefined && <p>{refusal.line}</p>}
+        </Banner>
+      )}
+    </Dialog>
+  );
+}
+
+export interface AppointmentDialogHostProps {
+  /** The dialog open now, held by the list; undefined for none. */
+  held: HeldAppointmentDialog | undefined;
+  /** The appointment as the list shows it now, when it still does (a newer version replaces the held one). */
+  listed: AppointmentItem | undefined;
+  /** Where it went, said in the dialog when the list no longer shows it (see `BookAppointmentDialogProps.elsewhere`). */
+  elsewhere?: ((current: AppointmentItem) => string | undefined) | undefined;
+  onClose: () => void;
+  returnFocusTo: () => HTMLElement | null | undefined;
+}
+
+/** Renders the held dialog: Reschedule, or the asking dialog of a status change. */
+export function AppointmentDialogHost({ held, listed, elsewhere, onClose, returnFocusTo }: AppointmentDialogHostProps) {
+  if (held === undefined) return null;
+  const gone = listed === undefined;
+  if (held.ask === "reschedule") {
+    return (
+      <BookAppointmentDialog
+        storeId={held.appointment.rooftopId}
+        customerId={held.appointment.customerId}
+        zone={held.zone}
+        appointment={held.appointment}
+        elsewhere={gone ? elsewhere : undefined}
+        onClose={onClose}
+        returnFocusTo={returnFocusTo}
+      />
+    );
+  }
+  return (
+    <AppointmentStatusDialog
+      appointment={listed ?? held.appointment}
+      status={held.ask}
+      elsewhere={gone ? elsewhere : undefined}
+      onClose={onClose}
+      returnFocusTo={returnFocusTo}
+    />
   );
 }

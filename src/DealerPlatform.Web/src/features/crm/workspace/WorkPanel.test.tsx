@@ -303,4 +303,38 @@ describe("Tasks and appointments tab", () => {
     expect(taskRow("Mine")).toBeInTheDocument();
     expect(me.userId).toBeTruthy();
   });
+
+  // Task 15 review I1, the same pattern here: a past appointment moved into "Today and later" keeps its dialog.
+  it("A_past_appointment_moved_to_a_later_day_keeps_its_dialog_and_what_was_typed", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({
+      work: { appointments: [customerAppointment(5, { scheduledStart: "2026-12-17T15:00:00Z", scheduledEnd: "2026-12-17T16:00:00Z", reminderDueAt: null })] },
+    });
+    await user.click(within(appointments()).getByRole("button", { name: "Show past appointments" }));
+    const [pastRow] = appointmentRows("Past appointments") as [HTMLElement];
+    await user.click(within(pastRow).getByRole("button", { name: "Reschedule" }));
+    const dialog = () => screen.getByRole("dialog");
+    await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Ask about the trade");
+    const stored = app.crm.state.work.appointments[0];
+    if (stored === undefined) throw new Error("no appointment");
+    stored.scheduledStart = "2026-12-21T15:00:00.000Z";
+    stored.scheduledEnd = "2026-12-21T16:00:00.000Z";
+    stored.rowVersion = "AAAAAAAAMOVE=";
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(appointmentRows("Today and later")).toHaveLength(1);
+    });
+    expect(dialog()).toHaveAccessibleName("Reschedule the appointment");
+    expect(within(dialog()).getByRole("textbox", { name: "Notes" })).toHaveValue("Ask about the trade");
+    await noAxeViolations();
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    const sent = app.crm.workRequests.filter((r) => r.operation === "updateAppointment").at(-1);
+    expect(sent?.body).toEqual({ notes: "Ask about the trade" });
+    const [moved] = appointmentRows("Today and later") as [HTMLElement];
+    expect(within(moved).getByRole("heading", { level: 3 })).toHaveFocus();
+  });
 });

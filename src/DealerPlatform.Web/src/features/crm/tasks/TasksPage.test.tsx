@@ -583,6 +583,11 @@ describe("TasksPage", () => {
       await user.click(within(alert).getByRole("button", { name: "Reload" }));
       expect(await within(dialog()).findByText("Someone else gave it to Riley Example. Save gives it to the person you chose.")).toBeInTheDocument();
       expect(picker()).toHaveValue(morgan.userId);
+      // m1: focus goes to the picker, which the line describes.
+      await waitFor(() => {
+        expect(picker()).toHaveFocus();
+      });
+      expect(picker()).toHaveAccessibleDescription(/Someone else gave it to Riley Example\. Save gives it to the person you chose\./);
       await user.click(within(dialog()).getByRole("button", { name: "Reassign" }));
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -765,6 +770,117 @@ describe("TasksPage", () => {
       await appSettled();
       expect(buttonsOf(2)).toEqual(["Complete", "Cancel task"]);
     });
+  });
+
+  // Task 15 review I2.
+  it("Completing_the_only_task_on_the_last_page_moves_back_to_the_page_before_and_focuses_its_last_task", async () => {
+    const user = userEvent.setup();
+    const tasks = Array.from({ length: 26 }, (_, i) => pageTask(i + 1, { dueAt: new Date(Date.parse("2026-12-18T21:00:00Z") + i * 60_000).toISOString() }));
+    const app = await openTasks({ tasks });
+    await rowsShown(25);
+    await user.click(within(screen.getByRole("navigation", { name: "Task pages" })).getByRole("button", { name: "Next" }));
+    await rowsShown(1);
+    await user.click(within(row(26)).getByRole("button", { name: "Complete" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Complete" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    await rowsShown(25);
+    expect(app.crm.state.work.tasks.find((t) => t.id === pageTask(26).id)?.status).toBe("Completed");
+    expect(lastList(app)).toMatchObject({ page: "1" });
+    expect(statusLine()).toHaveTextContent("25 tasks");
+    await waitFor(() => {
+      expect(within(row(25)).getByRole("button", { name: "Complete" })).toHaveFocus();
+    });
+    await noAxeViolations();
+  });
+
+  // Task 15 review m2.
+  it("A_403_on_someone_else_s_list_reads_who_I_am_again_and_goes_back_to_my_own", async () => {
+    const user = userEvent.setup();
+    const app = await openTasks({ tasks: [pageTask(1)], people: { [crmStoreIds.harbor]: [me, morgan] } }, { stores: [harborManager] });
+    await rowsShown(1);
+    const whose = whoseFilter() as HTMLElement;
+    await waitFor(() => {
+      expect(within(whose).getAllByRole("option")).toHaveLength(2);
+    });
+    // The person lost lead.assign a moment ago: the server refuses Morgan's list, and /api/me now says so.
+    app.crm.state.work.refuse.listTasks = { status: 403, slug: "forbidden", times: 1 };
+    app.setStores([harbor]);
+    const meReads = app.account.requests.filter((r) => r.path === "/api/me").length;
+    await user.selectOptions(whose, "Morgan Example");
+    await user.click(show());
+    await waitFor(() => {
+      expect(app.account.requests.filter((r) => r.path === "/api/me").length).toBe(meReads + 1);
+    });
+    expect(await screen.findByText("Only your tasks are listed.")).toBeInTheDocument();
+    await rowsShown(1);
+    expect(lastList(app)).toMatchObject({ assignedTo: "me" });
+    expect(whoseFilter()).toBeNull();
+  });
+
+  // Task 15 review m4.
+  it("The_zone_is_named_when_the_person_s_stores_are_in_more_than_one_zone", async () => {
+    const bayPacific = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", timeZone: "America/Los_Angeles" });
+    const user = userEvent.setup();
+    await openTasks({ tasks: [pageTask(1)] }, { stores: [harbor, bayPacific] });
+    await rowsShown(1);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Harbor Motors");
+    // The viewer is in Eastern Time too: still named, as the Bay Motors tasks' times would otherwise be read on an unsaid clock.
+    expect(await screen.findByText("Times are in Eastern Time, the time zone of Harbor Motors.")).toBeInTheDocument();
+    await noAxeViolations();
+  });
+
+  it("One_zone_for_every_store_needs_no_zone_line", async () => {
+    await openTasks({ tasks: [pageTask(1)] }, { stores: [harbor, bay] });
+    await rowsShown(1);
+    expect(screen.queryByText(/^Times are in/)).not.toBeInTheDocument();
+  });
+
+  // Task 15 review m5.
+  it("The_whose_line_names_every_store_where_the_person_assigns_and_waits_for_the_people", async () => {
+    const user = userEvent.setup();
+    const bayAssignOnly = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: ["customer.read", "lead.assign"] });
+    const app = await openTasks({ tasks: [pageTask(3, { assignedUserId: morgan.userId, assignedUserDisplayName: morgan.displayName })], people: { [crmStoreIds.harbor]: [me, morgan] } }, { stores: [harborManager, bayAssignOnly] });
+    const whose = whoseFilter() as HTMLElement;
+    await waitFor(() => {
+      expect(within(whose).getAllByRole("option")).toHaveLength(2);
+    });
+    await user.selectOptions(whose, "Morgan Example");
+    await user.click(show());
+    expect(await screen.findByText("Morgan Example's tasks at Harbor Motors and Bay Motors, and their tasks linked only to a customer.")).toBeInTheDocument();
+    // Back later with the people's answer held: nothing is said about whose tasks until it comes, never "Name unavailable".
+    app.queryClient.removeQueries({ queryKey: crmKeys.people(crmStoreIds.harbor) });
+    const held = app.crm.hold("GET", "/api/crm/assignable-people");
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    await user.click(within(menu()).getByRole("link", { name: "Tasks" }));
+    await held.arrived;
+    await rowsShown(1);
+    expect(screen.queryByText(/Name unavailable/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/tasks at Harbor Motors/)).not.toBeInTheDocument();
+    held.release();
+    expect(await screen.findByText("Morgan Example's tasks at Harbor Motors and Bay Motors, and their tasks linked only to a customer.")).toBeInTheDocument();
+  });
+
+  // Task 15 review m6.
+  it("A_task_s_store_is_read_once_and_not_again_on_return_or_focus", async () => {
+    const user = userEvent.setup();
+    const app = await openTasks({ tasks: [pageTask(2, { leadId: leadIdOf(2) })], leads: { 2: crmStoreIds.bay } }, { stores: [harbor, bayReadOnly] });
+    await rowsShown(1);
+    await appSettled();
+    expect(leadReads(app)).toHaveLength(1);
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    await user.click(within(menu()).getByRole("link", { name: "Tasks" }));
+    await rowsShown(1);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await appSettled();
+    expect(leadReads(app)).toHaveLength(1);
   });
 });
 

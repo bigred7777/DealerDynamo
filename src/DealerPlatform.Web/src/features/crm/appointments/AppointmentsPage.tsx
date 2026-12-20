@@ -7,11 +7,17 @@ import { Button, DateInput, ErrorState, Field, Pager, Pill, Spinner, type Tone }
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage } from "../crmProblems";
-import { formatDay, formatDayLong, formatStoreDateTime, formatStoreTime, storeToday } from "../crmTime";
+import { formatDay, formatDayLong, formatStoreDateTime, formatStoreTime, storeDayAndTime, storeToday } from "../crmTime";
 import type { AppointmentItem } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { ChooseCustomerDialog } from "../customers/ChooseCustomerDialog";
-import { AppointmentStatusActions, BookAppointmentDialog } from "../workspace/AppointmentDialogs";
+import {
+  AppointmentDialogHost,
+  AppointmentStatusActions,
+  BookAppointmentDialog,
+  type AppointmentAsk,
+  type HeldAppointmentDialog,
+} from "../workspace/AppointmentDialogs";
 import { zoneOfStore } from "../workspace/workRules";
 import { workspaceWords } from "../workspace/workspaceWords";
 import {
@@ -31,16 +37,30 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const statusTone: Record<AppointmentItem["status"], Tone> = { Scheduled: "neutral", Confirmed: "good", Showed: "info", NoShow: "warn", Cancelled: "neutral" };
 const wholeDay = /^\d{4}-\d{2}-\d{2}$/;
 
-type PageDialog = { kind: "pick" } | { kind: "book"; customer: { id: string; name: string } };
+/**
+ * The dialog open on the page. A row's dialog is held here, not in the row (Task 15 review I1): when the appointment leaves the day's
+ * list (moved to another day, or given to someone else while Mine is shown) the dialog stays open with what was typed and says where it
+ * went; the row's place and the button that opened it decide where focus goes after.
+ */
+type PageDialog =
+  | { kind: "pick" }
+  | { kind: "book"; customer: { id: string; name: string } }
+  | { kind: "row"; held: HeldAppointmentDialog; index: number; opener: HTMLElement };
+
+interface AppointmentRowProps {
+  appointment: AppointmentItem;
+  linkCustomer: boolean;
+  headingId: string;
+  onAsk: (ask: AppointmentAsk, zone: string, opener: HTMLElement) => void;
+}
 
 /** One appointment: its time on the store's clock, the customer, type, with whom, status, reminder and notes, and its actions. */
-function AppointmentRow({ appointment, linkCustomer }: { appointment: AppointmentItem; linkCustomer: boolean }) {
+function AppointmentRow({ appointment, linkCustomer, headingId, onAsk }: AppointmentRowProps) {
   const { me, viewerZone } = useCrmArea();
-  const headingId = useId();
   const zone = zoneOfStore(me.rooftops, appointment.rooftopId, viewerZone);
   const name = appointment.customerDisplayName === null || appointment.customerDisplayName.trim() === "" ? crmWords.myDay.customerWithNoName : appointment.customerDisplayName;
   return (
-    <li className={styles.row}>
+    <li className={appointment.status === "Cancelled" ? styles.cancelledRow : styles.row} data-appointment-row="">
       <div className={styles.rowTop}>
         <h3 id={headingId} tabIndex={-1} className={styles.title}>
           {crmWords.myDay.timeRange(formatStoreTime(appointment.scheduledStart, zone), formatStoreTime(appointment.scheduledEnd, zone))}
@@ -62,7 +82,14 @@ function AppointmentRow({ appointment, linkCustomer }: { appointment: Appointmen
           {appointment.notes}
         </p>
       )}
-      <AppointmentStatusActions appointment={appointment} zone={zone} focusAfter={() => document.getElementById(headingId)} />
+      <AppointmentStatusActions
+        appointment={appointment}
+        zone={zone}
+        onAsk={(ask, opener) => {
+          onAsk(ask, zone, opener);
+        }}
+        focusAfter={() => document.getElementById(headingId)}
+      />
     </li>
   );
 }
@@ -82,7 +109,9 @@ export function AppointmentsPage() {
   const auth = useAuth();
   const radioName = useId();
   const whoseId = useId();
+  const rowsId = useId();
   const bookRef = useRef<HTMLButtonElement>(null);
+  const dayHeadingId = useId();
   const [applied, setApplied] = useState<AppointmentFilters>(() => presetFrom(location.search) ?? arrivalAppointmentFilters(appointmentFilters.read(), store.rooftopId));
   const [forStore, setForStore] = useState(store.rooftopId);
   const [dialog, setDialog] = useState<PageDialog | undefined>(undefined);
@@ -134,6 +163,33 @@ export function AppointmentsPage() {
 
   const data = list.data;
   const shownDay = formatDay(day);
+  const headingOf = (id: string) => `${rowsId}-${id.toLowerCase()}`;
+
+  // I2: a page past the end (its last appointments left the list) moves back to the last page that has any (adjusted during render).
+  if (data !== undefined && data.items.length === 0 && data.total > 0 && applied.page > 1) {
+    const last = Math.max(1, Math.ceil(data.total / data.pageSize));
+    if (last !== applied.page) setApplied((current) => ({ ...current, page: last }));
+  }
+
+  /** After a row's dialog closes: the opener while it is still there, else the row's heading, else the next row's, else the day's. */
+  const focusAfterRow = (id: string, index: number, opener: HTMLElement) => () => {
+    if (opener.isConnected) return undefined;
+    const own = document.getElementById(headingOf(id));
+    if (own !== null) return own;
+    const rows = [...(document.getElementById(rowsId)?.querySelectorAll<HTMLElement>("[data-appointment-row] h3") ?? [])];
+    return rows[index] ?? document.getElementById(dayHeadingId);
+  };
+
+  /** Where an appointment the day's list no longer shows has gone, as the dialog knows it now. */
+  const elsewhere = (current: AppointmentItem): string => {
+    const zone = zoneOfStore(me.rooftops, current.rooftopId, storeZone);
+    const onDay = storeDayAndTime(current.scheduledStart, zone)?.day;
+    if (onDay !== undefined && onDay !== day) return rowWords.nowOn(formatDayLong(onDay));
+    if (whose === "me" && !(current.userId !== null && same(current.userId, me.userId))) {
+      return current.userId === null ? rowWords.nowWithNobody : rowWords.nowWith(current.userDisplayName ?? rowWords.nameUnavailable);
+    }
+    return rowWords.notListed;
+  };
   let body;
   if (data === undefined) {
     body = list.isError ? (
@@ -148,9 +204,17 @@ export function AppointmentsPage() {
       <>
         <p className={styles.note}>{words.order}</p>
         {data.items.some((a) => a.status === "Cancelled") && <p className={styles.note}>{words.cancelledListed}</p>}
-        <ul aria-label={words.listOn(shownDay)} className={styles.list}>
-          {data.items.map((appointment) => (
-            <AppointmentRow key={appointment.id} appointment={appointment} linkCustomer={canAnywhere("customer.read")} />
+        <ul id={rowsId} aria-label={words.listOn(shownDay)} className={styles.list}>
+          {data.items.map((appointment, index) => (
+            <AppointmentRow
+              key={appointment.id}
+              appointment={appointment}
+              linkCustomer={canAnywhere("customer.read")}
+              headingId={headingOf(appointment.id)}
+              onAsk={(ask, zone, opener) => {
+                setDialog({ kind: "row", held: { ask, appointment, zone }, index, opener });
+              }}
+            />
           ))}
         </ul>
         {data.total > data.pageSize && (
@@ -251,7 +315,9 @@ export function AppointmentsPage() {
           ))}
         </div>
       </div>
-      <h2 className={styles.dayHeading}>{formatDayLong(day)}</h2>
+      <h2 id={dayHeadingId} tabIndex={-1} className={styles.dayHeading}>
+        {formatDayLong(day)}
+      </h2>
       {/* Always present, so a new list's outcome is announced; empty (and out of the flow) while it loads. */}
       <p role="status" className={styles.status} data-testid="appointments-status">
         {status}
@@ -266,6 +332,17 @@ export function AppointmentsPage() {
           onClose={() => {
             setDialog(undefined);
           }}
+        />
+      )}
+      {dialog?.kind === "row" && (
+        <AppointmentDialogHost
+          held={dialog.held}
+          listed={data?.items.find((a) => same(a.id, dialog.held.appointment.id))}
+          elsewhere={elsewhere}
+          onClose={() => {
+            setDialog(undefined);
+          }}
+          returnFocusTo={focusAfterRow(dialog.held.appointment.id, dialog.index, dialog.opener)}
         />
       )}
       {dialog?.kind === "book" && (

@@ -466,6 +466,25 @@ describe("LeadsPage", () => {
       vi.useRealTimers();
     }
   });
+
+  // Task 15 review I2: a kept page that is now past the end.
+  it("A_kept_page_past_the_end_moves_back_to_the_last_page", async () => {
+    const user = userEvent.setup();
+    const app = await openLeads(many(26));
+    await rowsShown(25);
+    await user.click(within(pager()).getByRole("button", { name: "Next" }));
+    await rowsShown(1);
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    // A lead leaves the store's list meanwhile (the stored list really changes).
+    app.crm.state.leads.leads.splice(0, 1);
+    await user.click(within(menu()).getByRole("link", { name: "Leads" }));
+    await screen.findByRole("heading", { level: 1, name: "Leads" });
+    await rowsShown(25);
+    expect(listReads(app).map((r) => r.query["page"]).slice(-2)).toEqual(["2", "1"]);
+    expect(statusLine()).toHaveTextContent("25 leads");
+  });
 });
 
 /** A test-only button that reads who is signed in again (as the app does after a 401 or a refusal). */

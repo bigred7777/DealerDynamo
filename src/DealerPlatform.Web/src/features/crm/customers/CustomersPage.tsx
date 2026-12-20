@@ -90,6 +90,14 @@ export function CustomersPage() {
   const refused = list.error instanceof ApiError && list.error.status === 400;
   const fieldError = tooShort || refused ? words.tooShort : undefined;
   const data = list.data;
+  // Task 15 review I2: a kept page past the end (customers merged or gone since) moves back to the last page that has any.
+  if (data !== undefined && !refused && data.items.length === 0 && data.total > 0 && page > 1) {
+    const last = Math.max(1, Math.ceil(data.total / data.pageSize));
+    if (last !== page) {
+      setPage(last);
+      customerSearch.keep({ text: applied, page: last });
+    }
+  }
 
   let body;
   if (data === undefined || refused) {

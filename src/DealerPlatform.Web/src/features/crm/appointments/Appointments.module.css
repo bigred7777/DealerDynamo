@@ -108,6 +108,18 @@
   background: var(--color-surface);
 }
 
+/* Ruling Q5: a cancelled appointment is listed, muted. Its "Cancelled" pill says so in words; the muted text keeps AA contrast. */
+.cancelledRow {
+  composes: row;
+  border-style: dashed;
+}
+
+.cancelledRow .title,
+.cancelledRow .facts,
+.cancelledRow .notes {
+  color: var(--color-text-muted);
+}
+
 .rowTop {
   display: flex;
   flex-wrap: wrap;

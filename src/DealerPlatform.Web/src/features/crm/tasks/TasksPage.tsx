@@ -38,7 +38,7 @@ const typeWords = workspaceWords.tasks.types;
 type PageDialog =
   | { kind: "pick" }
   | { kind: "add"; customer: { id: string; name: string } }
-  | { kind: "complete" | "cancel" | "reassign"; task: TaskItem; stores: string[] | undefined; index: number; opener: HTMLElement | null };
+  | { kind: "complete" | "cancel" | "reassign"; task: TaskItem; stores: string[] | undefined; index: number; page: number; opener: HTMLElement | null };
 
 /**
  * The Tasks page (design 5.2 screen 8, `/crm/tasks`, `lead.read` at any store). Tasks are the person's own and ignore the store
@@ -61,6 +61,9 @@ export function TasksPage() {
   const [applied, setApplied] = useState<TaskFilters>(() => allowedTaskFilters(presetFrom(location.search) ?? taskFilters.read(), canPickPeople));
   const [typed, setTyped] = useState<TaskFilters>(applied);
   const [dialog, setDialog] = useState<PageDialog | undefined>(undefined);
+  // Counts the times the list moved back a page by itself (I2): focus goes to that page's last task once it is shown, once each time.
+  const [movedBack, setMovedBack] = useState(0);
+  const focusedFor = useRef(0);
   const statusRef = useRef<HTMLSelectElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const listsId = useId();
@@ -117,14 +120,28 @@ export function TasksPage() {
     statusRef.current?.focus();
   };
 
-  const whoseName = applied.whose === "me" ? undefined : (others.find((p) => same(p.userId, applied.whose))?.displayName ?? words.nameUnavailable);
-  const lead = !canPickPeople ? words.onlyYours : whoseName === undefined ? words.yours : words.theirs(whoseName, storeList(assignStores.map((s) => s.name)));
+  // m5: someone else's name once the people have answered (nothing said about them until then); the stores named are every store where
+  // the person assigns leads, as the server lists that person's tasks there.
+  const choosingOther = applied.whose !== "me";
+  const peopleKnown = people.people !== undefined || people.failed;
+  const whoseName = !choosingOther || !peopleKnown ? undefined : (others.find((p) => same(p.userId, applied.whose))?.displayName ?? words.nameUnavailable);
+  const listedStores = me.rooftops.filter((s) => s.permissions.includes("lead.assign")).map((s) => s.name);
+  const lead = !canPickPeople ? words.onlyYours : !choosingOther ? words.yours : whoseName === undefined ? undefined : words.theirs(whoseName, storeList(listedStores));
+  // m4: tasks come from every store, so when those stores are in more than one zone the zone the times are read in is always named.
+  const taskZones = new Set(me.rooftops.filter((s) => s.permissions.includes("lead.read")).map((s) => s.timeZone));
 
-  /** After a row leaves the list: the next row's first action, else the page's heading; the opener while it is still on the page. */
-  const focusAfterChange = (index: number, opener: HTMLElement | null) => () => {
+  /**
+   * After a row leaves the list: the next row's first action, else the page's heading; the opener while it is still on the page. When
+   * the list moved back a page meanwhile (I2: the row was the last one on its page), that page's last row.
+   */
+  const shownPage = useRef(applied.page);
+  useEffect(() => {
+    shownPage.current = applied.page;
+  }, [applied.page]);
+  const focusAfterChange = (index: number, page: number, opener: HTMLElement | null) => () => {
     if (opener?.isConnected === true) return undefined;
     const rows = [...(document.getElementById(listsId)?.querySelectorAll<HTMLElement>("[data-task-row]") ?? [])];
-    const next = rows[index] ?? rows.at(-1);
+    const next = page === shownPage.current ? (rows[index] ?? rows.at(-1)) : rows.at(-1);
     return next?.querySelector<HTMLElement>("button") ?? document.querySelector<HTMLElement>("main h1");
   };
 
@@ -148,7 +165,7 @@ export function TasksPage() {
     const titleId = `${listsId}-${task.id}`;
     const rule = rules(task);
     const open = (kind: "complete" | "cancel" | "reassign") => (event: { currentTarget: HTMLElement }) => {
-      setDialog({ kind, task, stores: rule.stores, index, opener: event.currentTarget });
+      setDialog({ kind, task, stores: rule.stores, index, page: applied.page, opener: event.currentTarget });
     };
     return (
       <li key={task.id} className={styles.row} data-task-row="">
@@ -188,6 +205,26 @@ export function TasksPage() {
   };
 
   const data = list.data;
+  // Task 15 review I2: a page past the end (its last tasks were completed, cancelled or reassigned) moves back to the last page that
+  // has any (adjusted during render); focus then goes to that page's last task once it is shown.
+  if (data !== undefined && data.items.length === 0 && data.total > 0 && applied.page > 1) {
+    const last = Math.max(1, Math.ceil(data.total / data.pageSize));
+    if (last !== applied.page) {
+      setApplied((current) => ({ ...current, page: last }));
+      setTyped((current) => ({ ...current, page: last }));
+      setMovedBack((n) => n + 1);
+    }
+  }
+  useEffect(() => {
+    if (focusedFor.current === movedBack || data === undefined || data.items.length === 0 || list.isPlaceholderData) return;
+    focusedFor.current = movedBack;
+    const active = document.activeElement;
+    // Only when focus was left on the page (the heading or nothing), never taken from where the person has moved it.
+    if (active !== null && active !== document.body && active !== document.querySelector("main h1")) return;
+    const rows = [...(document.getElementById(listsId)?.querySelectorAll<HTMLElement>("[data-task-row]") ?? [])];
+    rows.at(-1)?.querySelector<HTMLElement>("button, h3")?.focus();
+  }, [movedBack, data, list.isPlaceholderData, listsId]);
+
   let body;
   if (data === undefined) {
     body = list.isError ? (
@@ -197,7 +234,7 @@ export function TasksPage() {
     );
   } else if (data.total === 0) {
     if (applied.due !== "") body = null;
-    else if (whoseName !== undefined) body = <p className={styles.note}>{words.theirEmpty(whoseName)}</p>;
+    else if (choosingOther) body = whoseName === undefined ? null : <p className={styles.note}>{words.theirEmpty(whoseName)}</p>;
     else body = <p className={styles.note}>{applied.status === "Open" ? words.emptyOpen : applied.status === "Completed" ? words.emptyCompleted : words.emptyCancelled}</p>;
   } else {
     let lists: ReactNode;
@@ -260,6 +297,7 @@ export function TasksPage() {
     <div className={styles.page}>
       <CrmPageHeader
         title={words.title}
+        alwaysNameZone={taskZones.size > 1}
         actions={
           canAdd ? (
             <Button
@@ -274,7 +312,7 @@ export function TasksPage() {
           ) : undefined
         }
       >
-        <p className={styles.subline}>{lead}</p>
+        {lead !== undefined && <p className={styles.subline}>{lead}</p>}
         {!canAnywhere("lead.write") && <p className={styles.subline}>{words.readOnly}</p>}
       </CrmPageHeader>
       <form aria-label={words.filters} className={styles.filters} onSubmit={onShow} noValidate>
@@ -376,7 +414,7 @@ export function TasksPage() {
           onClose={() => {
             setDialog(undefined);
           }}
-          returnFocusTo={focusAfterChange(dialog.index, dialog.opener)}
+          returnFocusTo={focusAfterChange(dialog.index, dialog.page, dialog.opener)}
         />
       )}
       {dialog?.kind === "cancel" && (
@@ -385,7 +423,7 @@ export function TasksPage() {
           onClose={() => {
             setDialog(undefined);
           }}
-          returnFocusTo={focusAfterChange(dialog.index, dialog.opener)}
+          returnFocusTo={focusAfterChange(dialog.index, dialog.page, dialog.opener)}
         />
       )}
       {dialog?.kind === "reassign" && (
@@ -395,7 +433,7 @@ export function TasksPage() {
           onClose={() => {
             setDialog(undefined);
           }}
-          returnFocusTo={focusAfterChange(dialog.index, dialog.opener)}
+          returnFocusTo={focusAfterChange(dialog.index, dialog.page, dialog.opener)}
         />
       )}
     </div>

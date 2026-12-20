@@ -1,11 +1,11 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button, ErrorState, Pager, Pill, Spinner, type Tone } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage } from "../crmProblems";
 import { formatStoreDate, formatStoreDateTime, formatStoreTime, storeDayRange, storeToday, zoneName } from "../crmTime";
 import type { AppointmentItem, TaskItem } from "../crmTypes";
 import { crmWords } from "../crmWords";
-import { AppointmentStatusActions, BookAppointmentDialog } from "./AppointmentDialogs";
+import { AppointmentDialogHost, AppointmentStatusActions, BookAppointmentDialog, type AppointmentAsk, type HeldAppointmentDialog } from "./AppointmentDialogs";
 import { AddTaskDialog, CancelTaskDialog, CompleteTaskDialog } from "./TaskDialogs";
 import { pastPageSize, useCustomerAppointments, useLinkedTasks, usePastAppointments, workPageSize, type TaskLink } from "./workQueries";
 import { canChangeTask, zoneOfStore } from "./workRules";
@@ -225,10 +225,19 @@ function TasksSection() {
  * One appointment: when (on its store's clock, the zone named when it is not the workspace's, the zone the page's times are read in),
  * type, status, with whom, store, reminder.
  */
-function AppointmentRow({ appointment, manyStores }: { appointment: AppointmentItem; manyStores: boolean }) {
+function AppointmentRow({
+  appointment,
+  manyStores,
+  headingId,
+  onAsk,
+}: {
+  appointment: AppointmentItem;
+  manyStores: boolean;
+  headingId: string;
+  onAsk: (ask: AppointmentAsk, zone: string, opener: HTMLElement) => void;
+}) {
   const { me, stores, viewerZone } = useCrmArea();
   const ws = useWorkspace();
-  const headingId = useId();
   const zone = zoneOfStore(me.rooftops, appointment.rooftopId, viewerZone);
   const zoneSuffix = zone === ws.zone ? "" : ` (${zoneName(zone)})`;
   const start = appointment.scheduledStart;
@@ -258,7 +267,14 @@ function AppointmentRow({ appointment, manyStores }: { appointment: AppointmentI
           {appointment.notes}
         </p>
       )}
-      <AppointmentStatusActions appointment={appointment} zone={zone} focusAfter={() => document.getElementById(headingId)} />
+      <AppointmentStatusActions
+        appointment={appointment}
+        zone={zone}
+        onAsk={(ask, opener) => {
+          onAsk(ask, zone, opener);
+        }}
+        focusAfter={() => document.getElementById(headingId)}
+      />
     </li>
   );
 }
@@ -278,7 +294,16 @@ function AppointmentsSection() {
   const [showPast, setShowPast] = useState(false);
   const [pastPage, setPastPage] = useState(1);
   const [booking, setBooking] = useState(false);
+  // A row's dialog is held here, not in the row (Task 15 review I1): an appointment moved between "Today and later" and the past, or
+  // off the first page, keeps its dialog and what was typed in it.
+  const [held, setHeld] = useState<{ dialog: HeldAppointmentDialog; opener: HTMLElement } | undefined>(undefined);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const rowsId = useId();
+  const headingOf = (id: string) => `${rowsId}-${id.toLowerCase()}`;
   const manyStores = stores.length > 1;
+  const onAsk = (appointment: AppointmentItem) => (ask: AppointmentAsk, zone: string, opener: HTMLElement) => {
+    setHeld({ dialog: { ask, appointment, zone }, opener });
+  };
 
   const pastItems = past.data?.items ?? [];
   const pastTotal = pastItems.length;
@@ -312,7 +337,13 @@ function AppointmentsSection() {
         ) : (
           <ul aria-label={appointmentWords.upcoming} className={styles.list}>
             {upcoming.data.items.map((appointment) => (
-              <AppointmentRow key={appointment.id} appointment={appointment} manyStores={manyStores} />
+              <AppointmentRow
+                key={appointment.id}
+                appointment={appointment}
+                manyStores={manyStores}
+                headingId={headingOf(appointment.id)}
+                onAsk={onAsk(appointment)}
+              />
             ))}
           </ul>
         )}
@@ -335,7 +366,13 @@ function AppointmentsSection() {
                 <>
                   <ul aria-label={appointmentWords.past} className={styles.list}>
                     {pastShown.map((appointment) => (
-                      <AppointmentRow key={appointment.id} appointment={appointment} manyStores={manyStores} />
+                      <AppointmentRow
+                        key={appointment.id}
+                        appointment={appointment}
+                        manyStores={manyStores}
+                        headingId={headingOf(appointment.id)}
+                        onAsk={onAsk(appointment)}
+                      />
                     ))}
                   </ul>
                   <Pager page={page} pageSize={pastPageSize} total={pastTotal} onPage={setPastPage} label={appointmentWords.pastPages} />
@@ -351,7 +388,7 @@ function AppointmentsSection() {
   return (
     <section aria-labelledby={headingId} className={styles.section}>
       <div className={styles.sectionTop}>
-        <h2 id={headingId} className={styles.heading}>
+        <h2 id={headingId} ref={headingRef} tabIndex={-1} className={styles.heading}>
           {appointmentWords.heading}
         </h2>
         {can("appointment.write", ws.actingStoreId) && (
@@ -366,6 +403,20 @@ function AppointmentsSection() {
         )}
       </div>
       {body}
+      {held !== undefined && (
+        <AppointmentDialogHost
+          held={held.dialog}
+          listed={[...(upcoming.data?.items ?? []), ...pastItems].find((a) => a.id.toLowerCase() === held.dialog.appointment.id.toLowerCase())}
+          elsewhere={() => appointmentWords.notListed}
+          onClose={() => {
+            setHeld(undefined);
+          }}
+          returnFocusTo={() => {
+            if (held.opener.isConnected) return undefined;
+            return document.getElementById(headingOf(held.dialog.appointment.id)) ?? headingRef.current;
+          }}
+        />
+      )}
       {booking && (
         <BookAppointmentDialog
           storeId={ws.actingStoreId}

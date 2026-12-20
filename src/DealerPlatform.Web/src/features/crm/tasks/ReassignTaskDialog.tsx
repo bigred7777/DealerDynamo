@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -64,6 +64,12 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [changedTo, setChangedTo] = useState<string | undefined>(undefined);
   const [reloading, setReloading] = useState(false);
+  // Counts the Reloads that refilled the form: each one hands focus to the picker (the Reload button is gone with its banner), which
+  // is described by the line saying who has the task now (Task 15 review m1).
+  const [refilled, setRefilled] = useState(0);
+  useEffect(() => {
+    if (refilled > 0) pickerRef.current?.focus();
+  }, [refilled]);
 
   const linked = task.leadId !== null || task.opportunityId !== null;
   const read = useTaskStores(task, linked && given === undefined);
@@ -100,6 +106,7 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
       setBaseline(freshAssignee);
       setTask(fresh);
       setRefusal(undefined);
+      setRefilled((n) => n + 1);
     } catch (error) {
       setRefusal({ title: words.notSaved, line: crmErrorMessage(error), stale: true });
     } finally {
@@ -178,7 +185,7 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
   } else {
     field = (
       <>
-        <Field label={words.assignedToField} error={fieldError} required>
+        <Field label={words.assignedToField} help={changedTo === undefined ? undefined : words.changedPerson(changedTo)} error={fieldError} required>
           <PersonPicker
             ref={pickerRef}
             people={pickerPeople(people.people)}
@@ -191,7 +198,6 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
             }}
           />
         </Field>
-        {changedTo !== undefined && <p className={styles.line}>{words.changedPerson(changedTo)}</p>}
       </>
     );
   }

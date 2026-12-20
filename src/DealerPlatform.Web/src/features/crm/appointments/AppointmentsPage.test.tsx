@@ -3,13 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderCrmArea, type CrmAreaOptions } from "../../../test/crmArea";
-import { bay, customerIdOf, harbor, harborManager, harborReadOnly, me, morgan, pageAppointment, taskWorld, type TaskWorld, storageText } from "../../../test/crmTasks";
+import { bay, customerIdOf, harbor, harborManager, harborReadOnly, me, morgan, pageAppointment, riley, taskWorld, type TaskWorld, storageText } from "../../../test/crmTasks";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { crmStore, crmStoreIds } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
 import type { WorkState } from "../../../test/fixtures/crmWork";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { appSettled } from "../../../test/settled";
+import styles from "./Appointments.module.css";
 
 /**
  * The Appointments page (design 5.2 screen 9, `/crm/appointments`): the selected store's appointments for one store day, in start
@@ -372,5 +373,152 @@ describe("AppointmentsPage", () => {
       ...calls.flatMap((spy) => spy.mock.calls.map((args) => JSON.stringify(args))),
     ];
     expect(said.filter((text) => text.includes("4417"))).toEqual([]);
+  });
+
+  // Task 15 review I1: a row's dialog is held by the page, so it outlives the row.
+  describe("A dialog whose appointment leaves the day's list", () => {
+    const stored = (app: App, n: number) => app.crm.state.work.appointments.find((a) => a.id === pageAppointment(n).id);
+    const dayHeading = () => screen.getByRole("heading", { level: 2, name: "Friday, 18 Dec 2026" });
+
+    /** Someone else moves appointment `n` to 21 Dec at 10:00 AM Eastern (the stored row and its version change). */
+    function colleagueMoves(app: App, n: number) {
+      const row = stored(app, n);
+      if (row === undefined) throw new Error("no such appointment");
+      row.scheduledStart = "2026-12-21T15:00:00.000Z";
+      row.scheduledEnd = "2026-12-21T16:00:00.000Z";
+      row.rowVersion = "AAAAAAAAMOVE=";
+    }
+
+    it("Rescheduled_to_another_day_it_leaves_and_focus_goes_to_the_next_row", async () => {
+      const user = userEvent.setup();
+      const app = await openAppointments({ appointments: [pageAppointment(2), pageAppointment(4)] });
+      await rowsShown(2);
+      await user.click(within(row(0)).getByRole("button", { name: "Reschedule" }));
+      fireEvent.change(within(dialog()).getByLabelText("Day (required)"), { target: { value: "2026-12-22" } });
+      await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      await rowsShown(1);
+      expect(stored(app, 2)?.scheduledStart).toBe("2026-12-22T15:00:00.000Z");
+      expect(within(row(0)).getByRole("heading", { level: 3 })).toHaveTextContent("12:00 PM to 1:00 PM");
+      expect(within(row(0)).getByRole("heading", { level: 3 })).toHaveFocus();
+    });
+
+    it("Rescheduled_away_as_the_only_row_focus_goes_to_the_day_heading", async () => {
+      const user = userEvent.setup();
+      const app = await openAppointments({ appointments: [pageAppointment(2)] });
+      await rowsShown(1);
+      await user.click(within(row(0)).getByRole("button", { name: "Reschedule" }));
+      fireEvent.change(within(dialog()).getByLabelText("Day (required)"), { target: { value: "2026-12-22" } });
+      await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+      await screen.findByText("You have no appointments on 18 Dec 2026.");
+      expect(stored(app, 2)?.scheduledStart).toBe("2026-12-22T15:00:00.000Z");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(dayHeading()).toHaveFocus();
+    });
+
+    it("Moved_to_another_day_by_a_colleague_the_dialog_stays_says_where_and_keeps_what_was_typed", async () => {
+      const user = userEvent.setup();
+      const app = await openAppointments({ appointments: [pageAppointment(2)] });
+      await rowsShown(1);
+      await user.click(within(row(0)).getByRole("button", { name: "Reschedule" }));
+      fireEvent.change(within(dialog()).getByLabelText("Start time (required)"), { target: { value: "11:30" } });
+      await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Bring both keys");
+      colleagueMoves(app, 2);
+      await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+      expect(await within(dialog()).findByText("Someone else changed this record after you opened it.")).toBeInTheDocument();
+      await user.click(within(dialog()).getByRole("button", { name: "Reload" }));
+      expect(await within(dialog()).findByText("This appointment is now on Monday, 21 Dec 2026.")).toBeInTheDocument();
+      await screen.findByText("You have no appointments on 18 Dec 2026.");
+      expect(dialog()).toHaveAccessibleName("Reschedule the appointment");
+      expect(within(dialog()).getByRole("textbox", { name: "Notes" })).toHaveValue("Bring both keys");
+      expect(dialog()).toHaveTextContent("Someone else moved it to Monday, 21 Dec 2026, 10:00 AM.");
+      await noAxeViolations();
+      await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      const moves = requestsOf(app, "updateAppointment");
+      expect(moves.at(-1)?.body).toEqual({ notes: "Bring both keys" });
+      expect(moves.at(-1)?.ifMatch).toBe('"AAAAAAAAMOVE="');
+      expect(stored(app, 2)).toMatchObject({ scheduledStart: "2026-12-21T15:00:00.000Z", notes: "Bring both keys" });
+      expect(dayHeading()).toHaveFocus();
+    });
+
+    it("Given_to_someone_else_while_Mine_is_shown_the_dialog_stays_and_says_with_whom", async () => {
+      const user = userEvent.setup();
+      const app = await openAppointments({ appointments: [pageAppointment(2)] });
+      await rowsShown(1);
+      expect(within(whose()).getByRole("radio", { name: "Mine" })).toBeChecked();
+      await user.click(within(row(0)).getByRole("button", { name: "Reschedule" }));
+      await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Call first");
+      const row2 = stored(app, 2);
+      if (row2 === undefined) throw new Error("no such appointment");
+      row2.userId = riley.userId;
+      row2.userDisplayName = riley.displayName;
+      row2.rowVersion = "AAAAAAAARILY=";
+      await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+      await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+      expect(await within(dialog()).findByText("This appointment is now with Riley Example.")).toBeInTheDocument();
+      await screen.findByText("You have no appointments on 18 Dec 2026.");
+      expect(within(dialog()).getByRole("textbox", { name: "Notes" })).toHaveValue("Call first");
+      await noAxeViolations();
+    });
+
+    it("A_status_dialog_stays_when_its_appointment_moves_and_Reload_takes_the_new_version", async () => {
+      const user = userEvent.setup();
+      const app = await openAppointments({ appointments: [pageAppointment(2)] });
+      await rowsShown(1);
+      await user.click(within(row(0)).getByRole("button", { name: "Cancel appointment" }));
+      colleagueMoves(app, 2);
+      await user.click(within(dialog()).getByRole("button", { name: "Cancel appointment" }));
+      await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+      expect(await within(dialog()).findByText("This appointment is now on Monday, 21 Dec 2026.")).toBeInTheDocument();
+      await user.click(within(dialog()).getByRole("button", { name: "Cancel appointment" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      expect(requestsOf(app, "changeAppointmentStatus").map((r) => r.ifMatch)).toEqual([`"${pageAppointment(2).rowVersion}"`, '"AAAAAAAAMOVE="']);
+      expect(stored(app, 2)?.status).toBe("Cancelled");
+      expect(dayHeading()).toHaveFocus();
+    });
+
+    it("Showed_keeps_the_row_and_focuses_its_heading", async () => {
+      const user = userEvent.setup();
+      const app = await openAppointments({ appointments: [pageAppointment(1)] });
+      await rowsShown(1);
+      await user.click(within(row(0)).getByRole("button", { name: "Showed" }));
+      await user.click(within(dialog()).getByRole("button", { name: "Mark as showed" }));
+      await waitFor(() => {
+        expect(row(0)).toHaveTextContent("Showed");
+      });
+      expect(stored(app, 1)?.status).toBe("Showed");
+      expect(within(row(0)).getByRole("heading", { level: 3 })).toHaveFocus();
+    });
+  });
+
+  it("Cancelled_rows_are_muted_and_still_say_Cancelled", async () => {
+    await openAppointments({ appointments: [pageAppointment(1, { status: "Cancelled" }), pageAppointment(2)] });
+    await rowsShown(2);
+    const muted = (styles.cancelledRow ?? "").split(" ")[0] ?? "";
+    expect(muted).not.toBe("");
+    expect(row(0)).toHaveClass(muted);
+    expect(row(1)).not.toHaveClass(muted);
+    expect(within(row(0)).getByText("Cancelled")).toBeInTheDocument();
+    await noAxeViolations();
+  });
+
+  it("Book_needs_appointment_write_at_the_selected_store", async () => {
+    const user = userEvent.setup();
+    const bayNoWrite = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: ["customer.read", "lead.read", "lead.write"] });
+    await openAppointments({ appointments: [] }, { stores: [harbor, bayNoWrite] });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Harbor Motors");
+    expect(await screen.findByRole("button", { name: "Book appointment" })).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Bay Motors");
+    await screen.findByText("You have no appointments on 18 Dec 2026.");
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Book appointment" })).not.toBeInTheDocument();
+    });
   });
 });

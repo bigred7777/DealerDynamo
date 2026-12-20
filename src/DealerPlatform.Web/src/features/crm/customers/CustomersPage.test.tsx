@@ -310,4 +310,25 @@ describe("CustomersPage", () => {
     expect(app.crm.customerRequests.length).toBe(reads);
     expect(bodyRows()).toHaveLength(3);
   });
+
+  // Task 15 review I2: a kept page that is now past the end.
+  it("A_kept_page_past_the_end_moves_back_to_the_last_page", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomers(many(26));
+    await screen.findByRole("table", { name: "Customers" });
+    await user.click(within(screen.getByRole("navigation", { name: "Customer pages" })).getByRole("button", { name: "Next" }));
+    await waitFor(() => {
+      expect(bodyRows()).toHaveLength(1);
+    });
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    app.crm.state.customers.customers.splice(0, 1);
+    await user.click(within(menu()).getByRole("link", { name: "Customers" }));
+    await screen.findByRole("heading", { level: 1, name: "Customers" });
+    await waitFor(() => {
+      expect(bodyRows()).toHaveLength(25);
+    });
+    expect(app.crm.customerRequests.filter((r) => r.method === "GET" && r.path === "/api/customers").map((r) => r.query["page"]).slice(-2)).toEqual(["2", "1"]);
+  });
 });
