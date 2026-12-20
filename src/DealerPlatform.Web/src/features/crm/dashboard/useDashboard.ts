@@ -39,6 +39,8 @@ export function useDashboard(range: DashboardRange | undefined) {
     },
     enabled: range !== undefined,
     staleTime: dashboardStaleMs,
+    // Task 16 review m1: a failed read has no data and so is always stale; only figures on screen are read again on focus.
+    refetchOnWindowFocus: (q) => q.state.data !== undefined,
     retry: (failures, error) => !(error instanceof ApiError && (error.status === 500 || error.status === 503)) && shouldRetryQuery(failures, error),
   });
 

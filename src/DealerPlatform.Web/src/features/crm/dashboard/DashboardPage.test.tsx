@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -77,8 +78,8 @@ describe("DashboardPage", () => {
     openDashboard();
     await figuresShown();
     expect(screen.getByText("Example Motors, 1 Dec 2026 to 18 Dec 2026")).toBeInTheDocument();
-    expect(statusLine()).toHaveTextContent("Showing 1 Dec 2026 to 18 Dec 2026.");
-    expect(screen.getByText("Figures as of 10:00 AM.")).toBeInTheDocument();
+    // m4: the time of the read is in the polite status line, so each new read is announced.
+    expect(statusLine()).toHaveTextContent("Showing 1 Dec 2026 to 18 Dec 2026. Figures as of 10:00 AM.");
 
     expect(figure("Leads")).toHaveTextContent("38");
     expect(figure("Leads")).toHaveTextContent("New leads received in these days. Duplicates are not counted here.");
@@ -92,6 +93,14 @@ describe("DashboardPage", () => {
     const within30 = within(figure("Within the response time")).getByRole("progressbar", { name: "Within the response time" });
     expect(within30).toHaveAttribute("value", "86.7");
     expect(within30).toHaveAttribute("aria-valuetext", "86.7%, of 30 answered");
+    // m2: beside the bar only the counts are shown; the large value is not heard a second time (the bar says it all).
+    expect(within(figure("Within the response time")).getByText("of 30 answered")).toBeVisible();
+    expect(within(figure("Within the response time")).queryByText("86.7%, of 30 answered")).not.toBeInTheDocument();
+    expect(within(figure("Within the response time")).getByText("86.7%")).toHaveAttribute("aria-hidden", "true");
+    expect(within(figure("Show rate")).getByText("18 of 28 showed")).toBeVisible();
+    expect(within(figure("Show rate")).getByRole("progressbar")).toHaveAttribute("aria-valuetext", "64.3%, 18 of 28 showed");
+    // A figure with no bar keeps its value for everyone.
+    expect(within(figure("Close rate")).getByText("23.7%")).not.toHaveAttribute("aria-hidden");
     expect(figure("No response")).toHaveTextContent("8");
     expect(figure("Appointments set")).toHaveTextContent("28");
     expect(figure("Appointments set")).toHaveTextContent("Cancelled ones are counted too.");
@@ -117,6 +126,12 @@ describe("DashboardPage", () => {
       ["Dealer website", "8", "2"],
       ["Phone", "4", "0"],
     ]);
+    // I3: the note says what the query does: a source is listed for a lead that was not a duplicate.
+    expect(
+      screen.getByText(
+        "Sold here counts sales from leads that came from the source; a source is listed when it had a lead in these days that was not a duplicate. Sales from earlier leads of any other source, and sales with no lead, are counted in Sold above only.",
+      ),
+    ).toBeInTheDocument();
     const people = screen.getByRole("table", { name: "Figures by person at Example Motors" });
     expect(screen.getByRole("heading", { level: 2, name: "By person" })).toBeInTheDocument();
     expect(within(people).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Person", "Leads", "Calls", "Emails", "Texts", "Appointments set", "Sold"]);
@@ -173,8 +188,7 @@ describe("DashboardPage", () => {
     await figuresShown();
     expect(app.crm.dashboardReads()).toEqual([{ rooftopId: storeId, from: "2027-01-01", to: "2027-01-01" }]);
     expect(screen.getByText("Times are in Eastern Time, the store's time zone.")).toBeInTheDocument();
-    expect(screen.getByText("Figures as of 1:30 AM.")).toBeInTheDocument();
-    expect(statusLine()).toHaveTextContent("Showing 1 Jan 2027.");
+    expect(statusLine()).toHaveTextContent("Showing 1 Jan 2027. Figures as of 1:30 AM.");
   });
 
   it("Quick_choices_apply_at_once_and_say_which_is_shown", async () => {
@@ -238,7 +252,7 @@ describe("DashboardPage", () => {
       expect(app.crm.dashboardReads().at(-1)).toEqual({ rooftopId: storeId, from: "2025-12-18", to: "2026-12-18" });
     });
     expect(within(form()).queryByText("Choose at most 366 days.")).not.toBeInTheDocument();
-    expect(await screen.findByText("Showing 18 Dec 2025 to 18 Dec 2026.")).toBeInTheDocument();
+    expect(await screen.findByText("Showing 18 Dec 2025 to 18 Dec 2026. Figures as of 10:00 AM.")).toBeInTheDocument();
   });
 
   it("A_store_with_no_time_zone_says_so_and_reads_nothing", async () => {
@@ -249,8 +263,81 @@ describe("DashboardPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Days to show" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
+    // m3: the page shows no times, so the header does not say whose time zone they are in.
+    expect(screen.queryByText(/Times are in/)).not.toBeInTheDocument();
     await noAxeViolations();
     expect(app.crm.dashboardReads()).toEqual([]);
+  });
+
+  // m1: a failed read has no data, so it would always count as stale: returning to the window must not run the heavy read again.
+  it.each([
+    [500, "server-error"],
+    [503, "service-unavailable"],
+  ])("After_a_%i_returning_to_the_window_reads_nothing_more", async (status, slug) => {
+    const app = openDashboard({ crm: { dashboardFailing: { status, slug, title: "Refused.", times: 1 } } });
+    await screen.findByRole("button", { name: "Try again" });
+    expect(app.crm.dashboardReads()).toHaveLength(1);
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+      }
+      await appSettled();
+      expect(app.crm.dashboardReads()).toHaveLength(1);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("Returning_to_the_window_after_five_minutes_reads_figures_again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const app = openDashboard();
+      await figuresShown();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000 + 1000);
+      });
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await waitFor(() => {
+        expect(app.crm.dashboardReads()).toHaveLength(2);
+      });
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
+  });
+
+  // m5: a 403 is a refusal that may mean the person lost report.read here: who they are is read again once.
+  it("A_403_reads_who_I_am_again_once", async () => {
+    const app = openDashboard({ crm: { dashboardFailing: { status: 403, slug: "forbidden", title: "Forbidden.", times: 1 } } });
+    await screen.findByRole("heading", { name: "The dashboard could not be loaded" });
+    await waitFor(() => {
+      expect(meReads(app)).toBe(2);
+    });
+    await appSettled();
+    expect(meReads(app)).toBe(2);
+  });
+
+  // m4: Refresh empties the polite status line while it reads, then says the days and the new time; focus stays on Refresh.
+  it("Refresh_is_announced_in_the_status_line_and_focus_stays", async () => {
+    const user = userEvent.setup();
+    const app = openDashboard();
+    await figuresShown();
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    const held = app.crm.hold("GET", "/api/crm/dashboard");
+    await user.click(refresh);
+    await held.arrived;
+    expect(statusLine()).toHaveTextContent(/^$/);
+    held.release();
+    await waitFor(() => {
+      expect(statusLine()).toHaveTextContent("Showing 1 Dec 2026 to 18 Dec 2026. Figures as of 10:00 AM.");
+    });
+    expect(refresh).toHaveFocus();
   });
 
   it("A_500_reads_who_I_am_again_once_and_says_it_failed_with_no_retry", async () => {

@@ -76,7 +76,7 @@ export const dashboardWords = {
   unnamedSource: "Unnamed source",
   bySourceNone: "No leads in these days.",
   bySourceNote:
-    "Sold here counts sales from leads that came from the source; a source is listed when it had a lead in these days. Sales from earlier leads of a source with no lead in these days, and sales with no lead, are counted in Sold above only.",
+    "Sold here counts sales from leads that came from the source; a source is listed when it had a lead in these days that was not a duplicate. Sales from earlier leads of any other source, and sales with no lead, are counted in Sold above only.",
   byPerson: "By person",
   byPersonCaption: (store: string) => `Figures by person at ${store}`,
   person: "Person",

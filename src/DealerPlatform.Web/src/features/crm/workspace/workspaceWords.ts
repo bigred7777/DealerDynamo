@@ -320,6 +320,13 @@ export const workspaceWords = {
     nowWith: (name: string) => `This appointment is now with ${name}.`,
     nowWithNobody: "This appointment is now with no one.",
     notListed: "This appointment is no longer in this list.",
+    /** Where a held dialog's appointment went (Task 16 review I2): its day in the store's format and the list it is in now. */
+    nowIn: (day: string, list: string) => `This appointment is now on ${day}, under ${list}.`,
+    /** Task 16 review I1: the change asked is no longer allowed for the appointment as it is now (it starts later). */
+    notYet: {
+      Showed: (day: string, time: string) => `This appointment now starts on ${day} at ${time}, so it cannot be marked as showed yet.`,
+      NoShow: (day: string, time: string) => `This appointment now starts on ${day} at ${time}, so it cannot be marked as a no-show yet.`,
+    },
     unclear: { title: "We could not tell whether it was saved.", next: "Check the appointments before you book again." },
     unclearChange: "Check the appointment before you try again.",
     confirmed: "Appointment confirmed.",

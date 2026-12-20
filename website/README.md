@@ -83,7 +83,7 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-`images/mockups/` is 13.14 MB with 167 screens: 8.36 MB of full-size pictures at quality 30 and 4.78 MB of thumbnails at
+`images/mockups/` is 13.13 MB with 167 screens: 8.36 MB of full-size pictures at quality 30 and 4.77 MB of thumbnails at
 quality 75 (the forty-seven CRM screens take 4.51 MB). That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
 quality 85, where small text stays clean, the same pictures come to 14.9 MB. Before adding pictures, trim empty space below a
 screen, and keep the folder from growing more than the new screens need.

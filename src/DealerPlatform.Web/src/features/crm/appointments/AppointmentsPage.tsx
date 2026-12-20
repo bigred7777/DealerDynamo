@@ -180,8 +180,9 @@ export function AppointmentsPage() {
     return rows[index] ?? document.getElementById(dayHeadingId);
   };
 
-  /** Where an appointment the day's list no longer shows has gone, as the dialog knows it now. */
-  const elsewhere = (current: AppointmentItem): string => {
+  /** Where an appointment the day's list no longer shows has gone, as the dialog knows it now (nothing while the list shows it). */
+  const elsewhere = (current: AppointmentItem, _opened: AppointmentItem, listed: boolean): string | undefined => {
+    if (listed) return undefined;
     const zone = zoneOfStore(me.rooftops, current.rooftopId, storeZone);
     const onDay = storeDayAndTime(current.scheduledStart, zone)?.day;
     if (onDay !== undefined && onDay !== day) return rowWords.nowOn(formatDayLong(onDay));

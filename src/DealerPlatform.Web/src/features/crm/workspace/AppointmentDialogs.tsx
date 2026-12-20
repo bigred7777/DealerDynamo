@@ -10,12 +10,12 @@ import { crmKeys } from "../crmKeys";
 import { pickerPeople, useAssignablePeople } from "../crmPeople";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import { crmWords } from "../crmWords";
-import { formatDayLong, formatTimeOfDay, storeDayAndTime, storeDayRange, storeToday, zoneName } from "../crmTime";
+import { formatDayLong, formatStoreTime, formatTimeOfDay, storeDayAndTime, storeToday, zoneName } from "../crmTime";
 import type { AppointmentItem } from "../crmTypes";
 import { useBookAppointment, useChangeAppointmentStatus, useMoveAppointment, type AppointmentType, type ChangeAppointmentStatus } from "./appointmentWrites";
 import { checkAppointment, type AppointmentField } from "./workForms";
 import { isConflict, readAppointment } from "./workQueries";
-import { appointmentLengths } from "./workRules";
+import { appointmentLengths, timelyChanges } from "./workRules";
 import { workspaceWords } from "./workspaceWords";
 import styles from "./Work.module.css";
 
@@ -44,13 +44,16 @@ export interface BookAppointmentDialogProps {
   /** The customer's name, said as "For {name}" where nothing else on screen says whom it is for (Task 15's Appointments page). */
   forCustomer?: string | undefined;
   /**
-   * Where the appointment went when the list it was opened from no longer shows it (Task 15 review I1), given the appointment as the
-   * dialog knows it now (after a Reload, as it is saved); undefined while the list still shows it. The dialog stays open and says so.
+   * Where the appointment went (Task 15 review I1, Task 16 review I2): given the appointment as the dialog knows it now (after a Reload,
+   * as it is saved) and as it was opened, the line to say, or undefined when there is nothing to say. The dialog stays open and says so.
    */
-  elsewhere?: ((current: AppointmentItem) => string | undefined) | undefined;
+  elsewhere?: Elsewhere | undefined;
   onClose: () => void;
   returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
+
+/** Where an appointment went: `current` as the dialog knows it now, `opened` as it was when the dialog opened. */
+export type Elsewhere = (current: AppointmentItem, opened: AppointmentItem) => string | undefined;
 
 const types: readonly AppointmentType[] = ["Sales", "Service", "Delivery"];
 
@@ -282,7 +285,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const busy = write.isPending || reloading;
   const final = refusal?.final === true;
   const current = appointment?.userId == null ? undefined : { id: appointment.userId, name: appointment.userDisplayName ?? words.nameUnavailable };
-  const whereNow = appointment === undefined ? undefined : elsewhere?.(appointment);
+  const whereNow = appointment === undefined || opened === undefined ? undefined : elsewhere?.(appointment, opened);
 
   return (
     <Dialog
@@ -516,14 +519,7 @@ export function AppointmentStatusActions({ appointment, zone, onAsk, focusAfter 
   if (!can("appointment.write", appointment.rooftopId)) return null;
   if (!live(appointment.status)) return null;
   // m1: No-show only once the appointment has started; Showed from the start of its day on the store's clock (an early arrival).
-  const at = now().getTime();
-  const startDay = storeDayAndTime(appointment.scheduledStart, zone)?.day;
-  const dayStart = startDay === undefined ? Number.NaN : Date.parse(storeDayRange(startDay, zone).from);
-  const timely: Record<Ask, boolean> = {
-    Showed: at >= dayStart,
-    NoShow: at >= Date.parse(appointment.scheduledStart),
-    Cancelled: true,
-  };
+  const timely = timelyChanges(appointment, zone, now().getTime());
 
   const reload = () =>
     runOnce(async () => {
@@ -588,25 +584,31 @@ export function AppointmentStatusActions({ appointment, zone, onAsk, focusAfter 
 
 interface AppointmentStatusDialogProps {
   appointment: AppointmentItem;
+  /** The appointment as the dialog was opened with it (said against, when it moves). */
+  opened: AppointmentItem;
+  /** Its store's zone: the time rule is on its clock. */
+  zone: string;
   status: Ask;
-  elsewhere?: ((current: AppointmentItem) => string | undefined) | undefined;
+  elsewhere?: Elsewhere | undefined;
   onClose: () => void;
   returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
 
 /**
  * Asks before Showed, No-show or Cancel (they cannot be undone; Cancel says the customer is not told). A change someone else made first
- * is said with Reload, which reads the appointment as it is now: one that is no longer live can only be closed.
+ * is said with Reload, which reads the appointment as it is now: one that is no longer live can only be closed, and one the time rule
+ * no longer allows the change for (it now starts later: Task 16 review I1) says so and offers no Yes.
  */
-function AppointmentStatusDialog({ appointment: opened, status, elsewhere, onClose, returnFocusTo }: AppointmentStatusDialogProps) {
-  const [appointment, setAppointment] = useState(opened);
+function AppointmentStatusDialog({ appointment: given, opened, zone, status, elsewhere, onClose, returnFocusTo }: AppointmentStatusDialogProps) {
+  const { now } = useCrmArea();
+  const [appointment, setAppointment] = useState(given);
   const { run, refusal, setRefusal, runOnce, pending, queryClient } = useStatusChange(appointment);
   const [reloading, setReloading] = useState(false);
   // A newer copy from the list (a push, a refetch) replaces the one opened, while it is the same appointment.
-  const [seen, setSeen] = useState(opened);
-  if (seen !== opened) {
-    setSeen(opened);
-    if (opened.id === appointment.id) setAppointment(opened);
+  const [seen, setSeen] = useState(given);
+  if (seen !== given) {
+    setSeen(given);
+    if (given.id === appointment.id) setAppointment(given);
   }
 
   const reload = () =>
@@ -630,9 +632,15 @@ function AppointmentStatusDialog({ appointment: opened, status, elsewhere, onClo
     });
 
   const busy = pending || reloading;
-  const final = refusal?.final === true;
-  const whereNow = elsewhere?.(appointment);
+  // I1: the time rule, on the appointment as the dialog knows it now (after a Reload or a newer copy from the list).
+  const startsLater = live(appointment.status) && status !== "Cancelled" && !timelyChanges(appointment, zone, now().getTime())[status];
+  const final = refusal?.final === true || startsLater;
+  const whereNow = elsewhere?.(appointment, opened);
   const ask = asks[status];
+  const notYet =
+    startsLater
+      ? words.notYet[status](formatDayLong(storeDayAndTime(appointment.scheduledStart, zone)?.day ?? ""), formatStoreTime(appointment.scheduledStart, zone))
+      : undefined;
   return (
     <Dialog
       title={ask.title}
@@ -664,7 +672,10 @@ function AppointmentStatusDialog({ appointment: opened, status, elsewhere, onClo
       <p role="status" className={styles.whereNow}>
         {whereNow}
       </p>
-      {refusal !== undefined && (
+      {notYet !== undefined ? (
+        <Banner tone="warn" title={notYet} />
+      ) : (
+        refusal !== undefined && (
         <Banner
           tone={final ? "warn" : "bad"}
           title={refusal.title}
@@ -672,6 +683,7 @@ function AppointmentStatusDialog({ appointment: opened, status, elsewhere, onClo
         >
           {refusal.line !== undefined && <p>{refusal.line}</p>}
         </Banner>
+        )
       )}
     </Dialog>
   );
@@ -682,8 +694,11 @@ export interface AppointmentDialogHostProps {
   held: HeldAppointmentDialog | undefined;
   /** The appointment as the list shows it now, when it still does (a newer version replaces the held one). */
   listed: AppointmentItem | undefined;
-  /** Where it went, said in the dialog when the list no longer shows it (see `BookAppointmentDialogProps.elsewhere`). */
-  elsewhere?: ((current: AppointmentItem) => string | undefined) | undefined;
+  /**
+   * Where it went (see `BookAppointmentDialogProps.elsewhere`), told also whether the list still shows it (`listed`): the Appointments
+   * page says something only once its day's list no longer shows it; the workspace compares the day and the list itself.
+   */
+  elsewhere?: ((current: AppointmentItem, opened: AppointmentItem, listed: boolean) => string | undefined) | undefined;
   onClose: () => void;
   returnFocusTo: () => HTMLElement | null | undefined;
 }
@@ -691,7 +706,8 @@ export interface AppointmentDialogHostProps {
 /** Renders the held dialog: Reschedule, or the asking dialog of a status change. */
 export function AppointmentDialogHost({ held, listed, elsewhere, onClose, returnFocusTo }: AppointmentDialogHostProps) {
   if (held === undefined) return null;
-  const gone = listed === undefined;
+  const isListed = listed !== undefined;
+  const where: Elsewhere | undefined = elsewhere === undefined ? undefined : (current, opened) => elsewhere(current, opened, isListed);
   if (held.ask === "reschedule") {
     return (
       <BookAppointmentDialog
@@ -699,7 +715,7 @@ export function AppointmentDialogHost({ held, listed, elsewhere, onClose, return
         customerId={held.appointment.customerId}
         zone={held.zone}
         appointment={held.appointment}
-        elsewhere={gone ? elsewhere : undefined}
+        elsewhere={where}
         onClose={onClose}
         returnFocusTo={returnFocusTo}
       />
@@ -708,8 +724,10 @@ export function AppointmentDialogHost({ held, listed, elsewhere, onClose, return
   return (
     <AppointmentStatusDialog
       appointment={listed ?? held.appointment}
+      opened={held.appointment}
+      zone={held.zone}
       status={held.ask}
-      elsewhere={gone ? elsewhere : undefined}
+      elsewhere={where}
       onClose={onClose}
       returnFocusTo={returnFocusTo}
     />

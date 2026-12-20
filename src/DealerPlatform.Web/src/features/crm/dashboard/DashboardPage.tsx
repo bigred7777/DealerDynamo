@@ -55,11 +55,14 @@ function Figure({ name, value, detail, means, bar }: { name: string; value: stri
   return (
     <div className={styles.figure}>
       <dt className={styles.name}>{name}</dt>
-      <dd className={styles.value}>{value}</dd>
-      {/* With a bar, the counts are said beside it (and announced by it); without one, on their own line. */}
+      {/* With a bar, the bar announces the value and its counts once (Task 16 review m2), so the large value is shown only. */}
+      <dd className={styles.value} aria-hidden={bar !== undefined ? true : undefined}>
+        {value}
+      </dd>
+      {/* With a bar, only the counts are shown beside it; without one, they are on their own line. */}
       {bar !== undefined ? (
         <dd className={styles.bar}>
-          <ProgressBar value={bar} max={100} label={name} valueText={detail === undefined ? value : `${value}, ${detail}`} />
+          <ProgressBar value={bar} max={100} label={name} valueText={detail === undefined ? value : `${value}, ${detail}`} shownText={detail ?? value} />
         </dd>
       ) : (
         detail !== undefined && <dd className={styles.detail}>{detail}</dd>
@@ -186,9 +189,11 @@ export function DashboardPage() {
     apply(typed);
   };
 
+  // m3 (Task 16 review): a store with no time zone shows no times, so no line says whose time zone they would be in.
   const header = (
     <CrmPageHeader
       title={words.title}
+      showZoneLine={hasZone}
       actions={
         hasZone ? (
           <Button
@@ -234,12 +239,7 @@ export function DashboardPage() {
       );
     }
   } else {
-    body = (
-      <>
-        <p className={styles.note}>{words.asOf(formatStoreTime(data.readAt, storeZone))}</p>
-        <Figures figures={data.figures} storeName={store.name} />
-      </>
-    );
+    body = <Figures figures={data.figures} storeName={store.name} />;
   }
 
   return (
@@ -295,9 +295,14 @@ export function DashboardPage() {
         </div>
         <p className={styles.help}>{words.storeDays}</p>
       </form>
-      {/* Always present, so the days of a new answer are announced; empty (and out of the flow) while it loads. */}
+      {/*
+        Always present, so each new answer is announced (Task 16 review m4: the days and the time of the read, emptied while a read runs,
+        so a Refresh is heard even when nothing else changed); empty (and out of the flow) while it loads. Focus never moves.
+      */}
       <p role="status" className={styles.status} data-testid="dashboard-status">
-        {data !== undefined && !query.isError && !query.isPlaceholderData ? words.showing(days) : ""}
+        {data !== undefined && !query.isError && !query.isPlaceholderData && !query.isFetching
+          ? `${words.showing(days)} ${words.asOf(formatStoreTime(data.readAt, storeZone))}`
+          : ""}
       </p>
       {body}
     </div>

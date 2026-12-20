@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import { Button, ErrorState, Pager, Pill, Spinner, type Tone } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage } from "../crmProblems";
-import { formatStoreDate, formatStoreDateTime, formatStoreTime, storeDayRange, storeToday, zoneName } from "../crmTime";
+import { formatDayLong, formatStoreDate, formatStoreDateTime, formatStoreTime, storeDayAndTime, storeDayRange, storeToday, zoneName } from "../crmTime";
 import type { AppointmentItem, TaskItem } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { AppointmentDialogHost, AppointmentStatusActions, BookAppointmentDialog, type AppointmentAsk, type HeldAppointmentDialog } from "./AppointmentDialogs";
@@ -305,6 +305,21 @@ function AppointmentsSection() {
     setHeld({ dialog: { ask, appointment, zone }, opener });
   };
 
+  /** The list an appointment belongs in: today and later, or the past (as the two reads split them). */
+  const listOf = (appointment: AppointmentItem) =>
+    Date.parse(appointment.scheduledStart) >= Date.parse(from) ? appointmentWords.upcoming : appointmentWords.past;
+  /**
+   * Task 16 review I2: where a held dialog's appointment went, from the copy it has now against the one it opened with: its day in the
+   * store's format and the list it is in, whenever either changed (also when it left both lists); nothing when neither did.
+   */
+  const elsewhere = (current: AppointmentItem, opened: AppointmentItem): string | undefined => {
+    const zone = held?.dialog.zone ?? ws.zone;
+    const dayNow = storeDayAndTime(current.scheduledStart, zone)?.day;
+    if (dayNow === undefined) return undefined;
+    if (dayNow === storeDayAndTime(opened.scheduledStart, zone)?.day && listOf(current) === listOf(opened)) return undefined;
+    return appointmentWords.nowIn(formatDayLong(dayNow), listOf(current));
+  };
+
   const pastItems = past.data?.items ?? [];
   const pastTotal = pastItems.length;
   const page = Math.min(pastPage, Math.max(1, Math.ceil(pastTotal / pastPageSize)));
@@ -407,7 +422,7 @@ function AppointmentsSection() {
         <AppointmentDialogHost
           held={held.dialog}
           listed={[...(upcoming.data?.items ?? []), ...pastItems].find((a) => a.id.toLowerCase() === held.dialog.appointment.id.toLowerCase())}
-          elsewhere={() => appointmentWords.notListed}
+          elsewhere={elsewhere}
           onClose={() => {
             setHeld(undefined);
           }}

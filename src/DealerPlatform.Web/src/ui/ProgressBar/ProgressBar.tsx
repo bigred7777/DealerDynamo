@@ -8,12 +8,18 @@ export interface ProgressBarProps {
   label: string;
   /** The value in words, shown beside the bar and announced instead of a bare percentage, for example "8,214 used, 82%". */
   valueText?: string | undefined;
+  /**
+   * The words shown beside the bar, when they should be shorter than `valueText` (a page that shows the value large elsewhere shows only
+   * the rest, for example "of 55 answered"); `valueText` is still what the bar announces. Default: `valueText`.
+   */
+  shownText?: string | undefined;
   /** Fill colour; the words, not the colour, carry any warning. Default "info". */
   tone?: "info" | "warn" | "bad";
 }
 
 /** A native <progress> element: its fill comes from value and max, so no inline width is needed (Content-Security-Policy). */
-export function ProgressBar({ value, max, label, valueText, tone = "info" }: ProgressBarProps) {
+export function ProgressBar({ value, max, label, valueText, shownText, tone = "info" }: ProgressBarProps) {
+  const shown = shownText ?? valueText;
   const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
   const safeValue = Number.isFinite(value) && max > 0 ? Math.min(Math.max(value, 0), safeMax) : 0;
   const percent = Math.round((safeValue / safeMax) * 100);
@@ -28,10 +34,10 @@ export function ProgressBar({ value, max, label, valueText, tone = "info" }: Pro
       >
         {percent}%
       </progress>
-      {valueText !== undefined && (
-        // The bar announces the same words through aria-valuetext.
+      {shown !== undefined && (
+        // The bar announces these words (or the whole value) through aria-valuetext.
         <span className={styles.valueText} aria-hidden="true">
-          {valueText}
+          {shown}
         </span>
       )}
     </div>

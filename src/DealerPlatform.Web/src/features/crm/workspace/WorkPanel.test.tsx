@@ -327,6 +327,8 @@ describe("Tasks and appointments tab", () => {
     });
     expect(dialog()).toHaveAccessibleName("Reschedule the appointment");
     expect(within(dialog()).getByRole("textbox", { name: "Notes" })).toHaveValue("Ask about the trade");
+    // Task 16 review I2: the dialog says where it went (its day, and the list it moved into).
+    expect(within(dialog()).getByText("This appointment is now on Monday, 21 Dec 2026, under Today and later.")).toBeInTheDocument();
     await noAxeViolations();
     await user.click(within(dialog()).getByRole("button", { name: "Save" }));
     await waitFor(() => {
@@ -336,5 +338,58 @@ describe("Tasks and appointments tab", () => {
     expect(sent?.body).toEqual({ notes: "Ask about the trade" });
     const [moved] = appointmentRows("Today and later") as [HTMLElement];
     expect(within(moved).getByRole("heading", { level: 3 })).toHaveFocus();
+  });
+
+  // Task 16 review I1 and I2 in the workspace: a past appointment someone moved to a later day, its No-show dialog held open.
+  it("A_held_No_show_dialog_says_where_the_appointment_went_and_offers_no_Yes_once_it_starts_later", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({
+      work: { appointments: [customerAppointment(5, { scheduledStart: "2026-12-17T15:00:00Z", scheduledEnd: "2026-12-17T16:00:00Z", reminderDueAt: null })] },
+    });
+    await user.click(within(appointments()).getByRole("button", { name: "Show past appointments" }));
+    const [pastRow] = appointmentRows("Past appointments") as [HTMLElement];
+    await user.click(within(pastRow).getByRole("button", { name: "No-show" }));
+    const dialog = () => screen.getByRole("dialog");
+    const stored = app.crm.state.work.appointments[0];
+    if (stored === undefined) throw new Error("no appointment");
+    stored.scheduledStart = "2026-12-21T15:00:00.000Z";
+    stored.scheduledEnd = "2026-12-21T16:00:00.000Z";
+    stored.rowVersion = "AAAAAAAAMOVE=";
+    await user.click(within(dialog()).getByRole("button", { name: "Mark as no-show" }));
+    await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+    expect(await within(dialog()).findByText("This appointment is now on Monday, 21 Dec 2026, under Today and later.")).toBeInTheDocument();
+    expect(
+      within(dialog()).getByText("This appointment now starts on Monday, 21 Dec 2026 at 10:00 AM, so it cannot be marked as a no-show yet."),
+    ).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("button", { name: "Mark as no-show" })).not.toBeInTheDocument();
+    await noAxeViolations();
+    expect(app.crm.workRequests.filter((r) => r.operation === "changeAppointmentStatus")).toHaveLength(1);
+    expect(stored.status).toBe("Scheduled");
+  });
+
+  // I2: a move inside the same list still says the new day; a change that moves nothing says nothing.
+  it("A_held_Cancel_dialog_says_the_new_day_when_it_moved_within_Today_and_later_and_nothing_when_only_the_notes_changed", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { appointments: [customerAppointment(6)] } });
+    const [row] = appointmentRows("Today and later") as [HTMLElement];
+    await user.click(within(row).getByRole("button", { name: "Cancel appointment" }));
+    const dialog = () => screen.getByRole("dialog");
+    const stored = app.crm.state.work.appointments[0];
+    if (stored === undefined) throw new Error("no appointment");
+    stored.notes = "Bring the spare key";
+    stored.rowVersion = "AAAAAAAANOTE=";
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel appointment" }));
+    await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(dialog()).queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    });
+    expect(within(dialog()).queryByText(/^This appointment is now/)).not.toBeInTheDocument();
+    stored.scheduledStart = "2026-12-22T15:00:00.000Z";
+    stored.scheduledEnd = "2026-12-22T16:00:00.000Z";
+    stored.rowVersion = "AAAAAAAAMOVE=";
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel appointment" }));
+    await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+    expect(await within(dialog()).findByText("This appointment is now on Tuesday, 22 Dec 2026, under Today and later.")).toBeInTheDocument();
+    expect(within(dialog()).getByRole("button", { name: "Cancel appointment" })).toBeInTheDocument();
   });
 });

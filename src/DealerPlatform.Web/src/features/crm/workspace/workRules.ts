@@ -1,5 +1,5 @@
-import type { CustomerLeadView, CustomerOpportunityView, MeRooftop, TaskItem } from "../crmTypes";
-import { isKnownZone } from "../crmTime";
+import type { AppointmentItem, CustomerLeadView, CustomerOpportunityView, MeRooftop, TaskItem } from "../crmTypes";
+import { isKnownZone, storeDayAndTime, storeDayRange } from "../crmTime";
 
 const same = (a: string | null | undefined, b: string | null | undefined) => a != null && b != null && a.toLowerCase() === b.toLowerCase();
 
@@ -56,3 +56,18 @@ export function zoneOfStore(stores: readonly MeRooftop[], storeId: string, viewe
 
 /** The lengths offered for an appointment, in minutes (the server allows up to 8 hours). */
 export const appointmentLengths = [15, 30, 45, 60, 90, 120, 180, 240, 480] as const;
+
+/**
+ * Whether each asked change is allowed now by its time (Task 15 m1; Task 16 review I1: one rule for the row's buttons and the held
+ * dialog): No-show only once the appointment has started; Showed from the start of its day on the store's clock (an early arrival);
+ * Cancel at any time. The server has no time rule, so the web keeps this one everywhere it offers the change.
+ */
+export function timelyChanges(appointment: Pick<AppointmentItem, "scheduledStart">, zone: string, at: number): Record<"Showed" | "NoShow" | "Cancelled", boolean> {
+  const startDay = storeDayAndTime(appointment.scheduledStart, zone)?.day;
+  const dayStart = startDay === undefined ? Number.NaN : Date.parse(storeDayRange(startDay, zone).from);
+  return {
+    Showed: at >= dayStart,
+    NoShow: at >= Date.parse(appointment.scheduledStart),
+    Cancelled: true,
+  };
+}

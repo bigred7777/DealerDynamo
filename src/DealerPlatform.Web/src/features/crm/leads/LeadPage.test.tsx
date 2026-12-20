@@ -8,6 +8,7 @@ import {
   bayPacific,
   bayReadOnly,
   colleague,
+  customerAppointment,
   harbor,
   leadCustomer,
   leadDetail,
@@ -254,6 +255,30 @@ describe("Lead page", () => {
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["History", "Tasks and appointments", "Details"]);
     expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("link", { name: "Open the customer's page" })).toHaveAttribute("href", `/crm/customers/${leadDetail().customerId}`);
+  });
+
+  // Task 16 review I2 on the lead page: a past appointment someone moved to a later day; its Reschedule dialog says where it went.
+  it("A_held_Reschedule_dialog_says_where_a_moved_appointment_went", async () => {
+    const user = userEvent.setup();
+    const app = await open({
+      work: { appointments: [customerAppointment(5, { scheduledStart: "2026-12-17T15:00:00Z", scheduledEnd: "2026-12-17T16:00:00Z", reminderDueAt: null })] },
+    });
+    await user.click(screen.getByRole("tab", { name: "Tasks and appointments" }));
+    const appointments = await screen.findByRole("region", { name: "Appointments" });
+    await user.click(await within(appointments).findByRole("button", { name: "Show past appointments" }));
+    const past = within(appointments).getByRole("list", { name: "Past appointments" });
+    await user.click(within(past).getByRole("button", { name: "Reschedule" }));
+    await user.type(within(dialog()).getByRole("textbox", { name: "Notes" }), "Ask about the trade");
+    const stored = app.crm.state.work.appointments[0];
+    if (stored === undefined) throw new Error("no appointment");
+    stored.scheduledStart = "2026-12-21T15:00:00.000Z";
+    stored.scheduledEnd = "2026-12-21T16:00:00.000Z";
+    stored.rowVersion = "AAAAAAAAMOVE=";
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+    expect(await within(dialog()).findByText("This appointment is now on Monday, 21 Dec 2026, under Today and later.")).toBeInTheDocument();
+    expect(within(dialog()).getByRole("textbox", { name: "Notes" })).toHaveValue("Ask about the trade");
+    await noAxeViolations();
   });
 
   it("Mark_as_working_sends_If_Match_and_focuses_the_status", async () => {

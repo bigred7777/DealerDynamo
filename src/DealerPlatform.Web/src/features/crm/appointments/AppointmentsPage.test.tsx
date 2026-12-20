@@ -484,6 +484,79 @@ describe("AppointmentsPage", () => {
       expect(dayHeading()).toHaveFocus();
     });
 
+    // Task 16 review I1: the timing rule (No-show only from the start) is checked again on the copy a Reload read.
+    it("A_held_No_show_dialog_offers_no_Yes_after_Reload_when_the_appointment_now_starts_later", async () => {
+      const user = userEvent.setup();
+      // Appointment 1 started at 9:00 AM; the clock reads 10:00 AM.
+      const app = await openAppointments({ appointments: [pageAppointment(1)] });
+      await rowsShown(1);
+      await user.click(within(row(0)).getByRole("button", { name: "No-show" }));
+      colleagueMoves(app, 1);
+      await user.click(within(dialog()).getByRole("button", { name: "Mark as no-show" }));
+      await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+      expect(
+        await within(dialog()).findByText("This appointment now starts on Monday, 21 Dec 2026 at 10:00 AM, so it cannot be marked as a no-show yet."),
+      ).toBeInTheDocument();
+      expect(within(dialog()).getByText("This appointment is now on Monday, 21 Dec 2026.")).toBeInTheDocument();
+      expect(within(dialog()).queryByRole("button", { name: "Mark as no-show" })).not.toBeInTheDocument();
+      expect(within(dialog()).queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+      await noAxeViolations();
+      expect(requestsOf(app, "changeAppointmentStatus")).toHaveLength(1);
+      expect(stored(app, 1)?.status).toBe("Scheduled");
+    });
+
+    it("A_held_Showed_dialog_offers_no_Yes_after_Reload_when_the_appointment_moved_to_a_later_day", async () => {
+      const user = userEvent.setup();
+      // Appointment 3 starts at 11:00 AM today: Showed is offered from the start of its day.
+      const app = await openAppointments({ appointments: [pageAppointment(3)] });
+      await rowsShown(1);
+      await user.click(within(row(0)).getByRole("button", { name: "Showed" }));
+      colleagueMoves(app, 3);
+      await user.click(within(dialog()).getByRole("button", { name: "Mark as showed" }));
+      await user.click(await within(dialog()).findByRole("button", { name: "Reload" }));
+      expect(
+        await within(dialog()).findByText("This appointment now starts on Monday, 21 Dec 2026 at 10:00 AM, so it cannot be marked as showed yet."),
+      ).toBeInTheDocument();
+      expect(within(dialog()).queryByRole("button", { name: "Mark as showed" })).not.toBeInTheDocument();
+      expect(requestsOf(app, "changeAppointmentStatus")).toHaveLength(1);
+    });
+
+    // Task 16 review m5: a newer copy from the list (a push re-read it) replaces the one the dialog opened with.
+    it("A_held_status_dialog_takes_a_newer_copy_the_list_read", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+        const app = await openAppointments({ appointments: [pageAppointment(2)] });
+        await rowsShown(1);
+        await waitFor(() => {
+          expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+        });
+        await user.click(within(row(0)).getByRole("button", { name: "Cancel appointment" }));
+        const reads = requestsOf(app, "listAppointments").length;
+        const row2 = stored(app, 2);
+        if (row2 === undefined) throw new Error("no such appointment");
+        row2.notes = "Customer asked for the morning";
+        row2.rowVersion = "AAAAAAAANEWR=";
+        act(() => {
+          fakeRealtime().emitCrm("notify", "crm.appointment.changed", { appointmentId: pageAppointment(2).id, rooftopId: crmStoreIds.harbor.toLowerCase() });
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000);
+        });
+        await waitFor(() => {
+          expect(requestsOf(app, "listAppointments").length).toBeGreaterThan(reads);
+        });
+        await appSettled();
+        await user.click(within(dialog()).getByRole("button", { name: "Cancel appointment" }));
+        await waitFor(() => {
+          expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        });
+        expect(requestsOf(app, "changeAppointmentStatus").map((r) => r.ifMatch)).toEqual(['"AAAAAAAANEWR="']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("Showed_keeps_the_row_and_focuses_its_heading", async () => {
       const user = userEvent.setup();
       const app = await openAppointments({ appointments: [pageAppointment(1)] });
@@ -496,6 +569,31 @@ describe("AppointmentsPage", () => {
       expect(stored(app, 1)?.status).toBe("Showed");
       expect(within(row(0)).getByRole("heading", { level: 3 })).toHaveFocus();
     });
+  });
+
+  // Task 16 review m5 (Task 15 I2): a kept page past the end moves back to the last page that has appointments.
+  it("A_kept_page_past_the_end_moves_back_to_the_last_page", async () => {
+    const user = userEvent.setup();
+    const many = Array.from({ length: 101 }, (_, i) =>
+      pageAppointment(i + 1, { scheduledStart: "2026-12-18T20:00:00.000Z", scheduledEnd: "2026-12-18T21:00:00.000Z" }),
+    );
+    const app = await openAppointments({ appointments: many });
+    await rowsShown(100);
+    await user.click(within(screen.getByRole("navigation", { name: "Appointment pages" })).getByRole("button", { name: "Next" }));
+    await rowsShown(1);
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    await user.click(within(menu()).getByRole("link", { name: "My day" }));
+    await screen.findByRole("heading", { level: 1, name: "My day" });
+    // One appointment leaves the day meanwhile (the stored list really changes).
+    const first = app.crm.state.work.appointments[0];
+    if (first === undefined) throw new Error("no appointment");
+    first.scheduledStart = "2026-12-21T15:00:00.000Z";
+    first.scheduledEnd = "2026-12-21T16:00:00.000Z";
+    await user.click(within(menu()).getByRole("link", { name: "Appointments" }));
+    await screen.findByRole("heading", { level: 1, name: "Appointments" });
+    await rowsShown(100);
+    expect(requestsOf(app, "listAppointments").map((r) => r.query["page"]).slice(-2)).toEqual(["2", "1"]);
+    expect(screen.queryByRole("navigation", { name: "Appointment pages" })).not.toBeInTheDocument();
   });
 
   it("Cancelled_rows_are_muted_and_still_say_Cancelled", async () => {
