@@ -43,6 +43,11 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/LeadsManagerUnassigned.dc.html` | A sales manager lists the leads nobody has: the Nobody choice (only with lead.assign at the store), said to mean no salesperson yet, duplicates included |
 | `mockups/NewLead.dc.html` | New lead for a phone-up: the store, a known source fixing its category, type, the customer (matched by email or phone), the vehicle of interest, trade-in, comments, and the customer's agreement to texts with what they were told, saying that it replaces an earlier written agreement and that an earlier opt-out stays |
 | `mockups/NewLeadErrors.dc.html` | New lead with problems found before saving: no source, an email address that is not whole, no phone number for the agreed texts, a year out of range and nothing written about what the customer was told |
+| `mockups/Tasks.dc.html` | A salesperson's open tasks across their stores, grouped Overdue, Today and Later on the store's clock, soonest due first: the customer (linked by id), when it is due, its type, Complete and Cancel, and the line "Only your tasks are listed." |
+| `mockups/TasksManager.dc.html` | A sales manager lists another salesperson's tasks with Whose tasks: the line says they are that person's tasks at the stores where the manager assigns leads, and their tasks linked only to a customer; Complete, Cancel and Reassign on each |
+| `mockups/TaskReassign.dc.html` | Reassigning a task: the people who can be given it at the task's own store, the person who has it chosen at first, and the line that only the task moves |
+| `mockups/Appointments.dc.html` | The selected store's appointments for one day (Previous day, the day, Next day, Today; Everyone or Mine): time on the store's clock, customer, type, with whom, status, reminder and notes, the status actions, a cancelled one listed and said to be |
+| `mockups/AppointmentsEmpty.dc.html` | A salesperson's own appointments on a day with none: "You have no appointments on 18 Dec 2026." |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
