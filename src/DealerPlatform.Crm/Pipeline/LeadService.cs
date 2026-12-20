@@ -22,7 +22,9 @@ public sealed record ManualLeadResult(Guid LeadId, LeadProcessingOutcome Outcome
 /// <item><b>Manual entry</b> (<see cref="CreateManualAsync"/>, ruling R3): stores the raw payload (format <c>manual</c>, a unique
 /// <c>ProviderLeadId = "manual:{guid}"</c> so identical bytes are never deduped to one row) and processes it in the SAME transaction
 /// (<c>LeadIntake.AcceptAsync</c> with <c>IntakeOptions.Manual</c>, then <c>LeadProcessor.ProcessAsync</c>), so <c>crm.lead.received</c> is never emitted
-/// and the lead exists when the request answers. The unit runs in <see cref="LeadTransaction.RunAsync{T}"/>: a deadlock victim is retried.</item>
+/// and the lead exists when the request answers. The unit runs in <see cref="LeadTransaction.RunAsync{T}"/>: a deadlock victim is retried.
+/// The signed-in person is passed as the one who entered it: when routing assigns nobody, the lead (and its opportunity) goes to them if
+/// they may hold leads at the store (CRM daily work Task 6A, design 6.11), with the same events as a routed lead.</item>
 /// <item><b>Status</b> (<see cref="ChangeStatusAsync"/>): <c>New→Working|Bad|Lost</c>, <c>Working→Converted|Bad|Lost</c>,
 /// <c>Duplicate→Working</c>; anything else is an invalid transition. <c>Bad</c> and <c>Lost</c> need a reason, kept as a note on
 /// the lead's timeline. Leaving the funnel (<c>Converted</c>, <c>Bad</c>, <c>Lost</c>) cancels the first-response job and stops the
@@ -51,7 +53,7 @@ public sealed class LeadService(
 
     /// <summary>
     /// Records manual / phone-up entry for <paramref name="input"/> (<c>RawPayloadId</c>, <c>Version</c> and <c>ProviderLeadId</c> are
-    /// set here) and processes it in one transaction. The caller has checked the rooftop.
+    /// set here) and processes it in one transaction, as entered by the context's user (<c>db.Tenant.UserId</c>). The caller has checked the rooftop.
     /// </summary>
     public async Task<ManualLeadResult> CreateManualAsync(LeadReceived input, CancellationToken ct)
     {
@@ -59,12 +61,14 @@ public sealed class LeadService(
         var providerId = "manual:" + Guid.NewGuid().ToString("N");
         var lead = input with { Version = LeadReceived.CurrentVersion, RawPayloadId = Guid.Empty, ProviderLeadId = providerId };
         var raw = JsonSerializer.SerializeToUtf8Bytes(lead, LeadIntake.ParsedJsonOptions);
+        // Task 6A: the signed-in person entering the lead (null under staff "view as", which cannot write here anyway).
+        var enteredBy = db.Tenant.UserId;
 
         return await LeadTransaction.RunAsync(db, async token =>
         {
             var accepted = await intake.AcceptAsync(db, new IntakeInput(lead.RooftopId, "manual", "manual", raw, lead, null, providerId),
                 IntakeOptions.Manual, token);
-            var processed = await processor.ProcessAsync(db, accepted.Lead!, token);
+            var processed = await processor.ProcessAsync(db, accepted.Lead!, enteredBy, token);
             return new ManualLeadResult(processed.LeadId, processed.Outcome);
         }, ct);
     }
