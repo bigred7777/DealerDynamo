@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DealerPlatform.Api.Endpoints.Crm;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Tests.Infrastructure;
@@ -86,13 +87,74 @@ public sealed class CrmLookupTests : IAsyncLifetime
     public async Task Assignable_people_are_exactly_who_lead_assign_accepts()
     {
         var s = await PeopleAsync("AssignableRule");
+        // Task 4 review m3: the assign operation itself, over HTTP. A manager assigns at both stores.
+        var manager = await SignInAsync(s.TenantId, "Avery Example", Manager, s.A);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, manager.UserId, Manager, s.B);
+        Guid source;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            source = AddSource(db, s.TenantId, "Website", LeadSourceCategory.Internet, false);
+            await db.SaveChangesAsync();
+        }
+
         foreach (var store in new[] { s.A, s.B })
         {
+            var label = store == s.A ? "A" : "B";
             var listed = (await PeopleListAsync(s.Riley.Client, store)).Select(p => p.Id).ToHashSet();
-            await using var db = TenantScope.Create(Sql, s.TenantId);
+            Guid lead;
+            await using (var db = TenantScope.Create(Sql, s.TenantId))
+            {
+                foreach (var (id, _, name) in s.People)
+                    Assert.True(listed.Contains(id) == await LeadRouter.IsEligibleAsync(db, id, store, default), $"{name} at {label}");
+                var customer = AddCustomer(db, s.TenantId, "Jordan", "Sample");
+                lead = AddLead(db, s.TenantId, store, customer, source, null, null, LeadStatus.New, DateTime.UtcNow.AddHours(-1));
+                await db.SaveChangesAsync();
+            }
+
+            Assert.NotEmpty(listed);
             foreach (var (id, _, name) in s.People)
-                Assert.True(listed.Contains(id) == await LeadRouter.IsEligibleAsync(db, id, store, default), $"{name} at {(store == s.A ? "A" : "B")}");
+            {
+                var etag = await LeadETagAsync(manager.Client, lead);
+                var response = await manager.Client.SendAsync(AssignRequest(lead, id, etag));
+                var body = await response.Content.ReadAsStringAsync();
+                if (listed.Contains(id))
+                    Assert.True(response.StatusCode == HttpStatusCode.OK, $"{name} at {label}: {(int)response.StatusCode} {body}");
+                else
+                    Assert.True(response.StatusCode == HttpStatusCode.BadRequest, $"{name} at {label}: {(int)response.StatusCode} {body}");
+            }
         }
+    }
+
+    [Fact]
+    public async Task Staff_viewing_as_the_dealership_get_people_and_sources_but_not_templates()
+    {
+        // Task 4 review m2: "view as" holds every read permission and no lead.write.
+        var s = await PeopleAsync("LookupsViewAs");
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            AddSource(db, s.TenantId, "Website", LeadSourceCategory.Internet, false);
+            AddTemplate(db, s.TenantId, null, ContactChannel.Sms, "Appointment follow-up", null, "Thanks for visiting today.");
+            await db.SaveChangesAsync();
+        }
+
+        var own = await PeopleListAsync(s.Riley.Client, s.A);
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+
+        var people = await ViewAsAsync(op.Client, s.TenantId, $"/api/crm/assignable-people?rooftopId={s.A}");
+        Assert.Equal(HttpStatusCode.OK, people.Status);
+        var rows = JsonDocument.Parse(people.Body).RootElement.EnumerateArray().ToList();
+        Assert.Equal(own, rows.Select(p => (p.GetProperty("userId").GetGuid(), p.GetProperty("displayName").GetString()!)));
+        Assert.All(rows, r => Assert.Equal(["displayName", "userId"], r.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)));
+        foreach (var (_, email, _) in s.People)
+            Assert.DoesNotContain(email, people.Body, StringComparison.OrdinalIgnoreCase);
+
+        var sources = await ViewAsAsync(op.Client, s.TenantId, "/api/crm/lead-sources");
+        Assert.Equal(HttpStatusCode.OK, sources.Status);
+        Assert.Equal(["Website"], JsonDocument.Parse(sources.Body).RootElement.EnumerateArray().Select(r => r.GetProperty("name").GetString()));
+
+        var templates = await ViewAsAsync(op.Client, s.TenantId, $"/api/crm/sending-templates?rooftopId={s.A}&channel=Sms");
+        Assert.Equal(HttpStatusCode.Forbidden, templates.Status);
+        Assert.DoesNotContain("Thanks for visiting", templates.Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -186,7 +248,48 @@ public sealed class CrmLookupTests : IAsyncLifetime
         await ProblemAsync(await customersOnly.Client.GetAsync("/api/crm/lead-sources"), HttpStatusCode.Forbidden, "forbidden");
     }
 
+    [Fact]
+    public async Task Lead_sources_are_capped_after_ordering_by_name()
+    {
+        // Task 4 review m1: one more source than the cap; the one left out is the last by name.
+        var (t, a, _) = await CrmTestData.TenantAsync(Sql, "SourcesCap");
+        var names = Enumerable.Range(0, CrmLookupEndpoints.MaxLeadSources + 1).Select(i => $"Source {i:D3}").ToList();
+        await using (var db = TenantScope.Create(Sql, t))
+        {
+            // Added in reverse so neither insertion order nor id order matches the name order.
+            foreach (var name in Enumerable.Reverse(names))
+                AddSource(db, t, name, LeadSourceCategory.Internet, false);
+            await db.SaveChangesAsync();
+        }
+
+        var reader = await SignInAsync(t, "Riley Example", ["lead.read"], a);
+        var listed = JsonDocument.Parse(await GetTextAsync(reader.Client, "/api/crm/lead-sources")).RootElement.EnumerateArray()
+            .Select(r => r.GetProperty("name").GetString()).ToList();
+        Assert.Equal(names.Take(CrmLookupEndpoints.MaxLeadSources), listed);
+        Assert.DoesNotContain(names[^1], listed);
+    }
+
     // ---- Templates for sending ----
+
+    [Fact]
+    public async Task Sending_templates_are_capped_after_ordering_by_name()
+    {
+        // Task 4 review m1: one more usable template than the cap (dealership-wide and the store's); the one left out is the last by name.
+        var (t, a, _) = await CrmTestData.TenantAsync(Sql, "TemplatesCap");
+        var names = Enumerable.Range(0, CrmLookupEndpoints.MaxTemplates + 1).Select(i => $"Template {i:D3}").ToList();
+        var riley = await SignInAsync(t, "Riley Example", Salesperson, a);
+        await using (var db = TenantScope.Create(Sql, t))
+        {
+            var i = 0;
+            foreach (var name in Enumerable.Reverse(names))
+                AddTemplate(db, t, i++ % 2 == 0 ? null : a, ContactChannel.Sms, name, null, "Hello.");
+            await db.SaveChangesAsync();
+        }
+
+        var listed = (await TemplateListAsync(riley.Client, a, "Sms")).Select(r => r.GetProperty("name").GetString()).ToList();
+        Assert.Equal(names.Take(CrmLookupEndpoints.MaxTemplates), listed);
+        Assert.DoesNotContain(names[^1], listed);
+    }
 
     [Fact]
     public async Task Sending_templates_are_the_channel_s_dealership_and_store_templates()
@@ -509,6 +612,28 @@ public sealed class CrmLookupTests : IAsyncLifetime
     private static Task<SortedSet<Guid>> LeadIdsAsync(HttpClient client, string query) => IdsAsync(client, "/api/leads" + query);
 
     private static SortedSet<Guid> Set(params Guid[] ids) => [.. ids];
+
+    private static async Task<string> LeadETagAsync(HttpClient client, Guid lead)
+    {
+        var response = await client.GetAsync($"/api/leads/{lead}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return response.Headers.ETag!.Tag;
+    }
+
+    private static HttpRequestMessage AssignRequest(Guid lead, Guid userId, string etag)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/leads/{lead}/assign") { Content = JsonContent.Create(new { userId }) };
+        request.Headers.TryAddWithoutValidation("If-Match", etag);
+        return request;
+    }
+
+    private static async Task<(HttpStatusCode Status, string Body)> ViewAsAsync(HttpClient staff, Guid tenantId, string path)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("X-Impersonate-Tenant", tenantId.ToString());
+        var response = await staff.SendAsync(request);
+        return (response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
 
     private static async Task<string> GetTextAsync(HttpClient client, string path)
     {
