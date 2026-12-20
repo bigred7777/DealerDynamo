@@ -5,6 +5,7 @@ import { customerHandlers, pointConsent, type Customer360, type CustomerRequest,
 import { messageHandlers, type MessagesState, type SendRequest, type SendingTemplate, type TimelineItem } from "./crmMessages";
 import { emptyWork, workHandlers, type WorkRequest, type WorkState } from "./crmWork";
 import { emptyLeads, leadHandlers, recordFirstResponse, type LeadRequest, type LeadsState } from "./crmLeads";
+import { dashboardHandlers, type CrmDashboard, type DashboardFailure, type DashboardState } from "./crmDashboard";
 
 /**
  * A fake of the CRM read endpoints the screens use, typed from the generated schema, answering as the server does (Task 6 for My day):
@@ -155,6 +156,10 @@ export interface FakeCrmOptions {
   work?: Partial<WorkState>;
   /** Leads and opportunities (`crmLeads.ts`). Default: none. */
   leads?: Partial<LeadsState>;
+  /** The store dashboard's figures by store id (`crmDashboard.ts`). A store with `report.read` and no entry has none. */
+  dashboard?: Record<string, CrmDashboard>;
+  /** The next dashboard reads answer this problem. */
+  dashboardFailing?: DashboardFailure;
 }
 
 export interface CrmRequest {
@@ -189,6 +194,7 @@ export interface FakeCrmServer {
     messages: MessagesState;
     work: WorkState;
     leads: LeadsState;
+    dashboard: DashboardState;
   };
   /** Every request to the lead and opportunity endpoints, with its body and If-Match header. */
   leadRequests: LeadRequest[];
@@ -202,6 +208,8 @@ export interface FakeCrmServer {
   hold: (method: string, path: string) => HeldRequest;
   /** How many `getMyDay` reads were made, per store id (lower-case). */
   myDayReads: (storeId?: string) => number;
+  /** Every `getCrmDashboard` request's query, in order. */
+  dashboardReads: () => Record<string, string>[];
 }
 
 export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
@@ -219,6 +227,10 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
     },
     work: { ...emptyWork(), ...structuredClone(options.work ?? {}) },
     leads: { ...emptyLeads(), ...structuredClone(options.leads ?? {}) },
+    dashboard: {
+      figures: Object.fromEntries(Object.entries(structuredClone(options.dashboard ?? {})).map(([id, figures]) => [id.toLowerCase(), figures])),
+      failing: options.dashboardFailing === undefined ? undefined : { ...options.dashboardFailing },
+    },
   };
   const leadRequests: LeadRequest[] = [];
   const workRequests: WorkRequest[] = [];
@@ -290,6 +302,7 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       now: () => "2026-12-18T15:00:00Z",
       hold: heldIfAsked,
     }),
+    ...dashboardHandlers(state.dashboard, requests, { stores: () => state.stores, hold: heldIfAsked }),
   );
 
   return {
@@ -312,6 +325,7 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       holds.set(`${method} ${path}`, { arrive, released });
       return { arrived, release };
     },
+    dashboardReads: () => requests.filter((r) => r.path === "/api/crm/dashboard").map((r) => r.query),
     myDayReads: (storeId) =>
       requests.filter((r) => r.path === "/api/crm/my-day" && (storeId === undefined || r.query["rooftopId"]?.toLowerCase() === storeId.toLowerCase())).length,
   };

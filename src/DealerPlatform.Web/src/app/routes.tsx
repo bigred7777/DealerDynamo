@@ -30,6 +30,7 @@ import { crmPageRules, type CrmPageName } from "../features/crm/area/crmPages";
 import { CrmShell } from "../features/crm/area/CrmShell";
 import { CustomerPage } from "../features/crm/customers/CustomerPage";
 import { CustomersPage } from "../features/crm/customers/CustomersPage";
+import { DashboardPage } from "../features/crm/dashboard/DashboardPage";
 import { NewCustomerPage } from "../features/crm/customers/NewCustomerPage";
 import { LeadPage } from "../features/crm/leads/LeadPage";
 import { LeadsPage } from "../features/crm/leads/LeadsPage";
@@ -157,6 +158,7 @@ export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({
   lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }],
   tasks: [{ path: routePatterns.crmTasks, element: <TasksPage /> }],
   appointments: [{ path: routePatterns.crmAppointments, element: <AppointmentsPage /> }],
+  dashboard: [{ path: routePatterns.crmDashboard, element: <DashboardPage /> }],
 });
 
 /**

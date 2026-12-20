@@ -2,6 +2,7 @@ import { createContext } from "react";
 import type { MeResponse } from "../../../app/authContext";
 import type { MeRooftop } from "../crmTypes";
 import type { AppointmentFilters } from "../appointments/appointmentListParams";
+import type { DashboardRange } from "../dashboard/dashboardRange";
 import type { LeadFilters } from "../leads/leadListParams";
 import type { TaskFilters } from "../tasks/taskListParams";
 
@@ -48,6 +49,11 @@ export interface CrmAreaValue {
   taskFilters: ListMemory<TaskFilters>;
   /** The Appointments list's last day, choice and page with the store they were for, in memory only on the same terms. */
   appointmentFilters: ListMemory<StoreFilters<AppointmentFilters>>;
+  /**
+   * The Dashboard's chosen days with the store they were chosen at, in memory only on the same terms (never in the address, storage or
+   * history state). Another store, or another person, starts again from the default (the store's month to date).
+   */
+  dashboardRange: ListMemory<StoreFilters<DashboardRange>>;
   /**
    * The customers whose History is on screen now (ids, in memory only): a reply from one of them is announced by that History, so the
    * live updates raise no toast for it (they still read it).
