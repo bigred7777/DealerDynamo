@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { readApi } from "../../../api/client";
 import { toApiError } from "../../../api/problem";
 import { crmKeys } from "../crmKeys";
-import type { CustomerOpportunityView, LeadDetail, OpportunityDetail } from "../crmTypes";
+import type { CustomerOpportunityView, LeadDetail, LeadSourceOption, OpportunityDetail } from "../crmTypes";
 import type { CustomerRecord } from "../customers/customerQueries";
+import { leadListQuery, leadPageSize, samePagesOf, type LeadFilters } from "./leadListParams";
 import { isOpenStage } from "./leadTransitions";
 
 /**
@@ -49,4 +50,61 @@ export function useOpportunity(id: string | undefined) {
 export function leadOpportunity(customer: Pick<CustomerRecord, "opportunities">, leadId: string): CustomerOpportunityView | undefined {
   const mine = customer.opportunities.filter((o) => o.leadId !== null && o.leadId.toLowerCase() === leadId.toLowerCase());
   return mine.find((o) => isOpenStage(o.stage)) ?? mine[0];
+}
+
+/**
+ * A page of a store's leads (`listLeads`, `lead.read` at the store), newest first, with the filters (`leadListQuery`, the store's days in
+ * `zone`). Kept under `crmKeys.leads(store, filters)`: the key holds the store, the filter values and the page, never a customer's data.
+ * The page being left stays shown only while another page of the SAME store and filters loads; a new filter or store shows no old rows.
+ */
+export function useLeadList(storeId: string, filters: LeadFilters, zone: string) {
+  return useQuery({
+    queryKey: crmKeys.leads(storeId, filters),
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await readApi.GET("/api/leads", { params: { query: leadListQuery(storeId, filters, zone) }, signal });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+    placeholderData: (previous, previousQuery) => {
+      const key = previousQuery?.queryKey;
+      if (key === undefined || key[2] !== storeId.toLowerCase()) return undefined;
+      return samePagesOf(key[3] as LeadFilters, filters) ? previous : undefined;
+    },
+  });
+}
+
+/**
+ * The leads that arrived at a store since `since` (an instant), newest first: the check after a New lead save whose outcome is unclear
+ * (did the first save make it?). Under the store's lead lists, so a push or a later write reads it again.
+ */
+export function useLeadsSince(storeId: string, since: string | undefined) {
+  return useQuery({
+    queryKey: crmKeys.leads(storeId, { since }),
+    enabled: since !== undefined,
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await readApi.GET("/api/leads", {
+        params: { query: { rooftopId: storeId, receivedFrom: since ?? "", page: 1, pageSize: leadPageSize } },
+        signal,
+      });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+  });
+}
+
+/**
+ * The dealership's lead sources (`listLeadSources`: by name, at most 500, no word when there are more), for New lead's suggestions.
+ * Read only for a person with `lead.read` somewhere (the server refuses anyone else). A source past the 500th is not suggested, but
+ * typing its exact name still reuses it: the server finds sources by name.
+ */
+export function useLeadSources(enabled: boolean) {
+  return useQuery({
+    queryKey: crmKeys.sources(),
+    enabled,
+    queryFn: async ({ signal }): Promise<LeadSourceOption[]> => {
+      const { data, error, response } = await readApi.GET("/api/crm/lead-sources", { signal });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+  });
 }

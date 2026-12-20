@@ -1,6 +1,7 @@
 import { createContext } from "react";
 import type { MeResponse } from "../../../app/authContext";
 import type { MeRooftop } from "../crmTypes";
+import type { LeadFilters } from "../leads/leadListParams";
 
 /**
  * What every CRM screen knows about who is working and where (design 5.1, 7, 8): the person (`/api/me`), the selected store and the
@@ -36,6 +37,11 @@ export interface CrmAreaValue {
    */
   customerSearch: CustomerSearchMemory;
   /**
+   * The Leads list's last filters and page, in memory only on the same terms (never in the address, storage or history state), so Back
+   * from a lead shows the same list. Forgotten when the area closes, on reload and when the person changes.
+   */
+  leadFilters: LeadFilterMemory;
+  /**
    * The customers whose History is on screen now (ids, in memory only): a reply from one of them is announced by that History, so the
    * live updates raise no toast for it (they still read it).
    */
@@ -56,6 +62,11 @@ export interface CustomerSearch {
 export interface CustomerSearchMemory {
   read: () => CustomerSearch;
   keep: (search: CustomerSearch) => void;
+}
+
+export interface LeadFilterMemory {
+  read: () => LeadFilters;
+  keep: (filters: LeadFilters) => void;
 }
 
 export const CrmAreaContext = createContext<CrmAreaValue | undefined>(undefined);

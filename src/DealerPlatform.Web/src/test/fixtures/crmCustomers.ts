@@ -143,14 +143,14 @@ export function pointConsent(state: CustomersState, channel: "Sms" | "Email", po
 }
 
 /** "+15550100001" for "(555) 010-0001", "555-010-0001", "15550100001"; null when it is not 10 digits (11 starting with 1). */
-function normalizePhone(raw: string): string | null {
+export function normalizePhone(raw: string): string | null {
   const digits = raw.replace(/\D/g, "");
   if (digits.length === 10) return `+1${digits}`;
   if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
   return null;
 }
 
-const normalizeEmail = (raw: string) => {
+export const normalizeEmail = (raw: string) => {
   const email = raw.trim().toLowerCase();
   return email.includes("@") && email.length <= 254 ? email : null;
 };

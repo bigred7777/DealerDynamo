@@ -2,7 +2,7 @@ import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
 import { fakeMe } from "../fakeAccount";
 import { problemResponse } from "../handlers";
-import type { CustomersState } from "./crmCustomers";
+import { customer360, customerIdOf, normalizeEmail, normalizePhone, type CustomersState } from "./crmCustomers";
 import { timelineItem, type MessagesState } from "./crmMessages";
 import type { WorkRefusal, WorkState } from "./crmWork";
 
@@ -20,7 +20,16 @@ type MeRooftop = Schemas["MeRooftop"];
 export type LeadDetail = Schemas["LeadDetail"];
 export type OpportunityDetail = Schemas["OpportunityDetail"];
 
-export type LeadOperation = "getLead" | "changeLeadStatus" | "assignLead" | "getOpportunity" | "changeOpportunityStage";
+export type LeadOperation =
+  | "getLead"
+  | "changeLeadStatus"
+  | "assignLead"
+  | "getOpportunity"
+  | "changeOpportunityStage"
+  | "listLeads"
+  | "createLead"
+  | "listLeadSources";
+export type LeadSourceOption = Schemas["LeadSourceOption"];
 
 export interface LeadsState {
   leads: LeadDetail[];
@@ -32,6 +41,14 @@ export interface LeadsState {
   /** Operations whose next request gets no answer (a network failure), once each. */
   dropOn: LeadOperation[];
   nextVersion: number;
+  /** The dealership's live lead sources (Task 14), listed by name, at most 500 as the server does. */
+  sources: LeadSourceOption[];
+  /** The key that protects people's names cannot be reached: every person named in a list row reads "Name unavailable". */
+  namesUnavailable: boolean;
+  /** The number the next created lead (and a new customer) is made from. */
+  nextLead: number;
+  /** The next lead is created, but its answer is this refusal, or none at all (`network`): an outcome the screen cannot tell. Once. */
+  failAfterCreate?: (WorkRefusal & { network?: boolean | undefined }) | undefined;
 }
 
 export interface LeadRequest {
@@ -40,6 +57,8 @@ export interface LeadRequest {
   path: string;
   body: unknown;
   ifMatch: string | null;
+  /** The query string's values (store ids and filters only). */
+  query: Record<string, string>;
 }
 
 export interface LeadHandlerOptions {
@@ -64,8 +83,45 @@ export function leadVersion(n: number): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
+/**
+ * Lead `n` at Example Motors as the list and the lead page read it: New, Sales, from "Example Cars Online", assigned to the signed-in
+ * person, received `n` hours before the tests' clock (10:00 AM Eastern on 18 Dec 2026), its customer `customerIdOf(n)` with a made-up name.
+ */
+export function listedLead(n: number, overrides: Partial<LeadDetail> = {}): LeadDetail {
+  const names = ["Jordan Sample", "Casey Placeholder", "Riley Example", "Morgan Test", "Avery Fictional", "Quinn Demo", "Taylor Mock", "Drew Sample", "Sam Placeholder", "Jamie Example", "Robin Test", "Alex Fictional"];
+  return {
+    id: `00000000-0000-4000-81ea-${n.toString(16).padStart(12, "0")}`,
+    rooftopId: "00000000-0000-4000-8000-0000000000c1",
+    customerId: customerIdOf(n),
+    leadSourceId: "00000000-0000-4000-8000-00000000a501",
+    type: "Sales",
+    status: "New",
+    receivedAt: new Date(Date.parse("2026-12-18T15:00:00Z") - n * 3_600_000).toISOString(),
+    assignedUserId: fakeMe.userId,
+    bdcUserId: null,
+    firstResponseAt: null,
+    duplicateOfLeadId: null,
+    vehicleOfInterestId: null,
+    desiredYear: null,
+    desiredMake: null,
+    desiredModel: null,
+    tradeInDescription: null,
+    rowVersion: leadVersion(6000 + n),
+    releasedAt: null,
+    customerDisplayName: names[(n - 1) % names.length] ?? "Jordan Sample",
+    leadSourceName: "Example Cars Online",
+    assignedUserDisplayName: fakeMe.displayName,
+    ...overrides,
+  };
+}
+
+const leadStatuses = ["New", "Working", "Converted", "Duplicate", "Bad", "Lost"];
+const categories = ["Internet", "Phone", "WalkIn", "Referral", "Event", "Service", "Marketing"];
+const leadTypes = ["Sales", "Service", "Parts", "Finance"];
+const duplicateWindowMs = 72 * 3_600_000;
+
 export function emptyLeads(): LeadsState {
-  return { leads: [], opportunities: [], staleOn: [], refuse: {}, dropOn: [], nextVersion: 7000 };
+  return { leads: [], opportunities: [], staleOn: [], refuse: {}, dropOn: [], nextVersion: 7000, sources: [], namesUnavailable: false, nextLead: 9100 };
 }
 
 const transitions: Record<string, string[]> = { New: ["Working", "Bad", "Lost"], Working: ["Converted", "Bad", "Lost"], Duplicate: ["Working"] };
@@ -96,7 +152,7 @@ export function leadHandlers(state: LeadsState, requests: LeadRequest[], options
 
   async function before(operation: LeadOperation, request: Request, body: unknown): Promise<Response | undefined> {
     const url = new URL(request.url);
-    requests.push({ operation, method: request.method, path: url.pathname, body, ifMatch: request.headers.get("If-Match") });
+    requests.push({ operation, method: request.method, path: url.pathname, body, ifMatch: request.headers.get("If-Match"), query: Object.fromEntries(url.searchParams) });
     await hold(request);
     const drop = state.dropOn.indexOf(operation);
     if (drop >= 0) {
@@ -147,6 +203,210 @@ export function leadHandlers(state: LeadsState, requests: LeadRequest[], options
   }
 
   return [
+    http.get("/api/leads", async ({ request }) => {
+      const early = await before("listLeads", request, undefined);
+      if (early !== undefined) return early;
+      if (!anywhere("lead.read")) return forbidden();
+      const url = new URL(request.url);
+      const q = (name: string) => url.searchParams.get(name);
+      const page = Number(q("page") ?? "1");
+      const size = Number(q("pageSize") ?? "25");
+      const errors: Record<string, string> = {};
+      if (!(page >= 1)) errors["page"] = "Must be 1 or more.";
+      if (!(size >= 1 && size <= 100)) errors["pageSize"] = "Must be between 1 and 100.";
+      const status = q("status");
+      if (status !== null && !leadStatuses.includes(status)) errors["status"] = "Must be one of New, Working, Converted, Duplicate, Bad, Lost.";
+      const assignedTo = q("assignedTo");
+      if (assignedTo !== null && !["me", "unassigned"].includes(assignedTo.toLowerCase()) && !/^[0-9a-f-]{36}$/i.test(assignedTo)) {
+        errors["assignedTo"] = "Must be me, unassigned or a user id.";
+      }
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      const store = q("rooftopId");
+      if (store !== null && !holds("lead.read", store)) return notFound("The rooftop was not found.");
+      const from = q("receivedFrom");
+      const to = q("receivedTo");
+      const rows = state.leads
+        .filter((l) => holds("lead.read", l.rooftopId) && (store === null || same(l.rooftopId, store)))
+        .filter((l) => status === null || l.status === status)
+        .filter((l) =>
+          assignedTo === null
+            ? true
+            : assignedTo.toLowerCase() === "me"
+              ? same(l.assignedUserId, fakeMe.userId)
+              : assignedTo.toLowerCase() === "unassigned"
+                ? l.assignedUserId === null
+                : same(l.assignedUserId, assignedTo),
+        )
+        .filter((l) => (from === null || Date.parse(l.receivedAt) >= Date.parse(from)) && (to === null || Date.parse(l.receivedAt) <= Date.parse(to)))
+        .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt) || a.id.localeCompare(b.id));
+      const items = rows.slice((page - 1) * size, page * size).map((l) => ({
+        id: l.id,
+        rooftopId: l.rooftopId,
+        customerId: l.customerId,
+        leadSourceId: l.leadSourceId,
+        type: l.type,
+        status: l.status,
+        receivedAt: l.receivedAt,
+        assignedUserId: l.assignedUserId,
+        bdcUserId: l.bdcUserId,
+        firstResponseAt: l.firstResponseAt,
+        duplicateOfLeadId: l.duplicateOfLeadId,
+        releasedAt: l.releasedAt,
+        customerDisplayName: l.customerDisplayName,
+        leadSourceName: l.leadSourceName,
+        assignedUserDisplayName: l.assignedUserId === null ? null : state.namesUnavailable ? "Name unavailable" : l.assignedUserDisplayName,
+      }));
+      return HttpResponse.json({ items, page, pageSize: size, total: rows.length });
+    }),
+
+    http.get("/api/crm/lead-sources", async ({ request }) => {
+      const early = await before("listLeadSources", request, undefined);
+      if (early !== undefined) return early;
+      if (!anywhere("lead.read")) return forbidden();
+      return HttpResponse.json([...state.sources].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).slice(0, 500));
+    }),
+
+    http.post("/api/leads", async ({ request }) => {
+      const body = (await request.json()) as Schemas["LeadManualLeadRequest"];
+      const early = await before("createLead", request, body);
+      if (early !== undefined) return early;
+      if (!anywhere("lead.write")) return forbidden();
+      const errors: Record<string, string> = {};
+      const storeId = body.rooftopId ?? null;
+      if (storeId === null) errors["rooftopId"] = "Required.";
+      else if (!holds("lead.write", storeId)) return notFound("The rooftop was not found.");
+      const source = body.sourceName?.trim() ?? "";
+      if (source === "" || source.length > 100) errors["sourceName"] = "Required, at most 100 characters.";
+      if (!categories.includes(body.category ?? "")) errors["category"] = `Must be one of ${categories.join(", ")}.`;
+      if (!leadTypes.includes(body.type ?? "")) errors["type"] = `Must be one of ${leadTypes.join(", ")}.`;
+      const person = body.person;
+      let email: string | null = null;
+      let phone: string | null = null;
+      if (person === null) errors["person"] = "Required.";
+      else {
+        if ((person.email ?? "").trim() !== "" && (email = normalizeEmail(person.email ?? "")) === null) errors["person.email"] = "Not a valid email address.";
+        if ((person.phone ?? "").trim() !== "" && (phone = normalizePhone(person.phone ?? "")) === null) errors["person.phone"] = "Not a valid phone number.";
+        if (email === null && phone === null && errors["person.email"] === undefined && errors["person.phone"] === undefined) {
+          errors["person"] = "An email address or a phone number is required.";
+        }
+        for (const field of ["firstName", "lastName", "postalCode"] as const) {
+          if ((person[field] ?? "").length > 100) errors[`person.${field}`] = "At most 100 characters.";
+        }
+      }
+      const consentGiven = body.consent;
+      if (consentGiven !== null) {
+        if (!["Call", "Sms", "Email"].includes(consentGiven.channel ?? "")) errors["consent.channel"] = "Must be Call, Sms or Email.";
+        const point = consentGiven.channel === "Email" ? normalizeEmail(consentGiven.contactPoint ?? "") : normalizePhone(consentGiven.contactPoint ?? "");
+        if (consentGiven.channel != null && point === null) errors["consent.contactPoint"] = "Not a valid contact point for the channel.";
+        if ((consentGiven.textShown ?? "").trim() === "") errors["consent.textShown"] = "Required.";
+        if (consentGiven.capturedAt == null) errors["consent.capturedAt"] = "Required.";
+      }
+      if ((body.comments ?? "").length > 4000) errors["comments"] = "At most 4000 characters.";
+      if ((body.tradeIn ?? "").length > 500) errors["tradeIn"] = "At most 500 characters.";
+      if (Object.keys(errors).length > 0 || storeId === null || person === null) return invalid(errors);
+
+      // The customer: matched by email or phone, or made (as CustomerService.CreateFromMatchAsync does, without the ambiguous case).
+      const n = (state.nextLead += 1);
+      let customer = customers.customers.find(
+        (c) => (email !== null && c.emails.some((e) => e.address.toLowerCase() === email)) || (phone !== null && c.phones.some((p) => normalizePhone(p.number) === phone)),
+      );
+      if (customer === undefined) {
+        customer = customer360(n, {
+          firstName: person.firstName?.trim() || null,
+          lastName: person.lastName?.trim() || null,
+          primaryRooftopId: storeId,
+          emails: email === null ? [] : [{ id: `00000000-0000-4000-8e3a-${n.toString(16).padStart(12, "0")}`, address: email, label: "Other", isPrimary: true, consents: [], undeliverableAt: null, undeliverableReason: null }],
+          phones: phone === null ? [] : [{ id: `00000000-0000-4000-8e3b-${n.toString(16).padStart(12, "0")}`, number: phone, label: "Mobile", isPrimary: true, consents: [] }],
+        });
+        customers.customers.push(customer);
+      }
+      const display = [customer.firstName, customer.lastName].filter((part) => part !== null && part !== "").join(" ") || null;
+      const at = now();
+      const type = body.type as LeadDetail["type"];
+      const original = state.leads.find(
+        (l) =>
+          same(l.customerId, customer.id) &&
+          same(l.rooftopId, storeId) &&
+          l.type === type &&
+          (l.status === "New" || l.status === "Working") &&
+          Math.abs(Date.parse(l.receivedAt) - Date.parse(at)) <= duplicateWindowMs,
+      );
+      const known = state.sources.find((s) => s.name.toLowerCase() === source.toLowerCase());
+      const sourceRow = known ?? { id: `00000000-0000-4000-8a50-${n.toString(16).padStart(12, "0")}`, name: source, category: body.category as LeadSourceOption["category"] };
+      if (known === undefined) state.sources.push(sourceRow);
+      // Task 6A: a hand-entered lead routing gives nobody goes to the person who entered it, when they may hold leads at the store.
+      const assignee = original === undefined && eligible(fakeMe.userId, storeId) && holds("lead.write", storeId) ? fakeMe.userId : null;
+      const created = listedLead(n, {
+        id: `00000000-0000-4000-81ea-${n.toString(16).padStart(12, "0")}`,
+        rooftopId: storeId,
+        customerId: customer.id,
+        leadSourceId: sourceRow.id,
+        type,
+        status: original === undefined ? "New" : "Duplicate",
+        duplicateOfLeadId: original?.id ?? null,
+        receivedAt: at,
+        assignedUserId: assignee,
+        assignedUserDisplayName: assignee === null ? null : (nameOf(assignee, storeId) ?? fakeMe.displayName),
+        desiredYear: body.vehicle?.year ?? null,
+        desiredMake: body.vehicle?.make ?? null,
+        desiredModel: body.vehicle?.model ?? null,
+        tradeInDescription: body.tradeIn ?? null,
+        customerDisplayName: display,
+        leadSourceName: sourceRow.name,
+        rowVersion: newVersion(),
+      });
+      state.leads.unshift(created);
+      customer.leads.unshift({
+        id: created.id,
+        rooftopId: storeId,
+        type,
+        status: created.status,
+        receivedAt: at,
+        assignedUserId: assignee,
+        duplicateOfLeadId: created.duplicateOfLeadId,
+        assignedUserDisplayName: created.assignedUserDisplayName,
+      });
+      if (original === undefined && type === "Sales") {
+        const opportunity: OpportunityDetail = {
+          id: `00000000-0000-4000-80f0-${n.toString(16).padStart(12, "0")}`,
+          rooftopId: storeId,
+          customerId: customer.id,
+          leadId: created.id,
+          stage: "New",
+          salespersonId: assignee,
+          managerId: null,
+          expectedCloseDate: null,
+          lostReason: null,
+          dealId: null,
+          closedAt: null,
+          rowVersion: newVersion(),
+        };
+        state.opportunities.push(opportunity);
+        customer.opportunities.unshift({
+          id: opportunity.id,
+          rooftopId: storeId,
+          leadId: created.id,
+          stage: "New",
+          salespersonId: assignee,
+          expectedCloseDate: null,
+          dealId: null,
+          salespersonDisplayName: created.assignedUserDisplayName,
+        });
+      }
+      if ((body.comments ?? "").trim() !== "") {
+        (messages.timeline[customer.id.toLowerCase()] ??= []).unshift(
+          timelineItem({ type: "Activity", id: `00000000-0000-4000-8e7b-${n.toString(16).padStart(12, "0")}`, at, kind: "Note", direction: "Inbound", body: body.comments ?? null, leadId: created.id }),
+        );
+      }
+      const lost = state.failAfterCreate;
+      if (lost !== undefined) {
+        state.failAfterCreate = undefined;
+        if (lost.network === true) return HttpResponse.error();
+        return problemResponse(lost.status, lost.slug, lost.title ?? "Refused.");
+      }
+      return HttpResponse.json({ leadId: created.id, outcome: original === undefined ? "Created" : "Duplicate" }, { status: 201, headers: { Location: `/api/leads/${created.id}` } });
+    }),
+
     http.get("/api/leads/:id", async ({ request, params }) => {
       const early = await before("getLead", request, undefined);
       if (early !== undefined) return early;

@@ -5,7 +5,15 @@ import { readStoreChoice, writeStoreChoice } from "../../../app/crmStoreChoice";
 import { LoadingPage } from "../../../app/guardViews";
 import { useAuth } from "../../../app/useAuth";
 import { isKnownZone } from "../crmTime";
-import { CrmAreaContext, type CrmAreaValue, type CustomerSearch, type CustomerSearchMemory, type OpenHistories } from "./crmAreaContext";
+import { defaultLeadFilters, type LeadFilters } from "../leads/leadListParams";
+import {
+  CrmAreaContext,
+  type CrmAreaValue,
+  type CustomerSearch,
+  type CustomerSearchMemory,
+  type LeadFilterMemory,
+  type OpenHistories,
+} from "./crmAreaContext";
 import { chooseStore } from "./storeChoice";
 
 export interface CrmAreaProviderProps {
@@ -77,9 +85,20 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
       },
     };
   });
+  // The Leads list's last filters, the same way.
+  const [leadFilters] = useState<LeadFilterMemory>(() => {
+    let kept: LeadFilters = defaultLeadFilters;
+    return {
+      read: () => kept,
+      keep: (filters) => {
+        kept = filters;
+      },
+    };
+  });
   useEffect(() => {
     customerSearch.keep({ text: "", page: 1 });
-  }, [userId, customerSearch]);
+    leadFilters.keep(defaultLeadFilters);
+  }, [userId, customerSearch, leadFilters]);
 
   // The customers whose History is on screen (a count per id, so two mounts of one History do not undo each other).
   const [openHistories] = useState<OpenHistories>(() => {
@@ -116,9 +135,10 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
       storeLostFor,
       dismissStoreLost,
       customerSearch,
+      leadFilters,
       openHistories,
     };
-  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, openHistories]);
+  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, openHistories]);
 
   if (value === undefined) {
     // Only between a lost right and the guard taking the person away.

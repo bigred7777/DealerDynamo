@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import type { components } from "../../../api/schema";
 import { ifMatchFromRowVersion } from "../../../api/etag";
 import { toApiError } from "../../../api/problem";
 import { useAppMutation, type AppMutationContext } from "../../../api/useAppMutation";
@@ -6,6 +7,7 @@ import { crmKeys } from "../crmKeys";
 import type { LeadDetail, OpportunityDetail } from "../crmTypes";
 import { isUnclearOutcome } from "../crmProblems";
 import { isOpenStage, type LeadStatus, type OpportunityStage } from "./leadTransitions";
+import type { CreateLeadRequest } from "./newLeadForm";
 
 /** The lead as a change needs it: its id, the version it was read at (If-Match), and where it lives. */
 export type LeadRef = Pick<LeadDetail, "id" | "rowVersion" | "rooftopId" | "customerId">;
@@ -183,6 +185,35 @@ export function useCloseOpportunity() {
         queryClient.invalidateQueries({ queryKey: crmKeys.opportunity(opportunityId) }),
         queryClient.invalidateQueries({ queryKey: crmKeys.customer(lead.customerId) }),
         queryClient.invalidateQueries({ queryKey: crmKeys.myDays() }),
+      ]);
+    },
+  });
+}
+
+/** What `createLead` answered: the lead's id and whether it was created or marked a duplicate of an open lead. */
+export type CreatedLead = components["schemas"]["LeadManualLeadResponse"];
+
+/**
+ * Creates a hand-entered lead (`createLead`, `lead.write` at the body's store). The server has no idempotency key: a second save of
+ * the same lead makes another one, so the page sends one save at a time and treats an unclear answer as "we could not tell". The
+ * variables hold customer data, so a finished mutation is not kept (`gcTime: 0`). After it: every store's lead lists, My day, the
+ * customer lists (a customer may be new) and the sources (a new name adds one).
+ */
+export function useCreateLead() {
+  const queryClient = useQueryClient();
+  return useAppMutation({
+    gcTime: 0,
+    mutationFn: async (body: CreateLeadRequest, { api }): Promise<CreatedLead> => {
+      const { data, error, response } = await api.POST("/api/leads", { body });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: crmKeys.allLeadLists() }),
+        queryClient.invalidateQueries({ queryKey: crmKeys.myDays() }),
+        queryClient.invalidateQueries({ queryKey: crmKeys.customerLists() }),
+        queryClient.invalidateQueries({ queryKey: crmKeys.sources() }),
       ]);
     },
   });
