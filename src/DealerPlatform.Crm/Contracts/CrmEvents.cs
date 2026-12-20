@@ -169,7 +169,11 @@ public sealed record UsageThresholdEvent(Guid? RooftopId, string Channel, int Th
 /// <summary><c>crm.appointment.scheduled</c> / <c>crm.appointment.changed</c>: identifiers only (<see cref="UserId"/> is the assigned user, if any).</summary>
 public sealed record AppointmentEvent(Guid AppointmentId, Guid RooftopId, Guid? UserId);
 
-/// <summary><c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is the newest open lead's salesperson at the rooftop, else the customer's owner.</summary>
+/// <summary>
+/// <c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is whose reply it is (<c>ReplyWaiting.OwnerAsync</c>): the
+/// assignee of the newest open lead at the rooftop (null when that lead has none); with no open lead there, the person who last wrote to the
+/// customer from the rooftop; else null. A person who is not Active is never named.
+/// </summary>
 public sealed record MessageReceivedEvent(Guid MessageId, Guid CustomerId, Guid RooftopId, Guid? AssignedUserId);
 
 /// <summary><c>crm.revocation.escalated</c>: identifiers only.</summary>
