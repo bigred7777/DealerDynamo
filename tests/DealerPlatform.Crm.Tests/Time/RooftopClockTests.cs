@@ -102,6 +102,32 @@ public sealed class RooftopClockTests
         Assert.Throws<InvalidOperationException>(() => new RooftopClock(new FakeSettings("UTC"), new FixedTenant(null)).ZoneFor(Rooftop));
     }
 
+    [Fact]
+    public async Task Try_zone_is_null_when_neither_the_store_nor_the_dealership_has_a_zone()
+    {
+        Assert.Null(await Clock(null).TryZoneForAsync(Rooftop, CancellationToken.None));
+        Assert.Null(await Clock("   ").TryZoneForAsync(Rooftop, CancellationToken.None));
+
+        // The same resolution as ZoneFor: the store's own value first, then the dealership's.
+        var b = Guid.NewGuid();
+        var clock = new RooftopClock(new FakeSettings(null, new() { [b] = "Pacific Standard Time" }), new FixedTenant(Tenant));
+        Assert.Equal(clock.ZoneFor(b), await clock.TryZoneForAsync(b, CancellationToken.None));
+        Assert.Null(await clock.TryZoneForAsync(Rooftop, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Try_zone_is_null_when_the_value_is_not_a_known_zone()
+    {
+        Assert.Null(await Clock("Mars/Olympus_Mons").TryZoneForAsync(Rooftop, CancellationToken.None));
+
+        // An unknown value at the store does not fall back to the dealership's zone (as ZoneFor, which throws).
+        var b = Guid.NewGuid();
+        var clock = new RooftopClock(new FakeSettings("Eastern Standard Time", new() { [b] = "Mars Standard Time" }), new FixedTenant(Tenant));
+        Assert.Null(await clock.TryZoneForAsync(b, CancellationToken.None));
+        Assert.Throws<InvalidOperationException>(() => clock.ZoneFor(b));
+        Assert.Equal(clock.ZoneFor(Rooftop), await clock.TryZoneForAsync(Rooftop, CancellationToken.None));
+    }
+
     internal sealed class FakeSettings(string? zone, Dictionary<Guid, string>? rooftopZones = null) : ITenantSettingsCache
     {
         public List<Guid> Requests { get; } = [];

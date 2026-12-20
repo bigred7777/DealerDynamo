@@ -239,7 +239,7 @@ public static class OpenApiSetup
     private static readonly Dictionary<Type, string> TypeDescriptions = new()
     {
         [typeof(MyDay)] = "The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null "
-                          + "when the store has no time zone set; unowned is null unless the person holds lead.assign at the store. Each list "
+                          + "when the store has no time zone set or its value is not a known zone; unowned is null unless the person holds lead.assign at the store. Each list "
                           + "holds at most 10 items; total counts them all.",
         [typeof(MyDayReply)] = "A customer waiting for a reply at the store. leadId is the customer's newest open lead at the store (null when there "
                                + "is none), which is not always the lead whose assignee owns the reply.",

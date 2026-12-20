@@ -349,6 +349,28 @@ public sealed class MyDayTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Every_list_shows_ten_rows_with_the_total_beyond_them()
+    {
+        // Twelve rows in each list: ten shown, total twelve; waiting and unowned replies oldest first (row 11 is the oldest).
+        var f = await FilledWithIdsAsync("MyDayCaps", 12);
+        var day = await MyDayAsync(f.World.Me.Client, f.World.A);
+        foreach (var list in new[] { "newLeads", "waiting", "tasks", "appointments" })
+        {
+            Assert.True(Cap == day.GetProperty(list).GetProperty("items").GetArrayLength(), list);
+            Assert.True(12 == day.GetProperty(list).GetProperty("total").GetInt32(), list);
+        }
+
+        Assert.Equal(Enumerable.Reverse(f.Mine).Take(Cap),
+            day.GetProperty("waiting").GetProperty("items").EnumerateArray().Select(i => i.GetProperty("customerId").GetGuid()));
+
+        var manager = await SignInAsync(f.World.TenantId, "Morgan Example", Manager, f.World.A);
+        var unowned = (await MyDayAsync(manager.Client, f.World.A)).GetProperty("unowned");
+        Assert.Equal(12, unowned.GetProperty("total").GetInt32());
+        Assert.Equal(Enumerable.Reverse(f.Unowned).Take(Cap),
+            unowned.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("customerId").GetGuid()));
+    }
+
+    [Fact]
     public async Task My_day_answers_Name_unavailable_when_the_key_cannot_be_reached()
     {
         var w = await WorldAsync("MyDayKek");
@@ -452,10 +474,18 @@ public sealed class MyDayTests : IAsyncLifetime
         return new Replies(myLead, myLeadId, myLastSent, nobodys, nobodysLead);
     }
 
-    /// <summary><paramref name="n"/> rows in each of my lists at store A (new leads, waiting replies, tasks, appointments).</summary>
-    private async Task<World> FilledAsync(string prefix, int n)
+    private sealed record Filled(World World, List<Guid> Mine, List<Guid> Unowned);
+
+    /// <summary>
+    /// <paramref name="n"/> rows in each of my lists at store A (new leads, waiting replies, tasks, appointments), and <paramref name="n"/>
+    /// replies nobody owns there (an unassigned open lead and a newer inbound text). Row i is older than row i - 1 in every list.
+    /// </summary>
+    private async Task<World> FilledAsync(string prefix, int n) => (await FilledWithIdsAsync(prefix, n)).World;
+
+    private async Task<Filled> FilledWithIdsAsync(string prefix, int n)
     {
         var w = await WorldAsync(prefix);
+        List<Guid> mine = [], unowned = [];
         for (var i = 0; i < n; i++)
         {
             var customer = await CrmTestData.CustomerAsync(Sql, w.TenantId, "Pat", $"Sample {i:D2}");
@@ -463,9 +493,15 @@ public sealed class MyDayTests : IAsyncLifetime
             await InboundAsync(w, customer, w.A, ContactChannel.Sms, w.Now.AddMinutes(-30 - i));
             await TaskAsync(w, w.Me.UserId, w.Now.AddMinutes(-i), TaskStatus.Open, customer, null);
             await AppointmentAsync(w, w.A, customer, w.Me.UserId, w.Now.AddMinutes(10 * i), AppointmentStatus.Scheduled);
+            mine.Add(customer);
+
+            var nobodys = await CrmTestData.CustomerAsync(Sql, w.TenantId, "Lee", $"Placeholder {i:D2}");
+            await LeadAsync(w, w.A, nobodys, LeadStatus.New, w.Now.AddDays(-1), null);
+            await InboundAsync(w, nobodys, w.A, ContactChannel.Sms, w.Now.AddMinutes(-60 - i));
+            unowned.Add(nobodys);
         }
 
-        return w;
+        return new Filled(w, mine, unowned);
     }
 
     /// <summary>The statements one My day answer makes, after a first call has warmed the caches.</summary>

@@ -47,10 +47,10 @@ public sealed record MyDay(string? Today, MyDayList<MyDayLead> NewLeads, MyDayLi
 /// <item><b>Appointments</b>: mine at the store starting within its today, not Cancelled; by start.</item>
 /// <item><b>Unowned</b>: replies at the store nobody owns, only for a person with <c>lead.assign</c> there; otherwise null.</item>
 /// </list>
-/// "Today" is the store's local date from the injected clock. A store with no time zone (its own setting, else the dealership's, as
-/// <c>/api/me</c>) answers <c>today</c>, <c>tasks</c> and <c>appointments</c> null and the other lists as usual. People's names are read once
+/// "Today" is the store's local date from the injected clock. A store with no time zone, or a value that is not a known zone (its own
+/// setting, else the dealership's, as <c>/api/me</c>), answers <c>today</c>, <c>tasks</c> and <c>appointments</c> null and the other lists as usual. People's names are read once
 /// for the whole answer (every person named is the caller); while the key that protects them cannot be reached they read "Name unavailable".
-/// Read only; nothing is logged.
+/// Read only. The handler logs nothing; while the key is unreachable the names reader logs one Warning line (no personal data).
 /// </summary>
 public static class MyDayEndpoints
 {

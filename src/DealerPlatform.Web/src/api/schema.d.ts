@@ -2734,7 +2734,7 @@ export interface components {
             /** Format: uuid */
             leadId?: null | string;
         };
-        /** @description The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null when the store has no time zone set; unowned is null unless the person holds lead.assign at the store. Each list holds at most 10 items; total counts them all. */
+        /** @description The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null when the store has no time zone set or its value is not a known zone; unowned is null unless the person holds lead.assign at the store. Each list holds at most 10 items; total counts them all. */
         MyDay: {
             today: null | string;
             newLeads: components["schemas"]["MyDayListOfMyDayLead"];
