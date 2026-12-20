@@ -12,8 +12,8 @@ export const myDayStaleMs = 30_000;
 
 /**
  * My day at the selected store (`GET /api/crm/my-day`, design 5.2 screen 1). One read per store, kept fresh for 30 seconds; read again
- * when the window regains focus after that, or on "Try again". Nothing here reads on a timer or on a push (Task 9 adds pushes, through
- * a debounce). A refusal that may mean the person's stores or permissions changed (403, 404) re-reads `/api/me` once, so the guard and
+ * when the window regains focus after that, or on "Try again". Pushes mark it stale through the area's coalescing queue (`useCrmLive`),
+ * which reads it only while it is on screen. A refusal that may mean the person's stores or permissions changed (403, 404) re-reads `/api/me` once, so the guard and
  * the store check can act on it.
  */
 export function useMyDay() {

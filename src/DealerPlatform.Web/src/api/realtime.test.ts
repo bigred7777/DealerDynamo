@@ -5,6 +5,7 @@ import {
   hubUrls,
   setRealtimeDepsForTests,
   type ConnectFn,
+  type CrmNudge,
   type HubLink,
   type RealtimeState,
   type Schedule,
@@ -519,6 +520,114 @@ describe("createRealtime", () => {
     await flush();
     expect(r.last().stopped).toBe(true);
     expect(realtime.state()).toBe("stopped");
+  });
+
+  describe("CRM nudges", () => {
+    const rooftopId = "00000000-0000-4000-8000-0000000000c1";
+    const leadId = "00000000-0000-4000-8000-0000000000f1";
+    const customerId = "00000000-0000-4000-8000-0000000000f2";
+    const messageId = "00000000-0000-4000-8000-0000000000f3";
+
+    async function connected(kind: "dealer" | "staff" = "dealer") {
+      const r = rig();
+      const realtime = createRealtime(kind, r.deps);
+      const heard: CrmNudge[] = [];
+      realtime.onCrm((nudge) => heard.push(nudge));
+      await realtime.start();
+      r.last().resolve();
+      await flush();
+      return { r, realtime, heard };
+    }
+
+    it("dispatches notify and assigned CRM nudges with ids only", async () => {
+      const { r, realtime, heard } = await connected();
+      r.last().receive("notify", ["crm.lead.created", { leadId, customerId, rooftopId, formSubmissionId: null, customerName: "Jordan Sample" }]);
+      r.last().receive("assigned", [
+        "crm.message.received",
+        { messageId, customerId, rooftopId, assignedUserId: userId, body: "Is the car still there?", phone: "+15550100123" },
+      ]);
+      r.last().receive("assigned", ["crm.lead.assigned", { leadId, customerId, rooftopId, assignedUserId: userId, actorUserId: userId }]);
+      expect(heard).toEqual([
+        { type: "crm.lead.created", personal: false, rooftopId, leadId, customerId },
+        { type: "crm.message.received", personal: true, rooftopId, customerId, messageId },
+        { type: "crm.lead.assigned", personal: true, rooftopId, leadId, customerId, actorUserId: userId },
+      ]);
+      await realtime.stop();
+    });
+
+    it.each([
+      ["an unknown type", ["crm.lead.received", { leadId, rooftopId }]],
+      ["a type the screens do not use", ["crm.showroom.visit_started", { rooftopId }]],
+      ["a type that is not a string", [7, { leadId, rooftopId }]],
+      ["no payload", ["crm.lead.created"]],
+      ["a missing store", ["crm.lead.created", { leadId }]],
+      ["a store that is not a GUID", ["crm.lead.created", { leadId, rooftopId: "Harbor Motors" }]],
+      ["a store that is a number", ["crm.lead.created", { leadId, rooftopId: 7 }]],
+    ])("drops a malformed CRM nudge silently: %s", async (_, args) => {
+      const log = vi.spyOn(console, "error");
+      const warn = vi.spyOn(console, "warn");
+      const info = vi.spyOn(console, "log");
+      const { r, realtime, heard } = await connected();
+      expect(() => {
+        r.last().receive("notify", args);
+        r.last().receive("assigned", args);
+      }).not.toThrow();
+      expect(heard).toEqual([]);
+      for (const spy of [log, warn, info]) expect(spy).not.toHaveBeenCalled();
+      expect(realtime.state()).toBe("connected");
+      await realtime.stop();
+    });
+
+    it("copies only the ids that are GUIDs", async () => {
+      const { r, realtime, heard } = await connected();
+      r.last().receive("notify", ["crm.lead.assigned", { leadId: "lead-1", customerId: 42, rooftopId, actorUserId: "Dana Example" }]);
+      expect(heard).toEqual([{ type: "crm.lead.assigned", personal: false, rooftopId }]);
+      await realtime.stop();
+    });
+
+    it("a staff connection drops notify and assigned", async () => {
+      const { r, realtime, heard } = await connected("staff");
+      r.last().receive("notify", ["crm.lead.created", { leadId, rooftopId }]);
+      r.last().receive("assigned", ["crm.lead.assigned", { leadId, rooftopId }]);
+      expect(heard).toEqual([]);
+      await realtime.stop();
+    });
+
+    it("a CRM handler that throws does not stop the others, and chat nudges are unchanged", async () => {
+      const { r, realtime, heard } = await connected();
+      realtime.onCrm(() => {
+        throw new Error("A handler failed.");
+      });
+      const later: CrmNudge[] = [];
+      realtime.onCrm((nudge) => later.push(nudge));
+      const chat: unknown[] = [];
+      realtime.on("message", (p) => chat.push(p));
+      expect(() => {
+        r.last().receive("notify", ["crm.appointment.changed", { appointmentId: messageId, rooftopId }]);
+      }).not.toThrow();
+      r.last().receive("chat", ["message", { threadId, seq: 9 }]);
+      expect(heard).toHaveLength(1);
+      expect(later).toHaveLength(1);
+      expect(chat).toEqual([{ threadId, seq: 9 }]);
+      await realtime.stop();
+    });
+
+    it("an unsubscribed CRM handler and a stopped instance hear nothing more", async () => {
+      const { r, realtime, heard } = await connected();
+      const later: CrmNudge[] = [];
+      const off = realtime.onCrm((nudge) => later.push(nudge));
+      off();
+      r.last().receive("notify", ["crm.lead.created", { leadId, rooftopId }]);
+      expect(later).toEqual([]);
+      expect(heard).toHaveLength(1);
+      const link = r.last();
+      await realtime.stop();
+      link.receive("notify", ["crm.lead.created", { leadId, rooftopId }]);
+      expect(heard).toHaveLength(1);
+      const late = realtime.onCrm(() => undefined);
+      expect(late).toBeTypeOf("function");
+      late();
+    });
   });
 
   it("the test seam refuses outside test mode", () => {

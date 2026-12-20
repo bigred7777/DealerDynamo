@@ -6,7 +6,6 @@ import "./app/zodCsp";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
-import { ToastProvider } from "./ui";
 
 const container = document.getElementById("root");
 if (container === null) {
@@ -15,8 +14,6 @@ if (container === null) {
 
 createRoot(container).render(
   <StrictMode>
-    <ToastProvider>
-      <App />
-    </ToastProvider>
+    <App />
   </StrictMode>,
 );

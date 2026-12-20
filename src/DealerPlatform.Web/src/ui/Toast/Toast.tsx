@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Link, useLocation } from "react-router";
 import { Button } from "../Button/Button";
 import { cx } from "../cx";
 import type { Tone } from "../palette";
 import shared from "../shared.module.css";
-import { ToastContext, toastRegionAttribute, type ToastApi, type ToastOptions } from "./toastContext";
+import { ToastContext, toastRegionAttribute, type ToastApi, type ToastLink, type ToastOptions } from "./toastContext";
 import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
@@ -13,9 +14,13 @@ interface ToastEntry {
   id: number;
   message: string;
   tone: Tone;
+  link?: ToastLink | undefined;
 }
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
+
+/** Marks each visible toast with its number, so `dismiss(id)` can tell whether focus is inside it. */
+const toastIdAttribute = "data-toast-id";
 
 function MessageText({ toast }: { toast: ToastEntry }) {
   const prefix = prefixes[toast.tone];
@@ -24,6 +29,27 @@ function MessageText({ toast }: { toast: ToastEntry }) {
       {prefix !== undefined && <strong>{prefix}</strong>}
       {toast.message}
     </>
+  );
+}
+
+/**
+ * The toast's link (a router link, so it needs the router: the app's ToastProvider sits inside it). Following it closes the toast. When
+ * it leads to another page, focus is not put back where it came from: the new page takes it (its heading). When it leads to the page
+ * already shown, focus goes back as on Close.
+ */
+function ToastLinkView({ link, describedBy, onFollow }: { link: ToastLink; describedBy: string; onFollow: (samePage: boolean) => void }) {
+  const location = useLocation();
+  return (
+    <Link
+      to={link.to}
+      className={styles.link}
+      aria-describedby={describedBy}
+      onClick={() => {
+        onFollow(`${location.pathname}${location.search}` === link.to);
+      }}
+    >
+      {link.label}
+    </Link>
   );
 }
 
@@ -65,8 +91,9 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <li
       ref={itemRef}
-      className={cx(styles.toast, styles[toast.tone])}
+      className={cx(styles.toast, styles[toast.tone], toast.link !== undefined && styles.withLink)}
       data-tone={toast.tone}
+      {...{ [toastIdAttribute]: String(toast.id) }}
       onMouseEnter={() => {
         setHovered(true);
       }}
@@ -88,6 +115,17 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
       <p id={messageId} className={styles.message}>
         <MessageText toast={toast} />
       </p>
+      {toast.link !== undefined && (
+        <ToastLinkView
+          link={toast.link}
+          describedBy={messageId}
+          onFollow={(samePage) => {
+            // To another page: closed without putting focus back (the new page's heading takes it). To this page: as Close.
+            if (samePage) dismiss();
+            else onDismiss(toast.id, false);
+          }}
+        />
+      )}
       <Button variant="link" aria-describedby={messageId} className={styles.close} onClick={dismiss}>
         Close
       </Button>
@@ -134,13 +172,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       show(message: string, options?: ToastOptions) {
         const id = nextId.current++;
-        setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral" }]);
+        setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link }]);
+        return id;
+      },
+      dismiss(id: number) {
+        const item = document.querySelector(`[${toastIdAttribute}="${String(id)}"]`);
+        dismiss(id, item?.contains(document.activeElement) === true);
       },
       dismissAll() {
         setToasts([]);
       },
     }),
-    [],
+    [dismiss],
   );
 
   const rememberReturnFocus = useCallback((from: HTMLElement | null) => {

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useSyncExternalStore } from "react";
-import type { ChatNudges, ChatNudgeType, Realtime, RealtimeState } from "../api/realtime";
+import type { ChatNudges, ChatNudgeType, CrmNudge, Realtime, RealtimeState } from "../api/realtime";
 import { RealtimeContext } from "./realtimeContext";
 
 /** The current session's realtime connection, or undefined when nobody is signed in. Needs a `RealtimeProvider` above it. */
@@ -33,5 +33,21 @@ export function useRealtimeEvent<T extends ChatNudgeType>(type: T, handler: (pay
         onNudge(payload);
       }),
     [realtime, type],
+  );
+}
+
+/**
+ * Calls `handler` with each CRM nudge (`notify` and `assigned` from the dealership hub, ids only). As `useRealtimeEvent`: the latest
+ * handler is called, and a new session's connection is subscribed afresh. Staff connections never deliver one.
+ */
+export function useCrmNudge(handler: (nudge: CrmNudge) => void): void {
+  const realtime = useRealtime();
+  const onNudge = useEffectEvent(handler);
+  useEffect(
+    () =>
+      realtime?.onCrm((nudge) => {
+        onNudge(nudge);
+      }),
+    [realtime],
   );
 }

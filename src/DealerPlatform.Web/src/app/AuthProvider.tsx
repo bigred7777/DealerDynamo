@@ -113,7 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // data back into the cleared cache.
   const clearOnArrivalRef = useRef(false);
   const arrivalTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // Toasts belong to the session that showed them. The provider is optional so AuthProvider also works without one (App.test).
+  // Toasts belong to the session that showed them. The provider is optional, so AuthProvider also works in tests that render none.
   const toasts = useContext(ToastContext);
   const toastsRef = useRef(toasts);
 

@@ -66,3 +66,28 @@
 .info {
   border-left-color: var(--color-pill-info-text);
 }
+
+/* A toast with a link: the message on its own line, then the link, then Close at the end of the line. */
+.withLink .message {
+  flex-basis: 100%;
+}
+
+.withLink .close {
+  margin-left: auto;
+}
+
+/* A link after the message (a toast that leads to a page): the app's link colours, a target as tall as the Close button. */
+.link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-1);
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.link:hover {
+  color: var(--color-link-hover);
+}

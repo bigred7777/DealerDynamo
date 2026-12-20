@@ -15,7 +15,7 @@ export { Table, type Column, type TableProps } from "./Table/Table";
 export { TextArea, type TextAreaProps } from "./TextArea/TextArea";
 export { TextInput, type TextInputProps } from "./TextInput/TextInput";
 export { ToastProvider, toastDuration } from "./Toast/Toast";
-export type { ToastApi, ToastOptions } from "./Toast/toastContext";
+export type { ToastApi, ToastLink, ToastOptions } from "./Toast/toastContext";
 export { useToast } from "./Toast/useToast";
 export { tones, type Tone } from "./palette";
 export { CharacterCount, type CharacterCountProps } from "./CharacterCount/CharacterCount";

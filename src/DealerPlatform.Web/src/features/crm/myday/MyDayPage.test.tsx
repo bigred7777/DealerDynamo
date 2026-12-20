@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderCrmArea, type CrmAreaOptions } from "../../../test/crmArea";
+import { fakeRealtime } from "../../../test/fakeRealtime";
 import {
   appointment,
   crmId,
@@ -316,5 +317,30 @@ describe("MyDayPage", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "New leads waiting for you" })).toBeInTheDocument();
     await appSettled();
     expect(app.crm.myDayReads()).toBe(1);
+  });
+
+  it("A_push_re_reads_My_day_after_the_pause_and_shows_the_new_lead", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const app = await openMyDay(emptyDay());
+      await waitFor(() => {
+        expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+      });
+      expect(rows("New leads waiting for you")).toHaveLength(0);
+      // A colleague's lead is routed to this person's store; the server tells everyone.
+      app.crm.state.myDay[store] = emptyDay({ newLeads: { items: [newLead(1)], total: 1 } });
+      act(() => {
+        fakeRealtime().emitCrm("notify", "crm.lead.created", { leadId: newLead(1).leadId, customerId: newLead(1).customerId, rooftopId: store });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(await within(section("New leads waiting for you")).findByText(newLead(1).customerDisplayName ?? "")).toBeInTheDocument();
+      expect(app.crm.myDayReads()).toBe(2);
+      await appSettled();
+      await noAxeViolations();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

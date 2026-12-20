@@ -1,5 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderWithProviders } from "../../test/render";
@@ -258,5 +260,144 @@ describe("Toast", () => {
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  describe("with a link", () => {
+    /** Shows a toast that links to `to`; stays on screen whatever the page (outside the routes). */
+    function LinkSaver({ to = "/crm/leads/1" }: { to?: string }) {
+      const toast = useToast();
+      return (
+        <Button
+          variant="primary"
+          onClick={() => {
+            toast.show("New lead assigned to you", { link: { label: "Open the lead", to } });
+          }}
+        >
+          Save
+        </Button>
+      );
+    }
+
+    function linkApp(to?: string) {
+      return renderWithProviders(
+        <>
+          <LinkSaver {...(to === undefined ? {} : { to })} />
+          <Routes>
+            <Route path="/" element={<h1>Test: start page</h1>} />
+            <Route path="/crm/leads/1" element={<h1>Test: lead page</h1>} />
+          </Routes>
+        </>,
+      );
+    }
+
+    it("renders the link after the message, outside the live region", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      linkApp();
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      const link = visible().getByRole("link", { name: "Open the lead" });
+      expect(link).toHaveAttribute("href", "/crm/leads/1");
+      expect(link).toHaveAccessibleDescription("New lead assigned to you");
+      const live = screen.getByRole("status");
+      expect(live).toHaveTextContent(/^New lead assigned to you$/);
+      expect(within(live).queryByRole("link")).not.toBeInTheDocument();
+      // The link comes after the message and before Close.
+      const item = visible().getByRole("listitem");
+      expect(within(item).getAllByRole("link").concat(within(item).getAllByRole("button")).map((e) => e.textContent)).toEqual([
+        "Open the lead",
+        "Close",
+      ]);
+    });
+
+    it("is reached by Tab before Close, and Escape closes the toast and puts focus back", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      linkApp();
+      const save = screen.getByRole("button", { name: "Save" });
+      await user.click(save);
+      await user.tab();
+      expect(visible().getByRole("link", { name: "Open the lead" })).toHaveFocus();
+      await user.tab();
+      expect(visible().getByRole("button", { name: "Close" })).toHaveFocus();
+      await user.tab({ shift: true });
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+      expect(save).toHaveFocus();
+    });
+
+    it("following it to another page closes the toast without putting focus back", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      linkApp();
+      const save = screen.getByRole("button", { name: "Save" });
+      await user.click(save);
+      await user.tab();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("heading", { name: "Test: lead page" })).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+      // The new page takes focus (the app's frame moves it to the heading); it is not sent back to Save.
+      expect(save).not.toHaveFocus();
+    });
+
+    it("following it to the page already shown closes the toast and puts focus back", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      linkApp("/");
+      const save = screen.getByRole("button", { name: "Save" });
+      await user.click(save);
+      await user.tab();
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+      expect(save).toHaveFocus();
+    });
+
+    it("has no axe violations with a link showing", async () => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      const { container } = renderWithProviders(
+        <main>
+          <LinkSaver />
+        </main>,
+      );
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(await axe(container)).toHaveNoViolations();
+    });
+  });
+
+  it("dismisses one toast by the number show gave", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    function Two() {
+      const toast = useToast();
+      const [ids, setIds] = useState<number[]>([]);
+      return (
+        <>
+          <Button
+            variant="primary"
+            onClick={() => {
+              setIds([toast.show("First saved."), toast.show("Second saved.")]);
+            }}
+          >
+            Save both
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              toast.dismiss(ids[0] ?? 0);
+            }}
+          >
+            Test: close the first
+          </Button>
+        </>
+      );
+    }
+    render(
+      <ToastProvider>
+        <Two />
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Save both" }));
+    expect(visible().getAllByRole("listitem")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Test: close the first" }));
+    expect(visible().getAllByRole("listitem")).toHaveLength(1);
+    expect(visible().getByText("Second saved.")).toBeInTheDocument();
+    // A number that has gone already changes nothing.
+    await user.click(screen.getByRole("button", { name: "Test: close the first" }));
+    expect(visible().getAllByRole("listitem")).toHaveLength(1);
   });
 });

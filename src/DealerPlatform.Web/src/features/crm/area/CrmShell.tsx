@@ -11,6 +11,7 @@ import { crmPageRules } from "./crmPages";
 import styles from "./CrmShell.module.css";
 import { StoreSelector } from "./StoreSelector";
 import { useCrmArea } from "./useCrmArea";
+import { useCrmLive } from "./useCrmLive";
 
 export interface CrmShellProps {
   /**
@@ -42,9 +43,12 @@ const crmMenu: readonly Entry[] = [
  * The CRM area's frame (`ConsoleFrame`, shared with the other areas): "{dealership} CRM", the store selector (more than one store),
  * the menu, then "Chat" (the route table's slot) and "Administration" for administrators, the signed-in person and "Sign out", and the
  * page. Pages render their own header (`CrmPageHeader`). Focus moves to the new page's h1 on every change of page (the frame's rule).
+ * The area's live updates (`useCrmLive`) run here, so no CRM push is acted on and no CRM toast is shown outside the area.
  */
 export function CrmShell({ chatEntry }: CrmShellProps) {
   const area = useCrmArea();
+  // Pushes refresh the area's lists and raise its toasts while the person is anywhere in the area (design 5.4).
+  useCrmLive();
   const { me, storeLostFor, dismissStoreLost } = area;
   const { pathname } = useLocation();
 
