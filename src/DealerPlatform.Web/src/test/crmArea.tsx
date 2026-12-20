@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { crmAreaElement, routes } from "../app/routes";
+import { crmAreaElement, crmAreaRoutesWith, routes, type CrmPageRoutes } from "../app/routes";
 import type { components } from "../api/schema";
 import { fakeAccountServer, type FakeAccountServer } from "./fakeAccount";
 import { exampleStore, fakeCrmServer, type FakeCrmOptions, type FakeCrmServer } from "./fixtures/crm";
 import { renderApp, type RenderAppResult } from "./renderApp";
-import { withRouteElement } from "./routeTable";
+import { withRouteChildren, withRouteElement } from "./routeTable";
 import { server } from "./server";
 
 type MeRooftop = components["schemas"]["MeRooftop"];
@@ -25,6 +25,8 @@ export interface CrmAreaOptions {
   admin?: boolean;
   /** Rendered beside the app (a location probe, a test-only navigator). */
   extra?: ReactNode;
+  /** Pages to put under the area's page guards in place of the app's (stand-ins for a guard test). Default: the app's. */
+  pages?: CrmPageRoutes;
 }
 
 export interface CrmAreaResult extends RenderAppResult {
@@ -43,7 +45,8 @@ export function renderCrmArea(route: string, options: CrmAreaOptions = {}): CrmA
   const account = fakeAccountServer({ kind: "dealerUser", session: "full", admin: options.admin ?? false, stores });
   const crm = fakeCrmServer({ ...options.crm, stores });
   server.use(...account.handlers, ...crm.handlers);
-  const table = withRouteElement(routes, "/crm", crmAreaElement({ now: options.now ?? crmNow, viewerZone: options.viewerZone ?? "America/New_York" }));
+  const withArea = withRouteElement(routes, "/crm", crmAreaElement({ now: options.now ?? crmNow, viewerZone: options.viewerZone ?? "America/New_York" }));
+  const table = options.pages === undefined ? withArea : withRouteChildren(withArea, "/crm", crmAreaRoutesWith(options.pages));
   const app = renderApp(route, options.extra, { routes: table });
   return {
     ...app,

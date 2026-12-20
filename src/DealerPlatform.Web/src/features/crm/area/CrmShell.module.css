@@ -14,3 +14,9 @@
   color: var(--color-text-muted);
   font-size: var(--font-size-md);
 }
+
+/* The store-lost note's live region. Empty, it is taken out of the page's flow (an absolutely placed child takes no flex gap), so the
+   page looks the same as without it; it stays in the accessibility tree, so filling it is announced. */
+.notice:empty {
+  position: absolute;
+}

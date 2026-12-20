@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { Outlet, useLocation } from "react-router";
+import { NavigationType, Outlet, useLocation, useNavigationType } from "react-router";
 import { ConsoleFrame, MenuLink } from "../../../app/ConsoleFrame";
 import { SignOutButton } from "../../../app/guardViews";
 import { paths } from "../../../app/paths";
@@ -7,6 +7,8 @@ import shellStyles from "../../../app/Shell.module.css";
 import { Banner } from "../../../ui";
 import { crmWords } from "../crmWords";
 import type { CrmAreaValue } from "./crmAreaContext";
+import { crmPageRules } from "./crmPages";
+import styles from "./CrmShell.module.css";
 import { StoreSelector } from "./StoreSelector";
 import { useCrmArea } from "./useCrmArea";
 
@@ -26,18 +28,14 @@ interface Entry {
   shown: (area: CrmAreaValue) => boolean;
 }
 
-/**
- * The menu (design 5.1, 7): entries the person may not use are absent, never shown and then refused. My day, Leads and Appointments
- * need `lead.read` at the selected store; Tasks `lead.read` at any store (tasks ignore the store); Customers `customer.read` at any
- * store (the list is dealership-wide); the Dashboard `lead.read` and `report.read` at the selected store.
- */
+/** The menu (design 5.1, 7): entries the person may not use are absent, never shown and then refused. The rules are `crmPageRules`. */
 const crmMenu: readonly Entry[] = [
-  { label: crmWords.menu.myDay, to: paths.crm.home, end: true, shown: (a) => a.can("lead.read") },
-  { label: crmWords.menu.leads, to: paths.crm.leads, shown: (a) => a.can("lead.read") },
-  { label: crmWords.menu.customers, to: paths.crm.customers, shown: (a) => a.canAnywhere("customer.read") },
-  { label: crmWords.menu.tasks, to: paths.crm.tasks, shown: (a) => a.canAnywhere("lead.read") },
-  { label: crmWords.menu.appointments, to: paths.crm.appointments, shown: (a) => a.can("lead.read") },
-  { label: crmWords.menu.dashboard, to: paths.crm.dashboard, shown: (a) => a.can("lead.read") && a.can("report.read") },
+  { label: crmWords.menu.myDay, to: paths.crm.home, end: true, shown: crmPageRules.myDay },
+  { label: crmWords.menu.leads, to: paths.crm.leads, shown: crmPageRules.leads },
+  { label: crmWords.menu.customers, to: paths.crm.customers, shown: crmPageRules.customers },
+  { label: crmWords.menu.tasks, to: paths.crm.tasks, shown: crmPageRules.tasks },
+  { label: crmWords.menu.appointments, to: paths.crm.appointments, shown: crmPageRules.appointments },
+  { label: crmWords.menu.dashboard, to: paths.crm.dashboard, shown: crmPageRules.dashboard },
 ];
 
 /**
@@ -50,10 +48,13 @@ export function CrmShell({ chatEntry }: CrmShellProps) {
   const { me, storeLostFor, dismissStoreLost } = area;
   const { pathname } = useLocation();
 
-  // The note about a lost store is said once, on the page where it happened.
+  // The note about a lost store stays until the person goes to another page. A replace is the app's own redirect (`CrmHome` moving a
+  // person who lost their only lead.read store on to Customers, a guard), not the person's: the note must survive it, or they are
+  // moved with no word.
+  const navigationType = useNavigationType();
   useEffect(() => {
-    dismissStoreLost();
-  }, [pathname, dismissStoreLost]);
+    if (navigationType !== NavigationType.Replace) dismissStoreLost();
+  }, [pathname, navigationType, dismissStoreLost]);
 
   const name = me.tenantName !== "" ? me.tenantName : crmWords.yourDealership;
   return (
@@ -92,11 +93,14 @@ export function CrmShell({ chatEntry }: CrmShellProps) {
         </>
       }
     >
-      {storeLostFor !== undefined && (
-        <Banner tone="info" title={crmWords.store.lost}>
-          {crmWords.store.nowShowing(storeLostFor)}
-        </Banner>
-      )}
+      {/* Always present and empty until the note comes, so the note is announced (a status mounted with its words often is not). */}
+      <div role="status" className={styles.notice}>
+        {storeLostFor !== undefined && (
+          <Banner tone="info" title={crmWords.store.lost} live={false}>
+            {crmWords.store.nowShowing(storeLostFor)}
+          </Banner>
+        )}
+      </div>
       <Outlet />
     </ConsoleFrame>
   );

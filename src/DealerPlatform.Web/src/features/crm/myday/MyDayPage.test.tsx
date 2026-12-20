@@ -133,6 +133,22 @@ describe("MyDayPage", () => {
     await noAxeViolations();
   });
 
+  it("A_task_due_exactly_at_the_store_s_midnight_is_today_and_a_moment_before_is_overdue", async () => {
+    // 18 Dec 2026 starts at 05:00 UTC in Eastern Time.
+    await openMyDay(
+      emptyDay({
+        tasks: {
+          items: [task(1, { title: "Call back about the trade-in", dueAt: "2026-12-18T04:59:00Z" }), task(2, { title: "Send the brochure", dueAt: "2026-12-18T05:00:00Z" })],
+          total: 2,
+        },
+      }),
+    );
+    const tasks = rows("Your tasks due today or overdue");
+    expect(tasks[0]).toHaveTextContent("Overdue: due 17 Dec 2026, 11:59 PM");
+    expect(tasks[1]).toHaveTextContent("Due 12:00 AM");
+    expect(tasks[1]).not.toHaveTextContent("Overdue");
+  });
+
   it("More_than_ten_shows_the_count_and_See_all", async () => {
     await openMyDay({
       ...fullDay({ more: true, manager: true }),

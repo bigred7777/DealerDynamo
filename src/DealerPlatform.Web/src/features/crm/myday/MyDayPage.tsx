@@ -2,7 +2,6 @@ import { useId, type ReactNode } from "react";
 import { Link } from "react-router";
 import { paths } from "../../../app/paths";
 import { ErrorState, Pill, Spinner, type Tone } from "../../../ui";
-import shared from "../../../ui/shared.module.css";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage } from "../crmProblems";
@@ -69,9 +68,9 @@ function Section<T>({ title, list, empty, note, seeAll, row, rowKey }: SectionPr
                 {seeAll === undefined && `, ${words.longestFirst}`}
               </span>
               {seeAll !== undefined && (
-                <Link to={seeAll}>
+                // The name starts with the visible words (WCAG 2.5.3) and says which list.
+                <Link to={seeAll} aria-label={words.seeAllOf(title)}>
                   {words.seeAll}
-                  <span className={shared.visuallyHidden}>: {title}</span>
                 </Link>
               )}
             </p>

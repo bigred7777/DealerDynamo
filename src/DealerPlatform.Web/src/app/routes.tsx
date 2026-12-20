@@ -24,6 +24,8 @@ import { InboxPage } from "../features/chat/staff/InboxPage";
 import { CrmAreaProvider } from "../features/crm/area/CrmAreaProvider";
 import { CrmEntry } from "../features/crm/area/CrmEntry";
 import { CrmHome } from "../features/crm/area/CrmHome";
+import { CrmPageGuard } from "../features/crm/area/CrmPageGuard";
+import type { CrmPageName } from "../features/crm/area/crmPages";
 import { CrmShell } from "../features/crm/area/CrmShell";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
@@ -109,15 +111,29 @@ export const chatAreaRoutes: RouteObject[] = [
   { path: "*", element: <NotFoundPage /> },
 ];
 
+/** The routes of each CRM page below its guard, by page (`crmPageRules`). My day is the area's root, decided by `CrmHome`. */
+export type CrmPageRoutes = Partial<Record<Exclude<CrmPageName, "myDay">, RouteObject[]>>;
+
+const guardedCrmPages = ["leads", "customers", "tasks", "appointments", "dashboard"] as const satisfies readonly Exclude<CrmPageName, "myDay">[];
+
 /**
- * The CRM area (`/crm`, CRM daily work Task 7): My day at its root for a person with `lead.read` at the selected store (`CrmHome` sends
- * anyone else on to Customers or Tasks), and a not-found page inside the area for any other address. Later tasks add Leads,
- * Customers, Tasks, Appointments and the Dashboard here, at `routePatterns.crm*`.
+ * The CRM area's routes (`/crm`): My day at its root for a person with `lead.read` at the selected store (`CrmHome` sends anyone else
+ * on to Customers); each page's routes inside a `CrmPageGuard` layout route, so a person the page's rule (the same as its menu entry's)
+ * refuses gets the area's not-found page on a direct visit, never a page that answers 403; and the not-found page for any other address.
  */
-export const crmAreaRoutes: RouteObject[] = [
-  { index: true, element: <CrmHome /> },
-  { path: "*", element: <NotFoundPage /> },
-];
+export function crmAreaRoutesWith(pages: CrmPageRoutes): RouteObject[] {
+  return [
+    { index: true, element: <CrmHome /> },
+    ...guardedCrmPages.map((page): RouteObject => ({ element: <CrmPageGuard page={page} />, children: pages[page] ?? [] })),
+    { path: "*", element: <NotFoundPage /> },
+  ];
+}
+
+/**
+ * The app's CRM pages. Screen tasks add their routes under their page, for example
+ * `leads: [{ path: routePatterns.crmLeads, element: <LeadsPage /> }, { path: routePatterns.crmLead, element: <LeadPage /> }]`.
+ */
+export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({});
 
 /**
  * The CRM area's element: its guard, its state (store, clock, zones) and its shell, with the way into chat. Tests pass a fixed clock and

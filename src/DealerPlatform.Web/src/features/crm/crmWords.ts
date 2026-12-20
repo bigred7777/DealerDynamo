@@ -3,6 +3,9 @@
  * "18 Dec 2026" and times such as "8:00 AM" come from `crmTime.ts`. No sentence here holds a customer's name, number, address or
  * message text: rows put the customer's name in on their own.
  */
+/** "1 minute", "3 minutes". */
+const count = (n: number, unit: string) => `${String(n)} ${unit}${n === 1 ? "" : "s"}`;
+
 export const crmWords = {
   area: "CRM",
   yourDealership: "Your dealership",
@@ -55,6 +58,17 @@ export const crmWords = {
     overdue: (dateTime: string) => `Overdue: due ${dateTime}`,
     highPriority: "High priority",
     timeRange: (from: string, to: string) => `${from} to ${to}`,
+  },
+  time: {
+    am: "AM",
+    pm: "PM",
+  },
+  /** How long a customer has waited (`waitedFor`). */
+  waited: {
+    lessThanMinute: "Waiting less than a minute",
+    minutes: (n: number) => `Waiting ${count(n, "minute")}`,
+    hours: (n: number) => `Waiting ${count(n, "hour")}`,
+    days: (n: number) => `Waiting ${count(n, "day")}`,
   },
   channel: { Sms: "Text", Email: "Email" },
   leadType: { Sales: "Sales", Service: "Service", Parts: "Parts", Finance: "Finance" },

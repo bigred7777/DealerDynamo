@@ -8,6 +8,7 @@ import { endSecondStep, hasSecondStep } from "../features/auth/signInFlow";
 import { forgetViewAsSessions } from "../features/viewas/sessionStore";
 import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
+import { forgetAllStoreChoices } from "./crmStoreChoice";
 import { paths } from "./paths";
 import { RealtimeProvider, type RealtimeHandle, type RealtimeSession } from "./RealtimeProvider";
 
@@ -200,6 +201,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     resetAntiforgery();
     cacheAccountRef.current = undefined;
     queryClient.clear();
+    // The CRM store kept in this tab belongs to the session too (sessionStorage outlives it).
+    forgetAllStoreChoices();
   }, [queryClient]);
 
   const leaveForSignIn = useCallback(
@@ -211,6 +214,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       toastsRef.current?.dismissAll();
       apply({ state: "signedOut", ending: true });
       resetAntiforgery();
+      // The CRM store kept in this tab, whichever area the person was in (the query cache is cleared on arrival at sign-in).
+      forgetAllStoreChoices();
       clearOnArrivalRef.current = true;
       const navigated = navigateRef.current(paths.signIn, { replace: true, state: notice });
       expectArrival(notice);

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { systemNow } from "../../../app/clock";
 import { can as canAt, crmStores } from "../../../app/crmAccess";
+import { readStoreChoice, writeStoreChoice } from "../../../app/crmStoreChoice";
 import { LoadingPage } from "../../../app/guardViews";
 import { useAuth } from "../../../app/useAuth";
 import { isKnownZone } from "../crmTime";
 import { CrmAreaContext, type CrmAreaValue } from "./crmAreaContext";
-import { chooseStore, forgetStoreChoice, readStoreChoice, writeStoreChoice } from "./storeChoice";
+import { chooseStore } from "./storeChoice";
 
 export interface CrmAreaProviderProps {
   /** The clock (tests pass a fixed one). Default: the real clock, the area's one marked exception to the injected-clock rule. */
@@ -22,7 +23,8 @@ const same = (a: string | undefined, b: string | undefined) => a !== undefined &
  * The CRM area's state (inside `RequireCrmUser`, so the person is a signed-in dealership user with CRM access): the selected store and
  * everything `useCrmArea` gives. The store is the kept choice (`storeChoice.ts`) when `/api/me` still lists it as one of the person's
  * CRM stores, else the default store. When `/api/me` is read again and the store being shown has gone, the area moves to the default
- * store and says so once (`storeLostFor`); a stale choice found on arrival is replaced without a word. Sign-out forgets the choice.
+ * store and says so once (`storeLostFor`); a stale choice found on arrival is replaced without a word. The session forgets the choice
+ * when it ends (`AuthProvider`, `src/app/crmStoreChoice.ts`).
  */
 export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, children }: CrmAreaProviderProps) {
   const auth = useAuth();
@@ -47,15 +49,6 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
   useEffect(() => {
     if (userId !== undefined && storeId !== undefined) writeStoreChoice(userId, storeId);
   }, [userId, storeId]);
-
-  const { beforeSignOut } = auth;
-  useEffect(() => {
-    if (userId === undefined) return undefined;
-    return beforeSignOut(() => {
-      forgetStoreChoice(userId);
-      return Promise.resolve();
-    });
-  }, [beforeSignOut, userId]);
 
   const setStore = useCallback((id: string) => {
     setStoreLostFor(undefined);

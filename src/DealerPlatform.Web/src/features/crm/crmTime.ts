@@ -7,6 +7,8 @@
  * Dates read "18 Dec 2026" and times "8:00 AM". Month names are written out here, as in `src/app/dates.ts`, rather than taken from
  * `Intl`, whose short month names differ between versions.
  */
+import { crmWords } from "./crmWords";
+
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -85,7 +87,7 @@ export function formatStoreTime(instant: string, zone: string): string {
   if (Number.isNaN(date.getTime())) return "";
   const c = wallClock(date, zone);
   const hour12 = c.hour % 12 === 0 ? 12 : c.hour % 12;
-  return `${String(hour12)}:${pad(c.minute)} ${c.hour < 12 ? "AM" : "PM"}`;
+  return `${String(hour12)}:${pad(c.minute)} ${c.hour < 12 ? crmWords.time.am : crmWords.time.pm}`;
 }
 
 /** "18 Dec 2026": the store's calendar day of `instant`; "" if it is not a date. */
@@ -138,7 +140,6 @@ export function isKnownZone(zone: string): boolean {
 const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;
-const count = (n: number, unit: string) => `${String(n)} ${unit}${n === 1 ? "" : "s"}`;
 
 /**
  * How long someone has waited since `since`, at `now`: "Waiting less than a minute" (also for a time a little in the future, when
@@ -149,8 +150,9 @@ export function waitedFor(since: string, now: Date): string {
   const start = new Date(since);
   if (Number.isNaN(start.getTime())) return "";
   const waited = now.getTime() - start.getTime();
-  if (waited < minute) return "Waiting less than a minute";
-  if (waited < hour) return `Waiting ${count(Math.floor(waited / minute), "minute")}`;
-  if (waited < day) return `Waiting ${count(Math.floor(waited / hour), "hour")}`;
-  return `Waiting ${count(Math.floor(waited / day), "day")}`;
+  const words = crmWords.waited;
+  if (waited < minute) return words.lessThanMinute;
+  if (waited < hour) return words.minutes(Math.floor(waited / minute));
+  if (waited < day) return words.hours(Math.floor(waited / hour));
+  return words.days(Math.floor(waited / day));
 }

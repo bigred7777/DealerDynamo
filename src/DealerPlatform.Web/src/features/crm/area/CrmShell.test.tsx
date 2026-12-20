@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useNavigate } from "react-router";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { useAuth } from "../../../app/useAuth";
@@ -31,6 +32,24 @@ function Refresh() {
     </button>
   );
 }
+
+/** A test-only link that navigates as the person does (a push). */
+function GoTo({ to }: { to: string }) {
+  const navigate = useNavigate();
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        void navigate(to);
+      }}
+    >
+      Test: go to {to}
+    </button>
+  );
+}
+
+/** The store-lost note's live region: the shell's status region holding (or waiting for) the note. */
+const noteRegion = () => screen.getAllByRole("status").find((region) => region.parentElement?.tagName === "MAIN");
 
 describe("CrmShell", () => {
   it("Salesperson_menu_has_no_dashboard", async () => {
@@ -203,5 +222,109 @@ describe("CrmShell", () => {
       expect(app.location()).toBe("/sign-in");
     });
     expect(sessionStorage.getItem(storeKey)).toBeNull();
+  });
+  it("Store_lost_note_survives_the_redirect_the_loss_causes_and_is_announced", async () => {
+    const user = userEvent.setup();
+    // Harbor is the person's only lead.read store; at Bay they may only read customers.
+    const bayCustomers = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: ["customer.read"], roles: ["Office"] });
+    sessionStorage.setItem(storeKey, harbor.rooftopId);
+    const app = renderCrmArea("/crm", {
+      stores: [harbor, bayCustomers],
+      extra: (
+        <>
+          <Refresh />
+          <GoTo to="/crm/tasks" />
+        </>
+      ),
+    });
+    await myDayHeading();
+    const region = noteRegion();
+    expect(region).toBeDefined();
+    expect(region).toBeEmptyDOMElement();
+
+    app.setStores([bayCustomers]);
+    await user.click(screen.getByRole("button", { name: "Test: read who I am again" }));
+    // CrmHome moves them on to Customers (a replace): the note is still there, in the region that was already on the page.
+    await waitFor(() => {
+      expect(app.location()).toBe("/crm/customers");
+    });
+    expect(await screen.findByText("You no longer have access to the store you were working in.")).toBeInTheDocument();
+    expect(noteRegion()).toBe(region);
+    expect(region).toHaveTextContent(/You no longer have access to the store you were working in\.\s*Showing Bay Motors\./);
+    await appSettled();
+    expect(await axe(document.body)).toHaveNoViolations();
+
+    // A page the person goes to themselves: the note has been said.
+    await user.click(screen.getByRole("button", { name: "Test: go to /crm/tasks" }));
+    await waitFor(() => {
+      expect(app.location()).toBe("/crm/tasks");
+    });
+    expect(screen.queryByText("You no longer have access to the store you were working in.")).not.toBeInTheDocument();
+    expect(noteRegion()).toBe(region);
+    expect(region).toBeEmptyDOMElement();
+  });
+
+  it("Zone_line_for_a_time_zone_the_browser_does_not_know", async () => {
+    renderCrmArea("/crm", { stores: [crmStore({ ...exampleStore, timeZone: "Mars/Olympus" })] });
+    await myDayHeading();
+    expect(screen.getByText("This store has no time zone set. Times are in your own time zone.")).toBeInTheDocument();
+    expect(screen.queryByText(/Mars/)).not.toBeInTheDocument();
+  });
+
+  it("Sign_out_from_chat_forgets_the_kept_store", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea("/crm", { stores: [harbor, bay] });
+    await myDayHeading();
+    await user.selectOptions(storeSelect() as HTMLElement, "Harbor Motors");
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBe(harbor.rooftopId);
+    });
+    await user.click(within(menu()).getByRole("link", { name: /^Chat/ }));
+    await waitFor(() => {
+      expect(app.location()).toBe("/chat");
+    });
+    // Out of the CRM area: nothing of it is mounted any more.
+    expect(storeSelect()).not.toBeInTheDocument();
+    expect(sessionStorage.getItem(storeKey)).toBe(harbor.rooftopId);
+    await act(async () => {
+      await user.click(screen.getByRole("button", { name: "Sign out" }));
+    });
+    await waitFor(() => {
+      expect(app.location()).toBe("/sign-in");
+    });
+    expect(sessionStorage.getItem(storeKey)).toBeNull();
+  });
+
+  it("A_session_that_expires_forgets_the_kept_store", async () => {
+    const app = renderCrmArea("/crm", { stores: [harbor, bay] });
+    await myDayHeading();
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBe(bay.rooftopId);
+    });
+    // The session has expired: the next read answers 401, and the app goes to sign-in with no sign-out click.
+    app.account.state.session = "none";
+    app.crm.state.failing = { status: 401, slug: "unauthenticated", title: "Sign-in required.", times: 1 };
+    await act(async () => {
+      await app.queryClient.invalidateQueries();
+    });
+    await waitFor(() => {
+      expect(app.location()).toBe("/sign-in");
+    });
+    expect(sessionStorage.getItem(storeKey)).toBeNull();
+  });
+
+  it("A_check_that_finds_nobody_signed_in_forgets_the_kept_store", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea("/crm", { stores: [harbor, bay], extra: <Refresh /> });
+    await myDayHeading();
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBe(bay.rooftopId);
+    });
+    // Signed out elsewhere (another tab, the server): a check of who is signed in finds nobody.
+    app.account.state.session = "none";
+    await user.click(screen.getByRole("button", { name: "Test: read who I am again" }));
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBeNull();
+    });
   });
 });
