@@ -12,7 +12,16 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/MyDayLoading.dc.html` | My day while it loads |
 | `mockups/MyDayFailed.dc.html` | My day when it could not be loaded, with Try again |
 | `mockups/MyDayToast.dc.html` | My day just after a lead was routed to the salesperson: the "New lead assigned to you" toast with its link, and the lead now in the list |
-| `mockups/canvas.json` | Layout of the screens on the design canvas, left to right in the order they were built |
+| `mockups/Customers.dc.html` | Customers: the dealership's customers, 25 to a page, with the search explained under its box, a possible duplicate marked, and the pager |
+| `mockups/CustomersNoMatch.dc.html` | Customers after a search that matched nobody, saying how to search |
+| `mockups/CustomersEmpty.dc.html` | Customers at a dealership with no customers yet |
+| `mockups/NewCustomer.dc.html` | New customer, with the problems found before saving shown on their fields |
+| `mockups/CustomerDetails.dc.html` | A customer's page, Details tab: consent in plain words (agreed, asked not to, no answer, asked not to be called), a bounced email, the profile, the lead and opportunity at the person's store, a vehicle and a deal |
+| `mockups/CustomerReadOnly.dc.html` | The same customer for a person who may only read customers: the same facts, no controls, no lead or deal sections |
+| `mockups/CustomerConsentDialog.dc.html` | Recording that the customer agreed to texts at one of their numbers |
+| `mockups/CustomerAskedToStopDialog.dc.html` | Recording that the customer asked to stop email at one of their addresses |
+| `mockups/CustomerProfileStale.dc.html` | Editing the profile after someone else changed the customer: what was typed stays, with Reload |
+| `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
 stylesheet from the production build), captured with made-up demo data and a fixed clock (18 Dec 2026, 10:00 AM Eastern). The
