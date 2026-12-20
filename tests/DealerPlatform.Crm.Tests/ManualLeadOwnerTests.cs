@@ -45,7 +45,7 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
     {
         var (t, a, _) = await CrmTestData.TenantAsync(Sql, "Owner");
         var jordan = await SignInAsync(t, "Jordan Sample", a);
-        var processId = await ProcessAsync(t);
+        var processId = await SalesProcessAsync(t);
 
         // No routing rule at the store.
         var created = await CreateAsync(jordan, a, "Sales", "pat.sample@example.com");
@@ -237,7 +237,7 @@ public sealed class ManualLeadOwnerTests(PlatformFixture platform) : IAsyncLifet
     }
 
     /// <summary>A sales process for every source with one Call step, so enrollment makes a task for the lead's assignee.</summary>
-    private async Task<Guid> ProcessAsync(Guid tenantId)
+    private async Task<Guid> SalesProcessAsync(Guid tenantId)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
         var process = new SalesProcess { TenantId = tenantId, Name = "Follow up " + Guid.NewGuid().ToString("N")[..6] };

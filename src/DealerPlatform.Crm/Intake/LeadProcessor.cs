@@ -291,7 +291,7 @@ public sealed class LeadProcessor(
     /// it was entered by hand (<paramref name="enteredBy"/> passed, and the raw payload is the <c>manual</c> format only manual entry
     /// writes) and that person may hold leads at the store: <see cref="LeadRouter.IsEligibleAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/>,
     /// the check <c>POST /api/leads/{id}/assign</c> applies (active, <c>lead.write</c> at the store, read from the tables). Otherwise
-    /// nobody, as before. Never a BDC user. One plain read of the platform user and role tables routing has just read; no lock.
+    /// nobody, as before. Never a BDC user. One plain read of the platform user and role tables (the ones routing reads when a rule matches); no lock hint.
     /// </summary>
     private static async Task<Guid?> EnteredByAsync(PlatformDbContext db, RawState raw, Guid rooftopId, Guid? enteredBy, CancellationToken ct) =>
         enteredBy is { } person && raw.Format == ManualFormat && await LeadRouter.IsEligibleAsync(db, person, rooftopId, ct) ? person : null;
