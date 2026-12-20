@@ -33,6 +33,11 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/BookAppointment.dc.html` | Book an appointment at the selected store: type, day and start on the store's clock, length, with whom, notes; the reminder the customer gets and the opportunity's new stage said before saving |
 | `mockups/BookAppointmentOverlap.dc.html` | A booking that overlaps another appointment for the same person, for a manager: the person named and "Book it anyway" |
 | `mockups/CompleteTaskStale.dc.html` | Completing a task someone else changed first: nothing saved, the typed outcome kept, Reload offered |
+| `mockups/Lead.dc.html` | A lead's page for its salesperson: status with Mark as converted ("Use when the customer has bought") and Close this lead, the lead's facts on its store's clock (first response after 12 minutes), who has it, the opportunity's stage with Move forward; the customer's workspace beside it, acting for the lead's store |
+| `mockups/LeadClose.dc.html` | Closing a lead: Mark as lost or Mark as bad, one reason, and said before saving that its open opportunity is marked lost with the same reason and that it cannot be undone |
+| `mockups/LeadCloseHalf.dc.html` | A lead that was closed while its opportunity stayed open (the second change did not go through): said from the data, with Close the opportunity |
+| `mockups/LeadAssign.dc.html` | A manager reassigns a lead: salesperson and BDC agent from the store's people, the agent kept, and the open opportunity and tasks said to follow |
+| `mockups/LeadReadOnly.dc.html` | A lead at another store than the one selected, where the person may only read leads: its store and time zone said, no status, stage or assign control, no composer |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
