@@ -205,7 +205,7 @@ export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName
         </fieldset>
         {values.when === "earlier" && (
           <div className={styles.pair}>
-            <Field label={words.day} error={errors.day}>
+            <Field label={words.day} error={errors.day} required>
               <DateInput
                 ref={dayRef}
                 value={values.day}
@@ -215,7 +215,7 @@ export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName
                 }}
               />
             </Field>
-            <Field label={words.time} error={errors.time}>
+            <Field label={words.time} error={errors.time} required>
               <TimeInput
                 ref={timeRef}
                 value={values.time}

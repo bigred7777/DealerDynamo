@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, NetworkError, problemType } from "../../api/problem";
-import { crmErrorMessage, mayBeAccessChange } from "./crmProblems";
+import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "./crmProblems";
 
 describe("crmProblems", () => {
   it("Says_each_refusal_in_plain_words", () => {
@@ -27,5 +27,20 @@ describe("crmProblems", () => {
     expect(mayBeAccessChange(new ApiError(404, "x"))).toBe(true);
     expect(mayBeAccessChange(new ApiError(500, "x"))).toBe(false);
     expect(mayBeAccessChange(new Error("x"))).toBe(false);
+  });
+
+  it.each([
+    ["no answer", new NetworkError(new Error("offline")), true],
+    ["the API's own 500 server-error", new ApiError(500, "x", { type: problemType("server-error") }), true],
+    ["a 500 without a body", new ApiError(500, "x"), true],
+    ["a 502", new ApiError(502, "x"), true],
+    ["a 503 without the API's type", new ApiError(503, "x"), true],
+    ["a 504", new ApiError(504, "x"), true],
+    ["the API's 503 service-unavailable", new ApiError(503, "x", { type: problemType("service-unavailable") }), false],
+    ["a 429", new ApiError(429, "x"), false],
+    ["a 409", new ApiError(409, "x", { type: problemType("conflict") }), false],
+    ["a 412", new ApiError(412, "x"), false],
+  ])("Unclear_outcome_for_%s_is_%s", (_name, error, unclear) => {
+    expect(isUnclearOutcome(error)).toBe(unclear);
   });
 });

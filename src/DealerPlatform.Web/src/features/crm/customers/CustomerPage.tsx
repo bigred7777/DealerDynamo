@@ -25,9 +25,9 @@ const words = customerWords.page;
  * reads leads somewhere (the lists need `lead.read`; a customers-only person gets no tab and no request); Details last. The tab chosen
  * is never in the address.
  */
-function customerTabs(read: CustomerRead, reload: () => void, readsLeads: boolean): TabItem[] {
+function customerTabs(read: CustomerRead, reload: () => void, readsLeads: boolean, tab: string): TabItem[] {
   return [
-    { id: "history", title: workspaceWords.tab, content: <HistoryPanel /> },
+    { id: "history", title: workspaceWords.tab, content: <HistoryPanel shown={tab === "history"} /> },
     ...(readsLeads ? [{ id: "work", title: workspaceWords.work.tab, content: <WorkPanel /> }] : []),
     { id: "details", title: words.details, content: <CustomerDetails read={read} onReload={reload} /> },
   ];
@@ -58,7 +58,9 @@ function CustomerRecordPage({ id }: { id: string }) {
   }, [refusal, auth]);
 
   const reload = () => void read.refetch();
-  const tabs = read.data === undefined ? [] : customerTabs(read.data, reload, canAnywhere("lead.read"));
+  // The tab shown: History when the chosen one is gone (the work tab needs lead.read somewhere).
+  const selectedTab = tab === "work" && !canAnywhere("lead.read") ? "history" : tab;
+  const tabs = read.data === undefined ? [] : customerTabs(read.data, reload, canAnywhere("lead.read"), selectedTab);
 
   if (read.data === undefined) {
     if (read.error instanceof ApiError && read.error.status === 404) return <NotFoundPage />;
@@ -77,7 +79,7 @@ function CustomerRecordPage({ id }: { id: string }) {
         <Tabs
           label={words.tabs}
           tabs={tabs}
-          value={tabs.some((t) => t.id === tab) ? tab : "history"}
+          value={selectedTab}
           onValueChange={(next) => {
             setTab(next);
             setFocusTab(false);

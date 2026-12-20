@@ -37,7 +37,10 @@ function TasksSection() {
   const [showDone, setShowDone] = useState(false);
   const all = useLinkedTasks(link, false, showDone);
   const [dialog, setDialog] = useState<TaskDialog | undefined>(undefined);
-  const seesAll = canAnywhere("lead.assign");
+  // The server shows other people's tasks only where the person holds lead.assign (m6): "all" only when that is every store where
+  // they read leads; otherwise the own-tasks wording, which is never untrue.
+  const leadStores = me.rooftops.filter((s) => s.permissions.includes("lead.read"));
+  const seesAll = leadStores.length > 0 && leadStores.every((s) => s.permissions.includes("lead.assign"));
   const ctx = {
     userId: me.userId,
     can: (code: string, storeId: string) => can(code, storeId),
@@ -57,7 +60,7 @@ function TasksSection() {
   const whose = (task: TaskItem) =>
     task.assignedUserId === null ? null : (
       <p className={styles.muted}>
-        {task.assignedUserId.toLowerCase() === me.userId.toLowerCase() ? taskWords.forYou : taskWords.forPerson(task.assignedUserDisplayName ?? "Name unavailable")}
+        {task.assignedUserId.toLowerCase() === me.userId.toLowerCase() ? taskWords.forYou : taskWords.forPerson(task.assignedUserDisplayName ?? appointmentWords.nameUnavailable)}
       </p>
     );
 
@@ -218,12 +221,16 @@ function TasksSection() {
   );
 }
 
-/** One appointment: when (on its store's clock, the zone named when it is not the viewer's), type, status, with whom, store, reminder. */
+/**
+ * One appointment: when (on its store's clock, the zone named when it is not the workspace's, the zone the page's times are read in),
+ * type, status, with whom, store, reminder.
+ */
 function AppointmentRow({ appointment, manyStores }: { appointment: AppointmentItem; manyStores: boolean }) {
   const { me, stores, viewerZone } = useCrmArea();
+  const ws = useWorkspace();
   const headingId = useId();
   const zone = zoneOfStore(me.rooftops, appointment.rooftopId, viewerZone);
-  const zoneSuffix = zone === viewerZone ? "" : ` (${zoneName(zone)})`;
+  const zoneSuffix = zone === ws.zone ? "" : ` (${zoneName(zone)})`;
   const start = appointment.scheduledStart;
   const storeName = stores.find((s) => s.rooftopId.toLowerCase() === appointment.rooftopId.toLowerCase())?.name;
   return (
@@ -236,7 +243,7 @@ function AppointmentRow({ appointment, manyStores }: { appointment: AppointmentI
       </div>
       <p className={styles.line}>{crmWords.appointmentType[appointment.type]}</p>
       <p className={styles.line}>
-        {appointment.userId === null ? appointmentWords.withNobody : appointmentWords.withPerson(appointment.userDisplayName ?? "Name unavailable")}
+        {appointment.userId === null ? appointmentWords.withNobody : appointmentWords.withPerson(appointment.userDisplayName ?? appointmentWords.nameUnavailable)}
       </p>
       {manyStores && storeName !== undefined && <p className={styles.muted}>{appointmentWords.atStore(storeName)}</p>}
       {appointment.reminderSentAt !== null ? (

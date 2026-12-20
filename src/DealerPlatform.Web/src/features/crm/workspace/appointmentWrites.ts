@@ -33,16 +33,24 @@ export interface ChangeAppointmentStatus {
 }
 
 /**
- * After any appointment change: the appointment lists, every store's My day, and the customer (a Sales booking and Showed move the
- * open opportunity's stage). The push for the change arrives later and is coalesced (Task 9).
+ * After any appointment change: the appointment lists, every store's My day, and the customer. A Sales booking and Showed move the
+ * open opportunity's stage (`stage`): then every opportunity, lead and lead list read on screen too (the lead page shows the stage).
+ * The push for the change arrives later and is coalesced (Task 9).
  */
 function useAppointmentRefresh() {
   const queryClient = useQueryClient();
-  return (customerId: string) =>
+  return (customerId: string, stage: boolean) =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() }),
       queryClient.invalidateQueries({ queryKey: crmKeys.myDays() }),
       queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) }),
+      ...(stage
+        ? [
+            queryClient.invalidateQueries({ queryKey: crmKeys.opportunityRecords() }),
+            queryClient.invalidateQueries({ queryKey: crmKeys.leadRecords() }),
+            queryClient.invalidateQueries({ queryKey: crmKeys.allLeadLists() }),
+          ]
+        : []),
     ]);
 }
 
@@ -67,7 +75,7 @@ export function useBookAppointment() {
       return data;
     },
     onSuccess: async (_result, book) => {
-      await refresh(book.customerId);
+      await refresh(book.customerId, book.type === "Sales");
     },
   });
 }
@@ -85,7 +93,7 @@ export function useMoveAppointment() {
       if (!response.ok) throw toApiError(response, error);
     },
     onSuccess: async (_result, { appointment }) => {
-      await refresh(appointment.customerId);
+      await refresh(appointment.customerId, false);
     },
   });
 }
@@ -102,8 +110,8 @@ export function useChangeAppointmentStatus() {
       });
       if (!response.ok) throw toApiError(response, error);
     },
-    onSuccess: async (_result, { appointment }) => {
-      await refresh(appointment.customerId);
+    onSuccess: async (_result, { appointment, status }) => {
+      await refresh(appointment.customerId, status === "Showed");
     },
   });
 }

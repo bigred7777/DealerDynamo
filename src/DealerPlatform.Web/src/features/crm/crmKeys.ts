@@ -26,6 +26,10 @@ export const crmKeys = {
   /** Every page of every customer search (a write that changes a list row re-reads them). */
   customerLists: () => [...root, "customers"] as const,
   leadRecords: () => [...root, "lead"] as const,
+  /** Every opportunity read (a booking or a visit moves a stage; the write does not say which opportunity). */
+  opportunityRecords: () => [...root, "opportunity"] as const,
+  /** Every store's lead lists. */
+  allLeadLists: () => [...root, "leads"] as const,
   /** Every store's My day (a task is on My day at every store; a write re-reads them all). */
   myDays: () => [...root, "myDay"] as const,
   taskLists: () => [...root, "tasks"] as const,

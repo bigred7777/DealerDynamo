@@ -116,6 +116,27 @@ describe("CustomerDetails", () => {
     expect(app.crm.customerRequests.find((r) => r.method === "POST")?.body).toEqual({ channel: "Sms", contactPoint: "+15550100003", status: "OptIn" });
   });
 
+  it.each([
+    { what: "the API's own 500", status: 500, slug: "server-error" },
+    { what: "a 502 from a gateway", status: 502, slug: "bad-gateway" },
+  ])("Record agreement with no clear outcome ($what) says we could not tell and reads the customer again", async ({ status, slug }) => {
+    const user = userEvent.setup();
+    const app = await openDetails();
+    const customer = app.crm.state.customers.customers[0];
+    if (customer === undefined) throw new Error("No customer.");
+    app.crm.state.customers.failing[`POST /api/customers/${customer.id}/consents`] = { status, slug, title: "Failed.", times: 1 };
+    const reads = app.crm.customerRequests.filter((r) => r.method === "GET").length;
+    await user.click(within(point("(555) 010-0003")).getByRole("button", { name: "Record agreement" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Record their agreement" }));
+    const alert = await within(dialog()).findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell whether it was recorded.");
+    expect(alert).not.toHaveTextContent("Nothing was recorded.");
+    await waitFor(() => {
+      expect(app.crm.customerRequests.filter((r) => r.method === "GET").length).toBeGreaterThan(reads);
+    });
+    await noAxeViolations();
+  });
+
   it("Focus_after_Record_agreement_goes_to_the_point_s_remaining_action", async () => {
     const user = userEvent.setup();
     await openDetails();

@@ -144,8 +144,8 @@ describe("Log what happened", () => {
     const app = await openWorkspace({ viewerZone: "America/Los_Angeles" });
     await user.click(screen.getByRole("button", { name: "Log a visit" }));
     await user.click(within(dialog()).getByRole("radio", { name: "Earlier" }));
-    fireEvent.change(within(dialog()).getByLabelText("Day"), { target: { value: "2026-12-17" } });
-    fireEvent.change(within(dialog()).getByLabelText("Time"), { target: { value: "16:30" } });
+    fireEvent.change(within(dialog()).getByLabelText("Day (required)"), { target: { value: "2026-12-17" } });
+    fireEvent.change(within(dialog()).getByLabelText("Time (required)"), { target: { value: "16:30" } });
     // The echo names the store's zone for a viewer elsewhere.
     expect(dialog()).toHaveTextContent("4:30 PM, Eastern Time");
     await noAxeViolations();
@@ -161,8 +161,8 @@ describe("Log what happened", () => {
     const app = await openWorkspace();
     await user.click(screen.getByRole("button", { name: "Log a call" }));
     await user.click(within(dialog()).getByRole("radio", { name: "Earlier" }));
-    fireEvent.change(within(dialog()).getByLabelText("Day"), { target: { value: "2026-12-18" } });
-    fireEvent.change(within(dialog()).getByLabelText("Time"), { target: { value: "10:05" } });
+    fireEvent.change(within(dialog()).getByLabelText("Day (required)"), { target: { value: "2026-12-18" } });
+    fireEvent.change(within(dialog()).getByLabelText("Time (required)"), { target: { value: "10:05" } });
     await user.click(within(dialog()).getByRole("button", { name: "Log call" }));
     expect(await within(dialog()).findByText("That time has not come yet. Enter when it happened.")).toBeInTheDocument();
     expect(logRequests(app)).toHaveLength(0);
@@ -173,8 +173,8 @@ describe("Log what happened", () => {
     await openWorkspace();
     await user.click(screen.getByRole("button", { name: "Log a call" }));
     await user.click(within(dialog()).getByRole("radio", { name: "Earlier" }));
-    fireEvent.change(within(dialog()).getByLabelText("Day"), { target: { value: "" } });
-    fireEvent.change(within(dialog()).getByLabelText("Time"), { target: { value: "" } });
+    fireEvent.change(within(dialog()).getByLabelText("Day (required)"), { target: { value: "" } });
+    fireEvent.change(within(dialog()).getByLabelText("Time (required)"), { target: { value: "" } });
     await user.click(within(dialog()).getByRole("button", { name: "Log call" }));
     expect(await within(dialog()).findByText("Enter a whole date.")).toBeInTheDocument();
     expect(within(dialog()).getByText("Enter a whole time.")).toBeInTheDocument();

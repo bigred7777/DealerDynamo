@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useParams } from "react-router";
 import { describe, expect, it } from "vitest";
@@ -308,5 +308,56 @@ describe("Task dialogs", () => {
     const alert = await within(dialog()).findByRole("alert");
     expect(alert).toHaveTextContent("This change needs the record's current version. Reload it and try again.");
     expect(within(alert).getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  });
+
+  it("Two_clicks_in_one_moment_add_one_task", async () => {
+    const user = userEvent.setup();
+    const app = await openWork();
+    await user.click(within(tasks()).getByRole("button", { name: "Add task" }));
+    await fillTask(user, "Call about the trade-in");
+    const save = within(dialog()).getByRole("button", { name: "Add task" });
+    act(() => {
+      fireEvent.click(save);
+      fireEvent.click(save);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "createTask")).toHaveLength(1);
+  });
+
+  it("Two_clicks_in_one_moment_complete_once", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { tasks: [customerTask(1, { title: "Call back" })] } });
+    await user.click(within(taskRow("Call back")).getByRole("button", { name: "Complete" }));
+    const save = within(dialog()).getByRole("button", { name: "Complete" });
+    act(() => {
+      fireEvent.click(save);
+      fireEvent.click(save);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(requestsOf(app, "completeTask")).toHaveLength(1);
+  });
+
+  it.each([
+    { what: "no answer", setUp: (app: App) => app.crm.state.work.dropOn.push("completeTask") },
+    { what: "the API's own 500", setUp: (app: App) => (app.crm.state.work.refuse.completeTask = { status: 500, slug: "server-error" }) },
+  ])("Complete with no clear outcome ($what) says we could not tell, keeps the outcome and reads again", async ({ setUp }) => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { tasks: [customerTask(1, { title: "Call back" })] } });
+    setUp(app);
+    const reads = requestsOf(app, "listTasks").length;
+    await user.click(within(taskRow("Call back")).getByRole("button", { name: "Complete" }));
+    await user.type(within(dialog()).getByRole("textbox", { name: "Outcome (optional)" }), "Made-up outcome");
+    await user.click(within(dialog()).getByRole("button", { name: "Complete" }));
+    const alert = await within(dialog()).findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell whether this was saved.");
+    expect(within(dialog()).getByRole("textbox", { name: "Outcome (optional)" })).toHaveValue("Made-up outcome");
+    await waitFor(() => {
+      expect(requestsOf(app, "listTasks").length).toBeGreaterThan(reads);
+    });
+    await noAxeViolations();
   });
 });

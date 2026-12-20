@@ -6,7 +6,7 @@ import { useAuth } from "../../../app/useAuth";
 import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Dialog } from "../../../ui";
 import { crmKeys } from "../crmKeys";
-import { crmErrorMessage } from "../crmProblems";
+import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
 import { customerWords } from "./customerWords";
 import { useRecordConsent } from "./customerWrites";
 
@@ -38,7 +38,7 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
   const auth = useAuth();
   const runOnce = useSingleFlight();
   // `final`: nothing more to try here (the customer opted out, or the point is gone): the confirming button goes.
-  const [refusal, setRefusal] = useState<{ line: string; final: boolean } | undefined>(undefined);
+  const [refusal, setRefusal] = useState<{ title?: string | undefined; line: string; final: boolean } | undefined>(undefined);
   const agreeing = status === "OptIn";
 
   const confirm = () =>
@@ -60,6 +60,12 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
           void queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) });
           return;
         }
+        if (isUnclearOutcome(error)) {
+          // It may have been recorded: read the customer again and say so, rather than "Nothing was recorded."
+          void queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) });
+          setRefusal({ title: words.unclear.title, line: words.unclear.next, final: false });
+          return;
+        }
         if (error instanceof ApiError && error.status === 403) void auth.refresh();
         setRefusal({ line: crmErrorMessage(error), final: false });
       }
@@ -74,7 +80,7 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
       returnFocusTo={returnFocusTo}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={record.isPending}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={record.isPending ? true : undefined}>
             {customerWords.points.cancel}
           </Button>
           {refusal?.final !== true && (
@@ -86,7 +92,7 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
       }
     >
       {refusal !== undefined && (
-        <Banner tone="bad" title={words.notRecorded}>
+        <Banner tone="bad" title={refusal.title ?? words.notRecorded}>
           <p>{refusal.line}</p>
         </Banner>
       )}

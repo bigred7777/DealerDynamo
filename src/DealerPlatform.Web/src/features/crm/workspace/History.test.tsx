@@ -255,6 +255,50 @@ describe("History", () => {
     await noAxeViolations();
   });
 
+  it("A_reply_while_another_tab_is_selected_raises_the_toast_and_back_on_History_it_does_not", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace({ timeline: [historyMessage(1, 30)] });
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    const push = (n: number) => {
+      const reply = historyMessage(n, 0, { direction: "Inbound", deliveryStatus: "Received", body: `Made-up reply ${String(n)}.` });
+      app.crm.state.messages.timeline[workspaceCustomerId.toLowerCase()]?.unshift(reply);
+      act(() => {
+        const payload = { messageId: reply.id, customerId: workspaceCustomerId, rooftopId: workspaceStoreId, assignedUserId: fakeMe.userId };
+        fakeRealtime().emitCrm("assigned", "crm.message.received", payload);
+        fakeRealtime().emitCrm("notify", "crm.message.received", payload);
+      });
+    };
+    // History stays mounted but hidden: the reply is not announced there, so the toast says it.
+    await user.click(screen.getByRole("tab", { name: "Tasks and appointments" }));
+    push(2);
+    expect(await screen.findAllByText("A customer replied")).not.toHaveLength(0);
+    await noAxeViolations();
+  });
+
+  it("A_reply_on_the_History_tab_after_coming_back_raises_no_toast", async () => {
+    const user = userEvent.setup();
+    const app = await openWorkspace({ timeline: [historyMessage(1, 30)] });
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    await user.click(screen.getByRole("tab", { name: "Details" }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    const reply = historyMessage(2, 0, { direction: "Inbound", deliveryStatus: "Received", body: "Made-up reply." });
+    app.crm.state.messages.timeline[workspaceCustomerId.toLowerCase()]?.unshift(reply);
+    act(() => {
+      const payload = { messageId: reply.id, customerId: workspaceCustomerId, rooftopId: workspaceStoreId, assignedUserId: fakeMe.userId };
+      fakeRealtime().emitCrm("assigned", "crm.message.received", payload);
+      fakeRealtime().emitCrm("notify", "crm.message.received", payload);
+    });
+    expect(await within(historyList()).findByText("Made-up reply.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId("history-news")).toHaveTextContent("New text from the customer. It is at the top of the history.");
+    });
+    expect(screen.queryByText("A customer replied")).not.toBeInTheDocument();
+  });
+
   it("A_message_that_was_not_sent_says_By_not_Sent_by", async () => {
     await openWorkspace({
       timeline: [

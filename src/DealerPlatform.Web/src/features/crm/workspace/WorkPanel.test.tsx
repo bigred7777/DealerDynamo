@@ -117,6 +117,13 @@ describe("Tasks and appointments tab", () => {
     expect(tasks()).toHaveTextContent("No open tasks for this customer.");
   });
 
+  it("A_manager_at_one_of_two_lead_stores_reads_the_own_tasks_wording", async () => {
+    // lead.assign at Example Motors only, lead.read at Bay Motors too: other people's tasks at Bay are not listed (the server's rule).
+    await openWork({ stores: [exampleManager, crmStore({ ...bayPacific, permissions: ["customer.read", "lead.read", "lead.write"] })] });
+    expect(tasks()).toHaveTextContent("Only your tasks are listed.");
+    expect(tasks()).not.toHaveTextContent("No open tasks for this customer.");
+  });
+
   it("a lead.read-only person sees tasks and appointments but no Add task, Complete, Cancel, Book appointment, Reschedule or status action", async () => {
     await openWork({
       stores: [exampleReadOnly],
@@ -178,13 +185,29 @@ describe("Tasks and appointments tab", () => {
         ],
       },
     });
+    // Bay Motors (Pacific) is the store acted for: the page reads in Pacific Time, so the Eastern row names its zone (I3), although
+    // Eastern is the viewer's own.
     const [atBay, atExample] = appointmentRows("Today and later") as [HTMLElement, HTMLElement];
-    expect(atBay).toHaveTextContent("19 Dec 2026, 11:00 AM to 12:00 PM (Pacific Time)");
+    expect(atBay).toHaveTextContent("19 Dec 2026, 11:00 AM to 12:00 PM");
+    expect(atBay).not.toHaveTextContent("Pacific Time");
     expect(atBay).toHaveTextContent("At Bay Motors");
-    expect(atExample).toHaveTextContent("19 Dec 2026, 4:00 PM to 4:30 PM");
-    expect(atExample).not.toHaveTextContent("Eastern Time");
+    expect(atExample).toHaveTextContent("19 Dec 2026, 4:00 PM to 4:30 PM (Eastern Time)");
     expect(atExample).toHaveTextContent("At Example Motors");
     await noAxeViolations();
+  });
+
+  it("A_row_in_the_viewer_s_zone_names_it_when_the_workspace_reads_another_zone", async () => {
+    // A Pacific viewer acting for Example Motors (Eastern): the page's times read in Eastern, so a Pacific row must say Pacific.
+    const westBay = crmStore({ ...bayPacific, name: "West Bay Motors" });
+    await openWork({
+      viewerZone: "America/Los_Angeles",
+      stores: [exampleWriter, westBay],
+      work: { appointments: [customerAppointment(1, { rooftopId: westBay.rooftopId })] },
+    });
+    expect(screen.getByText("Times are in Eastern Time, the store's time zone.")).toBeInTheDocument();
+    const [atBay] = appointmentRows("Today and later") as [HTMLElement];
+    expect(atBay).toHaveTextContent("19 Dec 2026, 11:00 AM to 12:00 PM (Pacific Time)");
+    expect(atBay).toHaveTextContent("Reminder planned for 18 Dec 2026, 11:00 AM (Pacific Time)");
   });
 
   it("Upcoming_and_past_appointments_with_type_person_status_and_reminder", async () => {

@@ -73,12 +73,13 @@ function Entry({ entry, zone }: { entry: HistoryEntry; zone: string }) {
  * while the list is open (Task 9) appears at the top and is announced in a few fixed words, never with its text. Times are in the
  * acting store's zone.
  */
-export function History() {
+export function History({ shown = true }: { shown?: boolean } = {}) {
   const { customer, zone } = useWorkspace();
   const { openHistories } = useCrmArea();
   const headingId = useId();
-  // While this history is on screen, a reply from this customer is announced here, not also by a toast (useCrmLive).
-  useEffect(() => openHistories.add(customer.id), [openHistories, customer.id]);
+  // While this history is on screen (its tab selected), a reply from this customer is announced here, not also by a toast (useCrmLive).
+  // A hidden tab stays mounted: then the toast shows as usual (Task 12 review I2).
+  useEffect(() => (shown ? openHistories.add(customer.id) : undefined), [openHistories, customer.id, shown]);
   const timeline = useTimeline(customer.id);
   const items = timeline.data?.pages.flatMap((page) => page.items) ?? [];
   const entries = historyItems(items);
@@ -162,7 +163,7 @@ export function History() {
  * The History tab (design 5.3): writing to the customer above the history, when the person may write from the acting store; else a
  * line saying why (and, on the customer page, that another of their stores would let them). Then logging a call, note or visit.
  */
-export function HistoryPanel() {
+export function HistoryPanel({ shown = true }: { shown?: boolean } = {}) {
   const ws = useWorkspace();
   const { me } = useCrmArea();
   const elsewhere =
@@ -179,7 +180,7 @@ export function HistoryPanel() {
         </div>
       )}
       <LogButtons />
-      <History />
+      <History shown={shown} />
     </div>
   );
 }

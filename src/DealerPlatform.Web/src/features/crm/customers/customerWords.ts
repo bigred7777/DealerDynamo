@@ -124,6 +124,7 @@ export const customerWords = {
     } as Record<Channel, (point: string) => string>,
     stopConfirm: "Record that they asked to stop",
     notRecorded: "Nothing was recorded.",
+    unclear: { title: "We could not tell whether it was recorded.", next: "The customer's consent was read again. Check it before you record it again." },
   },
   points: {
     phones: "Phone numbers",

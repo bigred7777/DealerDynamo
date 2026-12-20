@@ -10,7 +10,7 @@ import { crmKeys } from "../crmKeys";
 import { pickerPeople, useAssignablePeople } from "../crmPeople";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import { crmWords } from "../crmWords";
-import { formatDayLong, formatTimeOfDay, storeDayAndTime, storeToday, zoneName } from "../crmTime";
+import { formatDayLong, formatTimeOfDay, storeDayAndTime, storeDayRange, storeToday, zoneName } from "../crmTime";
 import type { AppointmentItem } from "../crmTypes";
 import { useBookAppointment, useChangeAppointmentStatus, useMoveAppointment, type AppointmentType, type ChangeAppointmentStatus } from "./appointmentWrites";
 import { checkAppointment, type AppointmentField } from "./workForms";
@@ -47,6 +47,36 @@ export interface BookAppointmentDialogProps {
 
 const types: readonly AppointmentType[] = ["Sales", "Service", "Delivery"];
 
+interface FormValues {
+  type: AppointmentType;
+  day: string;
+  time: string;
+  /** Minutes. */
+  length: number;
+  /** undefined: a new booking, with the person themselves when they can be given work; "" nobody. */
+  userId: string | undefined;
+  notes: string;
+}
+
+/** The row's start on the store's clock, and the instant itself (an untouched day and time send it back as it was). */
+function originalOf(row: AppointmentItem | undefined, zone: string): { day: string; time: string; start: string } | undefined {
+  if (row === undefined) return undefined;
+  const at = storeDayAndTime(row.scheduledStart, zone);
+  return at === undefined ? undefined : { ...at, start: row.scheduledStart };
+}
+
+/** The form as the row fills it (a new booking: today, no time, an hour, notes empty). */
+function formValuesOf(row: AppointmentItem | undefined, original: { day: string; time: string } | undefined, today: string): FormValues {
+  return {
+    type: row?.type ?? "Sales",
+    day: original?.day ?? today,
+    time: original?.time ?? "",
+    length: row === undefined ? 60 : Math.max(1, Math.round((Date.parse(row.scheduledEnd) - Date.parse(row.scheduledStart)) / 60_000)),
+    userId: row === undefined ? undefined : (row.userId ?? ""),
+    notes: row?.notes ?? "",
+  };
+}
+
 /**
  * Books an appointment at a store, or reschedules one (design 5.3). Type (new ones only: the server keeps an appointment's type), the
  * day and start on the store's clock (a time that has passed is refused when it was chosen here), the length, with whom (the people
@@ -69,29 +99,21 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const canOverride = can("lead.assign", storeId);
   const storeName = me.rooftops.find((s) => same(s.rooftopId, storeId))?.name ?? "";
   const [appointment, setAppointment] = useState(opened);
-  const [original] = useState(() => {
-    if (opened === undefined) return undefined;
-    const at = storeDayAndTime(opened.scheduledStart, zone);
-    return at === undefined ? undefined : { ...at, start: opened.scheduledStart };
-  });
-  const openedLength = opened === undefined ? 60 : Math.max(1, Math.round((Date.parse(opened.scheduledEnd) - Date.parse(opened.scheduledStart)) / 60_000));
-  const [values, setValues] = useState({
-    type: opened?.type ?? "Sales",
-    day: original?.day ?? storeToday(now(), zone),
-    time: original?.time ?? "",
-    length: openedLength,
-    userId: opened === undefined ? undefined : (opened.userId ?? ""),
-    notes: opened?.notes ?? "",
-  });
+  // The row the form was filled from: what was opened, then what a Reload read (C1: a field the person never touched follows it).
+  const [original, setOriginal] = useState(() => originalOf(opened, zone));
+  const [baseline, setBaseline] = useState(() => formValuesOf(opened, original, storeToday(now(), zone)));
+  const [values, setValues] = useState(baseline);
   const [errors, setErrors] = useState<Partial<Record<AppointmentField | "userId", string>>>({});
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [allowOverlap, setAllowOverlap] = useState(false);
   const [reloading, setReloading] = useState(false);
+  // After a Reload: the start someone else saved, when the person had typed their own (theirs is what Save sends).
+  const [savedStart, setSavedStart] = useState<string | undefined>(undefined);
   const dayRef = useRef<HTMLInputElement>(null);
   const timeRef = useRef<HTMLInputElement>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
   const userIdRef = useRef<HTMLSelectElement>(null);
-  const set = <K extends keyof typeof values>(key: K, value: (typeof values)[K]) => {
+  const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
     setValues((current) => ({ ...current, [key]: value }));
   };
 
@@ -101,7 +123,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const personName = (id: string) =>
     listed.find((p) => same(p.userId, id))?.displayName ?? (same(id, appointment?.userId) ? (appointment?.userDisplayName ?? undefined) : undefined);
   const moved = original !== undefined && (values.day !== original.day || values.time !== original.time);
-  const lengths: number[] = appointmentLengths.includes(openedLength as (typeof appointmentLengths)[number]) ? [...appointmentLengths] : [...appointmentLengths, openedLength].sort((a, b) => a - b);
+  const lengths: number[] = [...new Set([...appointmentLengths, baseline.length, values.length])].sort((a, b) => a - b);
 
   const reload = () =>
     runOnce(async () => {
@@ -114,6 +136,22 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
           setRefusal({ title: words.cannotChange, final: true });
           return;
         }
+        // C1: the fresh row becomes the baseline. A field the person never changed takes what is saved now (someone else's move,
+        // person or notes is kept, never reverted); only what they changed themselves stays as typed.
+        const freshOriginal = originalOf(fresh, zone);
+        const freshValues = formValuesOf(fresh, freshOriginal, baseline.day);
+        setValues((typed) => {
+          const next = { ...freshValues };
+          for (const key of Object.keys(typed) as (keyof FormValues)[]) {
+            if (typed[key] !== baseline[key]) Object.assign(next, { [key]: typed[key] });
+          }
+          return next;
+        });
+        const typedStart = values.day !== baseline.day || values.time !== baseline.time;
+        const startMoved = freshValues.day !== baseline.day || freshValues.time !== baseline.time;
+        setSavedStart(typedStart && startMoved ? `${formatDayLong(freshValues.day)}, ${formatTimeOfDay(freshValues.time)}` : undefined);
+        setBaseline(freshValues);
+        setOriginal(freshOriginal);
         setAppointment(fresh);
         setRefusal(undefined);
       } catch (error) {
@@ -171,8 +209,8 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
         if (isSessionEnded(error)) return;
         setAllowOverlap(false);
         if (isConflict(error, "overlap")) {
-          const name = userId === "" ? "" : (personName(userId) ?? crmWords.myDay.customerWithNoName);
-          setRefusal({ title: words.overlap(name), line: canOverride ? undefined : words.overlapNext, overlap: true });
+          const name = userId === "" ? undefined : personName(userId);
+          setRefusal({ title: name === undefined ? words.overlapSomeone : words.overlap(name), line: canOverride ? undefined : words.overlapNext, overlap: true });
           return;
         }
         if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
@@ -196,7 +234,10 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
           if ("scheduledEnd" in error.fieldErrors || "scheduledStart" in error.fieldErrors) found.time = words.wholeTime;
           if (Object.keys(found).length > 0) {
             setErrors(found);
-            if (found.userId !== undefined) userIdRef.current?.focus();
+            // The first field in error, in the form's order (m5).
+            if (found.time !== undefined) timeRef.current?.focus();
+            else if (found.userId !== undefined) userIdRef.current?.focus();
+            else notesRef.current?.focus();
             return;
           }
         }
@@ -214,7 +255,7 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
   const echoTime = values.time === "" ? "" : zone === viewerZone ? formatTimeOfDay(values.time) : workspaceWords.tasks.zoneEcho(formatTimeOfDay(values.time), zoneName(zone));
   const busy = write.isPending || reloading;
   const final = refusal?.final === true;
-  const current = appointment?.userId == null ? undefined : { id: appointment.userId, name: appointment.userDisplayName ?? "Name unavailable" };
+  const current = appointment?.userId == null ? undefined : { id: appointment.userId, name: appointment.userDisplayName ?? words.nameUnavailable };
 
   return (
     <Dialog
@@ -339,7 +380,10 @@ export function BookAppointmentDialog({ storeId, customerId, zone, appointment: 
                 {values.type === "Sales" && <p className={styles.line}>{words.salesStage(storeName)}</p>}
               </>
             ) : (
-              moved && <p className={styles.line}>{words.newReminder}</p>
+              <>
+                {savedStart !== undefined && <p className={styles.line}>{words.savedStart(savedStart)}</p>}
+                {moved && <p className={styles.line}>{words.newReminder}</p>}
+              </>
             )}
           </>
         )}
@@ -365,12 +409,12 @@ const asks: Record<Ask, { title: string; text: string; yes: string; variant: "pr
 
 /**
  * What a person may do to a live appointment, as the server's table allows (Scheduled: Confirm, Showed, No-show, Cancel; Confirmed:
- * Showed, No-show, Cancel) and Reschedule; nothing without `appointment.write` at the appointment's own store. Confirm runs at once;
+ * Showed, No-show, Cancel) and Reschedule, with Showed only from the start of the appointment's day and No-show only from its start; nothing without `appointment.write` at the appointment's own store. Confirm runs at once;
  * Showed, No-show and Cancel cannot be undone, so they ask first (Cancel says the customer is not told). Each change sends If-Match from
  * the row's version; one someone else changed first is said by the row, with Reload.
  */
 export function AppointmentStatusActions({ appointment, zone, focusAfter }: AppointmentStatusActionsProps) {
-  const { can } = useCrmArea();
+  const { can, now } = useCrmArea();
   const change = useChangeAppointmentStatus();
   const queryClient = useQueryClient();
   const auth = useAuth();
@@ -387,6 +431,15 @@ export function AppointmentStatusActions({ appointment, zone, focusAfter }: Appo
   if (!can("appointment.write", appointment.rooftopId)) return null;
   // Once the appointment is no longer live nothing is offered; a dialog still open for the change that ended it closes from here.
   const offered = live(appointment.status);
+  // m1: No-show only once the appointment has started; Showed from the start of its day on the store's clock (an early arrival).
+  const at = now().getTime();
+  const startDay = storeDayAndTime(appointment.scheduledStart, zone)?.day;
+  const dayStart = startDay === undefined ? Number.NaN : Date.parse(storeDayRange(startDay, zone).from);
+  const timely: Record<Ask, boolean> = {
+    Showed: at >= dayStart,
+    NoShow: at >= Date.parse(appointment.scheduledStart),
+    Cancelled: true,
+  };
 
   const reload = () =>
     runOnce(async () => {
@@ -473,7 +526,7 @@ export function AppointmentStatusActions({ appointment, zone, focusAfter }: Appo
         >
           {words.reschedule}
         </Button>
-        {(["Showed", "NoShow", "Cancelled"] as const).map((status) => (
+        {(["Showed", "NoShow", "Cancelled"] as const).filter((status) => timely[status]).map((status) => (
           <Button
             key={status}
             variant="secondary"

@@ -310,7 +310,7 @@ function ChangeTaskDialog({ task: opened, onClose, returnFocusTo, completing }: 
         }
         if (isUnclearOutcome(error)) {
           void queryClient.invalidateQueries({ queryKey: crmKeys.taskLists() });
-          setRefusal({ title: words.unclear.title, line: words.unclear.next });
+          setRefusal({ title: words.unclear.title, line: words.unclearChange });
           return;
         }
         if (mayBeAccessChange(error)) void auth.refresh();

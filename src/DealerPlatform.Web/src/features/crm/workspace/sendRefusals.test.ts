@@ -103,6 +103,9 @@ describe("refusalFor", () => {
     ["a 502 even with the API's problem type", new ApiError(502, "Bad gateway.", { type: problemType("internal-error") })],
     ["a 504", new ApiError(504, "Gateway timeout.")],
     ["a 503 that is not the API's own", new ApiError(503, "Unavailable.")],
+    ["the API's own 500 server-error (it may come after the work was saved)", new ApiError(500, "Something went wrong on our side.", { type: problemType("server-error") })],
+    ["a 503 of another API type", new ApiError(503, "Unavailable.", { type: problemType("server-error") })],
+    ["a 507", new ApiError(507, "Insufficient storage.")],
   ])("%s_says_we_could_not_tell", (_name, error) => {
     expect(refusalFor(error, text)).toEqual({
       title: "We could not tell whether this was sent.",
@@ -110,11 +113,11 @@ describe("refusalFor", () => {
     });
   });
 
-  it("the_API_s_own_503_and_500_keep_their_words", () => {
+  it("only_the_API_s_own_503_service_unavailable_and_4xx_keep_their_words", () => {
     expect(refusalFor(new ApiError(503, "Busy.", { type: problemType("service-unavailable") }), text)).toEqual({
       title: "It was not sent.",
       next: "DealerDynamo is busy. Try again in a minute.",
     });
-    expect(refusalFor(new ApiError(500, "Something went wrong on our side.", { type: problemType("internal-error") }), text).title).toBe("It was not sent.");
+    expect(refusalFor(new ApiError(429, "Too many requests.", { type: problemType("rate-limited") }), text).title).toBe("It was not sent.");
   });
 });
