@@ -39,13 +39,16 @@ recovery codes**, ask another administrator of your dealership to reset your two
 other administrator can, contact DealerDynamo: they can reset it for you. There is no way to do it yourself. After a reset you sign in
 with your usual password and set up your authenticator app again, as on your first sign-in, with new recovery codes.
 
-Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the eight pages and
-"Chat" (see "Chat" below). "Sign out" is at the bottom of the menu.
+Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the eight pages,
+"CRM" and "Chat" (see "Chat" below). "Sign out" is at the bottom of the menu.
 
-Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers,
-sales managers and salespeople) land on Chat instead. If DealerDynamo adds a store, you need the administrator role at the new store too before the
+Only an administrator of every one of your stores can open the area. Other users of your dealership land elsewhere: people who work
+leads (for example general managers, sales managers and salespeople) on "My day" in the CRM, and everyone else on Chat. If DealerDynamo adds a store, you need the administrator role at the new store too before the
 area opens for you again; ask DealerDynamo. If you lose the administrator role while you are using the area, you are taken to Chat,
 which says once that your administrator rights were changed; after that you simply land on Chat when you sign in.
+
+How your people work leads and customers in the CRM, and what each role can do there, is in
+[Your CRM: a guide for salespeople and managers](crm-daily-work.md).
 
 ---
 
@@ -203,7 +206,7 @@ change, deactivate or reactivate anyone, reset anyone's two-factor, or send an i
 ## Chat
 
 "Chat" in your menu opens your dealership's chat. Beside it, a number shows how many messages you have not read yet. In chat, the menu
-has **Colleagues**, **DealerDynamo support** and **Administration**, which takes you back to your administration area.
+has **Colleagues**, **DealerDynamo support**, **CRM** and **Administration**, which takes you back to your administration area.
 
 **Colleagues.** Everyone else at your dealership, with whether they are Online, Away or Offline, and a count of messages from them you
 have not read. Choose a person to chat with them, one to one; only the two of you see that conversation in DealerDynamo. Conversations between

@@ -14,7 +14,7 @@ Dealer Dynamo is under active development and is not yet ready for production us
 
 | Product | Database model | Business logic and API | User interface |
 |---|---|---|---|
-| CRM | Done | Done | Not started (the staff console below is separate from the CRM's own screens) |
+| CRM | Done | Done | Daily work screens built; showroom, manager set-up and marketing screens not started |
 | Dealer Websites | Done | Not started | Not started |
 | DMS | Done | Not started | Not started |
 
@@ -33,6 +33,8 @@ User management (December 2026 plan) is built: on a "People" page in their admin
 Account recovery (December 2026 plan) is built: a dealership's administrator can reset a colleague's two-factor sign-in from the colleague's page (their authenticator and recovery codes stop working, they are signed out within a minute, and at their next sign-in they enter their password and set up a new authenticator; the password is unchanged). On a dealer's page in the staff console, "People and access" lists the dealer's people by name and lets staff invite a new administrator, make an active person an administrator, reset the two-factor of anyone who has joined, and send an administrator's invitation again, so a dealership whose only administrator is gone or locked out can be helped without a database change. Inviting, making an administrator and resetting two-factor each need a reason, kept in DealerDynamo's own records with the staff account that acted; sending an invitation again asks for none. A new administrator gets an invitation email with a 7-day link; a person made an administrator, and a person whose two-factor is reset, gets a security notice with no link. The dealer's History shows staff changes as "DealerDynamo staff", never the reason or the staff member, and two-factor resets are limited to 10 an hour per dealership. None of it works while staff view as the dealer. It has API, unit and accessibility tests and end-to-end tests against the local stack. See "People" in the [dealer administration guide](docs/operations/dealer-admin.md), "People and access" in the [staff console guide](docs/operations/staff-console.md) and section 4.1 of the [staff guide to dealer accounts](docs/operations/admin-console.md).
 
 People data encryption (December 2026 plan) is built: the names and email addresses of a dealership's people are stored only encrypted, under that dealership's own key, with a keyed fingerprint of the address so the database still refuses two people with one address; pending invitations and the change log hold no plain copy, and no log line carries any part of an address. Every screen behaves as before. Existing databases are converted by the migrator in four re-runnable steps, the last of which removes the plain columns for good, needs the key-encryption key and is applied only when the operator passes `--remove-plain-people`. It has migration, API and unit tests and an end-to-end test that searches the whole local database for a test person's name and address after real use and finds none. It has not yet run against Azure SQL Database or a live Key Vault. See the [people data encryption runbook](docs/operations/people-data-encryption.md).
+
+CRM daily work (December 2026 plan) is built: a salesperson or BDC agent who signs in lands on My day (new leads waiting for them, customers waiting for their reply, tasks due today, today's appointments) and works a lead from arrival to a booked appointment without leaving DealerDynamo: leads with filters and entry by hand, a lead page with its status, closing, opportunity stage and assignment, customers with search, details and consent, one history of calls, notes, visits, texts and emails, writing to the customer by text or email with every refusal (no agreement, opted out, quiet hours, bounced address, no sender for the store) explained in plain words, tasks, appointments with overlap checks, and the store dashboard for managers. Lists refresh themselves and toasts appear when a lead is assigned to someone or a customer replies. Two server behaviours changed: a lead entered by hand that routing gives to nobody goes to the person who entered it, and the push for a customer's reply goes to the person whose reply it is. It has server, unit and accessibility tests for every page state and an end-to-end journey against the local stack in Chromium; no message in it reaches Twilio or SendGrid (or a stand-in), and it has not yet run against Azure SQL Database or a live Key Vault. See the [CRM guide for salespeople and managers](docs/operations/crm-daily-work.md) and "As built" in the [CRM daily work design](docs/superpowers/specs/2026-12-18-crm-daily-work-design.md).
 
 ## Stack
 
@@ -146,6 +148,7 @@ It is written to `src/DealerPlatform.Api/obj/DealerPlatform.Api.json`. In the De
 - [SMS and email delivery design](docs/superpowers/specs/2026-12-06-messaging-providers-design.md)
 - [Implementation plans](docs/superpowers/plans/)
 - [Operations guides](docs/operations/)
+- [CRM guide for salespeople and managers](docs/operations/crm-daily-work.md)
 - [Database scripts](src/DealerPlatform.Data/Sql/README.md)
 
 ## Licensing
