@@ -240,20 +240,23 @@ test("the invitation is in the mail folder, Send again voids the first link", as
   await submitInvitation(rileyPage, first.token, newPassword());
   await expect(rileyPage.getByText(/expired or was already used/)).toBeVisible();
 
-  // The latest link works: the colleague sets a password, sets up the authenticator and lands on chat.
+  // The latest link works: the colleague sets a password, sets up the authenticator and lands on My day.
   riley = await acceptInvitationAs(
     rileyPage,
-    { ...colleague, landing: (p) => p.getByRole("heading", { level: 1, name: "Colleagues" }) },
+    { ...colleague, landing: (p) => p.getByRole("heading", { level: 1, name: "My day" }) },
     latest.token,
   );
 });
 
-// The colleague, a Salesperson, is not an administrator: they land on /chat, whose menu has only Colleagues, with the administrator
-// listed. The administrator sees them Active.
-test("the colleague signs in and lands on chat; the administrator sees them Active", async () => {
+// The colleague, a Salesperson, is not an administrator: they land on the CRM area's My day (CRM daily work: a person with lead.read),
+// whose menu has the CRM pages and Chat; Chat lists the administrator. The administrator sees them Active.
+test("the colleague signs in and lands on My day; the administrator sees them Active", async () => {
   await signIn(rileyPage, riley.account);
-  await expect(rileyPage).toHaveURL(/\/chat$/);
-  await expect(rileyPage.getByRole("navigation", { name: "Main menu" }).getByRole("link")).toHaveText(["Colleagues"]);
+  await expect(rileyPage).toHaveURL(/\/crm$/);
+  await expect(rileyPage.getByRole("navigation", { name: "Main menu" }).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat"]);
+  await expectAccessibleAtBothWidths(rileyPage, "the colleague's My day");
+  await rileyPage.getByRole("navigation", { name: "Main menu" }).getByRole("link", { name: "Chat" }).click();
+  await expect(rileyPage.getByRole("heading", { level: 1, name: "Colleagues" })).toBeVisible();
   await expect(colleagueRow(rileyPage, admin.name)).toBeVisible();
   await expectAccessibleAtBothWidths(rileyPage, "the colleague's Colleagues page");
 
