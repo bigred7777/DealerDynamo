@@ -34,6 +34,11 @@ export function MenuLink({ to, end = false, after, children }: { to: string; end
 export interface ConsoleFrameProps {
   /** The product line at the top of the menu (for example "DealerDynamo" and the part of the app). */
   product: ReactNode;
+  /**
+   * Shown between the product line and the menu, such as the CRM area's store selector. Leave it out for none: nothing is rendered
+   * for it (the staff console and the administration area have none).
+   */
+  tools?: ReactNode;
   /** The menu's list items (`<li>`), inside the "Main menu" navigation landmark; null for no menu at all (no empty landmark). */
   menu: ReactNode;
   /** The signed-in person and "Sign out", at the foot of the menu; null for none (staff viewing as a dealer). */
@@ -57,7 +62,7 @@ export interface ConsoleFrameProps {
  * app's first page (a fresh load) focus is left alone, so the skip link is the first Tab stop; after signing in it moves as usual.
  * Pages name themselves with `usePageTitle`.
  */
-export function ConsoleFrame({ product, menu, account, banner, children }: ConsoleFrameProps) {
+export function ConsoleFrame({ product, tools, menu, account, banner, children }: ConsoleFrameProps) {
   const { pathname } = useLocation();
   const titles = useContext(PageTitleContext);
   const mainRef = useRef<HTMLElement>(null);
@@ -97,6 +102,7 @@ export function ConsoleFrame({ product, menu, account, banner, children }: Conso
       )}
       <header className={styles.sidebar}>
         <p className={styles.product}>{product}</p>
+        {tools !== undefined && tools !== null && <div className={styles.tools}>{tools}</div>}
         {menu !== null && (
           <nav aria-label="Main menu">
             <ul className={styles.menu}>{menu}</ul>

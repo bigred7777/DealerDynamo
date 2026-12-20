@@ -119,6 +119,38 @@ describe("feature imports", () => {
     expect(stray).toEqual([]);
   });
 
+  it("The_crm_area_imports_only_itself_shared_app_api_and_ui", () => {
+    // CRM daily work: the area imports no other feature (outside src/features only src/app, src/api and src/ui are reached, which
+    // `strayImports` does not judge); chat comes in through the route table's slot.
+    const crm = read("crm");
+    expect(crm.length).toBeGreaterThan(10);
+    expect(strayImports("crm", within("shared"), crm)).toEqual([]);
+    const outside = crm.flatMap(({ file, source }) =>
+      importsIn(file, source)
+        .map((target) => relative(src, target).split(sep).join("/"))
+        .filter((target) => !/^(features\/(crm|shared)|app|api|ui)(\/|$)/.test(target))
+        .map((target) => `${featurePath(file)} -> ${target}`),
+    );
+    expect(outside).toEqual([]);
+    // The check sees a stray import however it is spelled.
+    const scratch = [{ file: join(features, "crm", "area", "Scratch.tsx"), source: 'import { x } from "../../shared/../chat/dealer/AdminChatEntry";' }];
+    expect(strayImports("crm", within("shared"), scratch)).toEqual(["crm/area/Scratch.tsx -> chat/dealer/AdminChatEntry"]);
+  });
+
+  it("Admin_and_chat_import_nothing_from_crm", () => {
+    const fromCrm = (files: { file: string; source: string }[]) =>
+      files.flatMap(({ file, source }) =>
+        importsIn(file, source)
+          .map(featurePath)
+          .filter(within("crm"))
+          .map((target) => `${featurePath(file)} -> ${target}`),
+      );
+    expect(fromCrm([...read("admin"), ...read("chat"), ...read("viewas")])).toEqual([]);
+    expect(read("admin").filter(({ source }) => /\/api\/crm\b/.test(source)).map(({ file }) => featurePath(file))).toEqual([]);
+    const scratch = [{ file: join(features, "admin", "area", "Scratch.tsx"), source: 'import { x } from "../../dealers/../crm/area/CrmEntry";' }];
+    expect(fromCrm(scratch)).toEqual(["admin/area/Scratch.tsx -> crm/area/CrmEntry"]);
+  });
+
   it("Dot_segment_spellings_are_resolved_before_they_are_judged", () => {
     // Scratch sources (never written to disk) with each spelling the lint rule lets through.
     const scratch = (folder: string, imports: string[]) => [

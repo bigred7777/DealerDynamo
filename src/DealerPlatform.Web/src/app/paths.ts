@@ -90,6 +90,17 @@ export const routePatterns = {
   /** Inside the area (both trees), relative to it: inviting a person and one person's page (user management Task 5 mounts them). */
   adminInvitePerson: "people/invite",
   adminPerson: "people/:userId",
+  /** The CRM area (CRM daily work Task 7); its pages are the children below, relative to it. */
+  crm: "/crm",
+  crmLeads: "leads",
+  crmNewLead: "leads/new",
+  crmLead: "leads/:leadId",
+  crmCustomers: "customers",
+  crmNewCustomer: "customers/new",
+  crmCustomer: "customers/:customerId",
+  crmTasks: "tasks",
+  crmAppointments: "appointments",
+  crmDashboard: "dashboard",
 } as const;
 
 const dealerPath = (tenantId: string) => `/dealers/${encodeURIComponent(tenantId)}`;
@@ -165,6 +176,22 @@ export const paths = {
     colleague: (userId: string) => `/chat/colleagues/${encodeURIComponent(userId)}`,
     support: "/chat/support",
   },
+  /**
+   * The CRM area (CRM daily work Task 7; design 5.1): My day at its root, then the lists and one record's page. Records are addressed by
+   * id only (encoded): never a name, an address, a number or a search text.
+   */
+  crm: {
+    home: "/crm",
+    leads: "/crm/leads",
+    newLead: "/crm/leads/new",
+    lead: (leadId: string) => `/crm/leads/${encodeURIComponent(leadId)}`,
+    customers: "/crm/customers",
+    newCustomer: "/crm/customers/new",
+    customer: (customerId: string) => `/crm/customers/${encodeURIComponent(customerId)}`,
+    tasks: "/crm/tasks",
+    appointments: "/crm/appointments",
+    dashboard: "/crm/dashboard",
+  },
 } as const;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -176,5 +203,10 @@ export function isTenantId(value: string | undefined): value is string {
 
 /** Whether a route's `:userId` is a user id (a UUID), as `isTenantId`. */
 export function isUserId(value: string | undefined): value is string {
+  return value !== undefined && uuid.test(value);
+}
+
+/** Whether a route's record id (`:leadId`, `:customerId`, ...) is a record id (a UUID), as `isTenantId`. */
+export function isRecordId(value: string | undefined): value is string {
   return value !== undefined && uuid.test(value);
 }

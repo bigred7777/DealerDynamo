@@ -1,0 +1,16 @@
+/* The CRM area's own pieces of the frame: the store selector's label (on the dark menu) and the page header with its lines. */
+.storeLabel {
+  font-weight: var(--font-weight-semibold);
+}
+
+.pageHeader {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zoneLine {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}

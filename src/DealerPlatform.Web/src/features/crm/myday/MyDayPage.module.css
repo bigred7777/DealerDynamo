@@ -1,0 +1,94 @@
+/* My day: the store and day under the h1, then the lists as cards, two across at 1280 px and one at 1024 px. */
+.subline {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+.sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-divider);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.target {
+  font-weight: var(--font-weight-semibold);
+}
+
+a.target {
+  color: var(--color-link);
+}
+
+a.target:hover {
+  color: var(--color-link-hover);
+}
+
+.details {
+  color: var(--color-text-muted);
+}
+
+.when {
+  color: var(--color-text);
+}
+
+.overdue {
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+}
+
+.empty,
+.note {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--font-size-md);
+  color: var(--color-text-muted);
+}

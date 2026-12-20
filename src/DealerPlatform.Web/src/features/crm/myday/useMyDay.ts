@@ -1,0 +1,43 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { readApi } from "../../../api/client";
+import { toApiError } from "../../../api/problem";
+import { useAuth } from "../../../app/useAuth";
+import { useCrmArea } from "../area/useCrmArea";
+import { crmKeys } from "../crmKeys";
+import { mayBeAccessChange } from "../crmProblems";
+
+/** How long a My day answer counts as fresh: focus and remounts within it read nothing (the store's waiting list is a heavy read). */
+export const myDayStaleMs = 30_000;
+
+/**
+ * My day at the selected store (`GET /api/crm/my-day`, design 5.2 screen 1). One read per store, kept fresh for 30 seconds; read again
+ * when the window regains focus after that, or on "Try again". Nothing here reads on a timer or on a push (Task 9 adds pushes, through
+ * a debounce). A refusal that may mean the person's stores or permissions changed (403, 404) re-reads `/api/me` once, so the guard and
+ * the store check can act on it.
+ */
+export function useMyDay() {
+  const { store, can } = useCrmArea();
+  const auth = useAuth();
+  const storeId = store.rooftopId;
+  const query = useQuery({
+    queryKey: crmKeys.myDay(storeId),
+    queryFn: async ({ signal }) => {
+      const { data, error, response } = await readApi.GET("/api/crm/my-day", { params: { query: { rooftopId: storeId } }, signal });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+    enabled: can("lead.read"),
+    staleTime: myDayStaleMs,
+  });
+
+  const rechecked = useRef(false);
+  const refusal = query.error;
+  useEffect(() => {
+    if (rechecked.current || !mayBeAccessChange(refusal)) return;
+    rechecked.current = true;
+    void auth.refresh();
+  }, [refusal, auth]);
+
+  return query;
+}

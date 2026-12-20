@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { adminAccessLostText, adminAccessLostTitle, readAdminAccessLost } from "../../../app/adminAccessNotice";
 import { ConsoleFrame, MenuLink } from "../../../app/ConsoleFrame";
+import { crmAccessOf } from "../../../app/crmAccess";
 import { SignOutButton } from "../../../app/guardViews";
 import { paths } from "../../../app/paths";
 import shellStyles from "../../../app/Shell.module.css";
@@ -76,7 +77,8 @@ function useArrivals(
 
 /**
  * The dealership's chat area (`/chat`, chat plan Task 8; design 5.1), on the app's `ConsoleFrame`: the dealership's name and "Chat";
- * the menu (Colleagues, DealerDynamo support only with `chat.support` as the unread summary says, Administration for administrators),
+ * the menu (Colleagues, DealerDynamo support only with `chat.support` as the unread summary says, CRM for a person with CRM access,
+ * Administration for administrators),
  * each with its unread count; the signed-in person and "Sign out"; and the page.
  *
  * - Counts leave out the conversation on screen (its messages are being read; counting them would show a blip until the read marker
@@ -142,6 +144,11 @@ export function ChatShell() {
               <MenuLink to={paths.chat.support} after={open !== "support" && supportUnread > 0 ? <UnreadCount count={supportUnread} /> : undefined}>
                 {dealerWords.support}
               </MenuLink>
+            </li>
+          )}
+          {user !== undefined && crmAccessOf(user) !== "none" && (
+            <li>
+              <MenuLink to={paths.crm.home}>{dealerWords.crm}</MenuLink>
             </li>
           )}
           {user?.isTenantAdmin === true && (

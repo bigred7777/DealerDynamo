@@ -3,7 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router";
 import { adminAccessLostState } from "./adminAccessNotice";
 import { signedInAccount } from "./authContext";
 import { AccessDeniedPage, LoadingPage, UnavailablePage } from "./guardViews";
-import { rememberGuardedPath, roleHome, roleOf, type AppRole, type SignedInRole } from "./returnPath";
+import { homeFor, rememberGuardedPath, roleOf, type AppRole, type SignedInRole } from "./returnPath";
 import { useAuth } from "./useAuth";
 import { paths } from "./paths";
 
@@ -27,11 +27,11 @@ const rememberedAs: Readonly<Record<AppRole, SignedInRole>> = { staff: "staff", 
 
 /**
  * Shows `children` only to an account of a part of the app it admits (`needs`, one or more `AppRole`s); see `RequireStaff`. Anyone
- * else signed in goes to their own start page. The decision uses only what the role check already returned, so nothing of the page
+ * else signed in goes to their own start page (`homeFor`). The decision uses only what the role check already returned, so nothing of the page
  * renders or asks for anything first.
  *
  * For the dealer area (`needs` only "dealerAdmin") it also remembers whom it let in: if that same user is later no longer an
- * administrator (the area found out and re-read `/api/me`), they go to their start page (`/chat`) with `adminAccessLostState`, which
+ * administrator (the area found out and re-read `/api/me`), they go to chat (`/chat`) with `adminAccessLostState`, which
  * says so there. Someone who never had the right gets no such notice.
  */
 function RequireRole({ needs: admits, children }: { needs: AppRole | readonly AppRole[]; children: ReactNode }) {
@@ -54,7 +54,8 @@ function RequireRole({ needs: admits, children }: { needs: AppRole | readonly Ap
       return children;
     }
     const lostRight = adminOnly && role === "dealerUser" && admittedUser === account.id;
-    return <Navigate to={roleHome[role]} replace state={lostRight ? adminAccessLostState : undefined} />;
+    // An administrator whose right was removed meanwhile goes to chat, where the notice is said; anyone else to their start page.
+    return lostRight ? <Navigate to={paths.chat.home} replace state={adminAccessLostState} /> : <Navigate to={homeFor(account)} replace />;
   }
   switch (auth.signedOutReason) {
     case "enrollmentRequired":
@@ -90,9 +91,28 @@ const dealershipRoles: readonly AppRole[] = ["dealerAdmin", "dealerUser"];
 
 /**
  * The guard for the dealer administration area (`/admin/...`): a dealership user who is their dealer's administrator
- * (`isTenantAdmin`). Any other dealership user goes to `/chat` (nothing of the area renders and no area request is made), staff
- * to `/dealers`.
+ * (`isTenantAdmin`). Any other dealership user goes to their start page (nothing of the area renders and no area request is made),
+ * staff to `/dealers`.
  */
 export function RequireDealerAdmin({ children }: { children: ReactNode }) {
   return <RequireRole needs="dealerAdmin">{children}</RequireRole>;
+}
+
+/**
+ * The guard for the CRM area (`/crm/...`, CRM daily work design 5.1), inside `RequireDealershipUser`: a dealership user, administrator
+ * or not, who holds `lead.read` or `customer.read` at some store. Anyone else signed in goes to their start page (nothing of the area
+ * renders and no CRM request is made); staff, also while viewing as a dealer, to `/dealers`. It follows the role check: when `/api/me`
+ * is read again and the person no longer has CRM access, they leave the area.
+ */
+export function RequireCrmUser({ children }: { children: ReactNode }) {
+  const auth = useAuth();
+  const account = signedInAccount(auth);
+  if (account === undefined || auth.state === "loading" || auth.endingSession === true) {
+    // The outer guard decides what a visitor who is not signed in sees.
+    return <LoadingPage />;
+  }
+  if (account.role !== "dealerUser" || (account.crm ?? "none") === "none") {
+    return <Navigate to={homeFor(account)} replace />;
+  }
+  return children;
 }

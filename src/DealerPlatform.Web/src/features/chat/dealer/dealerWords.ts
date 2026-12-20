@@ -7,6 +7,7 @@ export const dealerWords = {
   yourDealership: "Your dealership",
   colleagues: "Colleagues",
   support: "DealerDynamo support",
+  crm: "CRM",
   administration: "Administration",
   adminChat: "Chat",
   signedInAs: "Signed in as",

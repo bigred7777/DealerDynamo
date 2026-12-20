@@ -21,6 +21,10 @@ import { DirectPage } from "../features/chat/dealer/DirectPage";
 import { SupportPage } from "../features/chat/dealer/SupportPage";
 import { DealerChatPage } from "../features/chat/staff/DealerChatPage";
 import { InboxPage } from "../features/chat/staff/InboxPage";
+import { CrmAreaProvider } from "../features/crm/area/CrmAreaProvider";
+import { CrmEntry } from "../features/crm/area/CrmEntry";
+import { CrmHome } from "../features/crm/area/CrmHome";
+import { CrmShell } from "../features/crm/area/CrmShell";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -39,7 +43,7 @@ import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
 import { NotFoundPage } from "./NotFoundPage";
 import { adminPages, routePatterns, type AdminPage } from "./paths";
-import { RequireDealerAdmin, RequireDealershipUser, RequireStaff } from "./RequireStaff";
+import { RequireCrmUser, RequireDealerAdmin, RequireDealershipUser, RequireStaff } from "./RequireStaff";
 import { DealerHomeRedirect } from "./RequireTenantId";
 import { Shell } from "./Shell";
 
@@ -106,6 +110,30 @@ export const chatAreaRoutes: RouteObject[] = [
 ];
 
 /**
+ * The CRM area (`/crm`, CRM daily work Task 7): My day at its root for a person with `lead.read` at the selected store (`CrmHome` sends
+ * anyone else on to Customers or Tasks), and a not-found page inside the area for any other address. Later tasks add Leads,
+ * Customers, Tasks, Appointments and the Dashboard here, at `routePatterns.crm*`.
+ */
+export const crmAreaRoutes: RouteObject[] = [
+  { index: true, element: <CrmHome /> },
+  { path: "*", element: <NotFoundPage /> },
+];
+
+/**
+ * The CRM area's element: its guard, its state (store, clock, zones) and its shell, with the way into chat. Tests pass a fixed clock and
+ * viewer zone (`src/test/crmArea.tsx`).
+ */
+export function crmAreaElement(options: { now?: () => Date; viewerZone?: string } = {}): ReactNode {
+  return (
+    <RequireCrmUser>
+      <CrmAreaProvider {...options}>
+        <CrmShell chatEntry={<AdminChatEntry />} />
+      </CrmAreaProvider>
+    </RequireCrmUser>
+  );
+}
+
+/**
  * The app's route table, rendered by `AppRoutes` (App.tsx) with `useRoutes` inside `AuthProvider`. A plain array. No path may end
  * in a segment with a dot (the server treats those as files), and none may start with a server-owned segment (`/api`, `/ops`, ...).
  * The sign-in and account pages are listed in `isAuthPath` (returnPath.ts), which keeps them out of return paths.
@@ -124,7 +152,7 @@ export const routes: RouteObject[] = [
   // The old start page of dealership users: each person to their own start page now.
   { path: routePatterns.welcome, element: <HomeRedirect /> },
   {
-    // Both dealership areas (chat plan Task 8), under one layout that keeps the user's status and the unread counts live across them.
+    // The dealership areas (chat, CRM and administration), under one layout that keeps the user's status and the unread counts live across them.
     element: (
       <RequireDealershipUser>
         <DealershipLayout />
@@ -132,12 +160,13 @@ export const routes: RouteObject[] = [
     ),
     children: [
       { path: routePatterns.chat, element: <ChatShell />, children: chatAreaRoutes },
+      { path: routePatterns.crm, element: crmAreaElement(), children: crmAreaRoutes },
       {
         path: routePatterns.admin,
         element: (
           <RequireDealerAdmin>
             <DealerAdminProvider>
-              <AdminShell chatEntry={<AdminChatEntry />} />
+              <AdminShell crmEntry={<CrmEntry />} chatEntry={<AdminChatEntry />} />
             </DealerAdminProvider>
           </RequireDealerAdmin>
         ),

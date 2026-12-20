@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { paths, routePatterns } from "./paths";
+import { isRecordId, paths, routePatterns } from "./paths";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const store = "00000000-0000-4000-9000-000000000002";
@@ -29,5 +29,23 @@ describe("paths", () => {
     for (const path of [paths.staffChat.inbox, paths.staffChat.dealer(id)]) {
       expect(serverSegments).not.toContain(path.split("/")[1]);
     }
+  });
+
+  it("Crm_paths_address_records_by_encoded_id_only", () => {
+    expect(paths.crm.home).toBe("/crm");
+    expect(paths.crm.leads).toBe("/crm/leads");
+    expect(paths.crm.newLead).toBe("/crm/leads/new");
+    expect(paths.crm.lead(id)).toBe(`/crm/leads/${id}`);
+    expect(paths.crm.lead("a/b")).toBe("/crm/leads/a%2Fb");
+    expect(paths.crm.customers).toBe("/crm/customers");
+    expect(paths.crm.newCustomer).toBe("/crm/customers/new");
+    expect(paths.crm.customer(id)).toBe(`/crm/customers/${id}`);
+    expect(paths.crm.tasks).toBe("/crm/tasks");
+    expect(paths.crm.appointments).toBe("/crm/appointments");
+    expect(paths.crm.dashboard).toBe("/crm/dashboard");
+    expect(routePatterns.crm).toBe("/crm");
+    expect(isRecordId(id)).toBe(true);
+    expect(isRecordId("new")).toBe(false);
+    expect(isRecordId(undefined)).toBe(false);
   });
 });

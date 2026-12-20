@@ -1,0 +1,35 @@
+import { createContext } from "react";
+import type { MeResponse } from "../../../app/authContext";
+import type { MeRooftop } from "../crmTypes";
+
+/**
+ * What every CRM screen knows about who is working and where (design 5.1, 7, 8): the person (`/api/me`), the selected store and the
+ * stores they may choose from, their permissions per store, the injected clock and the time zones.
+ */
+export interface CrmAreaValue {
+  me: MeResponse;
+  /** The selected store: My day, Leads, Appointments and the Dashboard work in it; on a customer page it is the store acted for. */
+  store: MeRooftop;
+  /** The stores the person may choose from (`lead.read` or `customer.read` there), by name. One store: no selector. */
+  stores: MeRooftop[];
+  /** Chooses the store (kept for the session); an id that is not one of `stores` is ignored. */
+  setStore: (id: string) => void;
+  /** Whether the person holds `code` at `rooftopId` (default: the selected store). Controls are shown only when this says yes. */
+  can: (code: string, rooftopId?: string) => boolean;
+  /** Whether the person holds `code` at any store (Customers, Tasks). */
+  canAnywhere: (code: string) => boolean;
+  /** The clock: read the time only from here. */
+  now: () => Date;
+  /** The zone times are shown in: the store's own, or the viewer's when the store has none (or one this browser does not know). */
+  storeZone: string;
+  /** Whether the selected store has a time zone this browser knows. */
+  storeHasZone: boolean;
+  /** The viewer's own zone. */
+  viewerZone: string;
+  /** Set once when the kept store stopped being the person's while they worked: the store now shown instead. */
+  storeLostFor: string | undefined;
+  /** Clears `storeLostFor` (the shell does, when the person moves on). */
+  dismissStoreLost: () => void;
+}
+
+export const CrmAreaContext = createContext<CrmAreaValue | undefined>(undefined);
