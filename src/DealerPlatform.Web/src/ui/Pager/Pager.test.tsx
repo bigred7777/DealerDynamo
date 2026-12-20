@@ -84,6 +84,70 @@ describe("Pager", () => {
     expect(next()).toHaveFocus();
   });
 
+  it("Drops_a_pending_hand_off_when_the_page_arrives_not_at_an_end", async () => {
+    const user = userEvent.setup();
+    const onPage = vi.fn();
+    const list = (page: number, total: number) => (
+      <>
+        <input aria-label="Test filter" />
+        <Pager {...base} page={page} total={total} onPage={onPage} />
+      </>
+    );
+    const { rerender } = render(list(4, 112));
+    // Next on page 4 of 5; rows arrive meanwhile, so page 5 is not the last page after all.
+    await user.click(next());
+    rerender(list(5, 130));
+    const filter = screen.getByRole("textbox", { name: "Test filter" });
+    await user.click(filter);
+    // Later a re-read removes rows and page 5 becomes the last page: focus stays where the person is.
+    rerender(list(5, 112));
+    expect(filter).toHaveFocus();
+  });
+
+  it("Moves_focus_to_the_given_place_when_it_goes_while_holding_focus", async () => {
+    const user = userEvent.setup();
+    const list = (total: number) => (
+      <main>
+        <h2 tabIndex={-1}>Test list</h2>
+        <Pager {...base} total={total} focusWhenGone={() => screen.getByRole("heading", { name: "Test list" })} />
+      </main>
+    );
+    const { rerender } = render(list(112));
+    await user.click(next());
+    expect(next()).toHaveFocus();
+    rerender(list(25));
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Test list" })).toHaveFocus();
+  });
+
+  it("Moves_focus_to_main_when_it_goes_while_holding_focus_and_no_place_is_given", async () => {
+    const user = userEvent.setup();
+    const { rerender, unmount } = render(
+      <main>
+        <Pager {...base} />
+      </main>,
+    );
+    await user.click(previous());
+    rerender(<main>{null}</main>);
+    expect(screen.getByRole("main")).toHaveFocus();
+    unmount();
+  });
+
+  it("Leaves_focus_alone_when_it_goes_while_focus_is_elsewhere", async () => {
+    const user = userEvent.setup();
+    const list = (total: number) => (
+      <main>
+        <input aria-label="Test filter" />
+        <Pager {...base} total={total} />
+      </main>
+    );
+    const { rerender } = render(list(112));
+    await user.click(next());
+    await user.click(screen.getByRole("textbox", { name: "Test filter" }));
+    rerender(list(25));
+    expect(screen.getByRole("textbox", { name: "Test filter" })).toHaveFocus();
+  });
+
   it("Changes_the_status_words_in_the_same_region", () => {
     const { rerender } = render(<Pager {...base} />);
     const status = screen.getByRole("status");

@@ -34,10 +34,19 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
   // The store last shown: if it disappears from /api/me, the person is told.
   const [shown, setShown] = useState<string | undefined>(undefined);
   const [storeLostFor, setStoreLostFor] = useState<string | undefined>(undefined);
+  // The person this state belongs to. When the signed-in account changes in place (a check found someone else), nothing of the
+  // previous person's choice carries over: start again from the new person's own kept store.
+  const [forUser, setForUser] = useState(userId);
+  if (forUser !== userId) {
+    setForUser(userId);
+    setWanted(userId === undefined ? undefined : readStoreChoice(userId));
+    setShown(undefined);
+    setStoreLostFor(undefined);
+  }
   const store = me === undefined ? undefined : chooseStore(me, wanted);
 
   // Following /api/me during render (the accepted pattern): settle the choice on the store actually shown.
-  if (store !== undefined) {
+  if (store !== undefined && forUser === userId) {
     if (shown !== undefined && same(shown, wanted) && !same(store.rooftopId, wanted)) {
       setStoreLostFor(store.name);
     }

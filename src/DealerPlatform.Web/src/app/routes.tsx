@@ -25,7 +25,7 @@ import { CrmAreaProvider } from "../features/crm/area/CrmAreaProvider";
 import { CrmEntry } from "../features/crm/area/CrmEntry";
 import { CrmHome } from "../features/crm/area/CrmHome";
 import { CrmPageGuard } from "../features/crm/area/CrmPageGuard";
-import type { CrmPageName } from "../features/crm/area/crmPages";
+import { crmPageRules, type CrmPageName } from "../features/crm/area/crmPages";
 import { CrmShell } from "../features/crm/area/CrmShell";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
@@ -114,7 +114,10 @@ export const chatAreaRoutes: RouteObject[] = [
 /** The routes of each CRM page below its guard, by page (`crmPageRules`). My day is the area's root, decided by `CrmHome`. */
 export type CrmPageRoutes = Partial<Record<Exclude<CrmPageName, "myDay">, RouteObject[]>>;
 
-const guardedCrmPages = ["leads", "customers", "tasks", "appointments", "dashboard"] as const satisfies readonly Exclude<CrmPageName, "myDay">[];
+/** Every page with a rule except My day (the area's root, decided by `CrmHome`): a rule added to `crmPageRules` is guarded at once. */
+const guardedCrmPages = (Object.keys(crmPageRules) as CrmPageName[]).filter(
+  (page): page is Exclude<CrmPageName, "myDay"> => page !== "myDay",
+);
 
 /**
  * The CRM area's routes (`/crm`): My day at its root for a person with `lead.read` at the selected store (`CrmHome` sends anyone else
@@ -130,8 +133,10 @@ export function crmAreaRoutesWith(pages: CrmPageRoutes): RouteObject[] {
 }
 
 /**
- * The app's CRM pages. Screen tasks add their routes under their page, for example
- * `leads: [{ path: routePatterns.crmLeads, element: <LeadsPage /> }, { path: routePatterns.crmLead, element: <LeadPage /> }]`.
+ * The app's CRM pages. Screen tasks add their routes under their page's rule, for example
+ * `leads: [{ path: routePatterns.crmLeads, element: <LeadsPage /> }]`, `lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }]`
+ * and `newLead: [{ path: routePatterns.crmNewLead, element: <NewLeadPage /> }]`. A record page shows the area's not-found page itself
+ * when the API answers 404 for its record.
  */
 export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({});
 

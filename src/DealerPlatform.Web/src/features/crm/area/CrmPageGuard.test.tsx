@@ -16,7 +16,11 @@ const pages: CrmPageRoutes = {
   tasks: stand("Tasks", "tasks"),
   appointments: stand("Appointments", "appointments"),
   dashboard: stand("Dashboard", "dashboard"),
+  lead: stand("Lead", "leads/:leadId"),
+  newLead: stand("New lead", "leads/new"),
+  newCustomer: stand("New customer", "customers/new"),
 };
+const aLead = "/crm/leads/7a3c1f52-0d4e-4b8a-9c61-2f5e8d9b0a14";
 
 const harbor = (permissions: string[]) => crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors", permissions });
 const bay = (permissions: string[]) => crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions });
@@ -53,10 +57,18 @@ const visits: Visit[] = [
   { who: "a person working at a customers-only store", stores: workingAtBay, kept: crmStoreIds.bay, path: "/crm/leads", shows: undefined },
   { who: "a person working at a customers-only store", stores: workingAtBay, kept: crmStoreIds.bay, path: "/crm/appointments", shows: undefined },
   { who: "a person working at a customers-only store", stores: workingAtBay, kept: crmStoreIds.bay, path: "/crm/tasks", shows: "Tasks" },
+  // A record page is judged by "anywhere": the lead's own store decides, through the API, never the store selected now.
+  { who: "a person working at a customers-only store", stores: workingAtBay, kept: crmStoreIds.bay, path: aLead, shows: "Lead" },
+  { who: "a customers-only person", stores: customersOnly, path: aLead, shows: undefined },
+  { who: "a lead reader without lead.write", stores: leadReadOnly, path: "/crm/leads/new", shows: undefined },
+  { who: "a salesperson", stores: salesperson, path: "/crm/leads/new", shows: "New lead" },
+  { who: "a customers-only person", stores: customersOnly, path: "/crm/customers/new", shows: undefined },
+  { who: "a salesperson", stores: salesperson, path: "/crm/customers/new", shows: "New customer" },
 ];
 
 describe("CrmPageGuard", () => {
-  it.each(visits)("A direct visit by $who to $path shows $shows", async ({ stores, kept, path, shows }) => {
+  it.each(visits.map((visit) => ({ ...visit, sees: visit.shows === undefined ? "the not-found page" : `the ${visit.shows} page` })))(
+    "A direct visit by $who to $path shows $sees", async ({ stores, kept, path, shows }) => {
     if (kept !== undefined) sessionStorage.setItem(`dd.crm.store.${fakeMe.userId}`, kept);
     const app = renderCrmArea(path, { stores, pages });
     const name = shows === undefined ? "Page not found" : `Test: ${shows} page`;

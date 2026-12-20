@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { useNavigate } from "react-router";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
+import { sessionChannelName } from "../../../app/AuthProvider";
 import { useAuth } from "../../../app/useAuth";
 import { renderCrmArea } from "../../../test/crmArea";
-import { fakeEmail, fakeMe } from "../../../test/fakeAccount";
+import { fakeEmail, fakeMe, fakePassword, fakeTotp } from "../../../test/fakeAccount";
 import { crmStore, crmStoreIds, emptyDay, exampleStore, managerCodes } from "../../../test/fixtures/crm";
 import { appSettled } from "../../../test/settled";
 
@@ -326,5 +327,69 @@ describe("CrmShell", () => {
     await waitFor(() => {
       expect(sessionStorage.getItem(storeKey)).toBeNull();
     });
+  });
+
+  it("A_reload_that_finds_nobody_signed_in_forgets_the_kept_store", async () => {
+    // The session ended while the tab was not running (expired overnight, a restored tab): the first check finds nobody.
+    sessionStorage.setItem(storeKey, harbor.rooftopId);
+    renderCrmArea("/crm", { stores: [harbor, bay], session: "none" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBeNull();
+    });
+    await appSettled();
+  });
+
+  it("Signing_in_again_in_the_same_tab_starts_with_no_kept_store", async () => {
+    const user = userEvent.setup();
+    renderCrmArea("/crm", { stores: [harbor, bay], session: "none" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    // Left behind by an earlier session in this tab.
+    sessionStorage.setItem(storeKey, harbor.rooftopId);
+    await user.type(await screen.findByLabelText(/^Email address/), fakeEmail.dealerUser);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await user.type(await screen.findByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await myDayHeading();
+    expect(storeSelect()).toHaveDisplayValue("Bay Motors");
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBe(bay.rooftopId);
+    });
+    await appSettled();
+  });
+
+  it("Another_tab_signing_in_while_this_one_is_signed_out_forgets_the_kept_store", async () => {
+    const app = renderCrmArea("/crm", { stores: [harbor, bay], session: "none" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    sessionStorage.setItem(storeKey, harbor.rooftopId);
+    app.account.state.session = "full";
+    act(() => {
+      new BroadcastChannel(sessionChannelName).postMessage("started");
+    });
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).not.toBe(harbor.rooftopId);
+    });
+    await appSettled();
+  });
+
+  it("An_account_found_in_place_of_another_does_not_inherit_its_store", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea("/crm", { stores: [harbor, bay], extra: <Refresh /> });
+    await myDayHeading();
+    await user.selectOptions(storeSelect() as HTMLElement, "Harbor Motors");
+    await waitFor(() => {
+      expect(sessionStorage.getItem(storeKey)).toBe(harbor.rooftopId);
+    });
+    // Someone else signed in in this browser: the next check of who is signed in finds them, with the same stores.
+    const other = "00000000-0000-4000-8000-0000000000b2";
+    app.account.state.userId = other;
+    await user.click(screen.getByRole("button", { name: "Test: read who I am again" }));
+    await waitFor(() => {
+      expect(sessionStorage.getItem(`dd.crm.store.${other}`)).toBe(bay.rooftopId);
+    });
+    expect(sessionStorage.getItem(storeKey)).toBeNull();
+    expect(storeSelect()).toHaveDisplayValue("Bay Motors");
+    await appSettled();
   });
 });

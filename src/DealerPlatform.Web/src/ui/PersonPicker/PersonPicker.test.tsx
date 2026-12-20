@@ -113,6 +113,11 @@ describe("PersonPicker", () => {
     expect(picker("Assigned to")).toHaveDisplayValue("Jordan Example");
   });
 
+  it("Does_not_repeat_a_listed_current_person_whose_id_comes_in_another_case", () => {
+    render(<PersonPicker aria-label="Assigned to" people={people} current={{ ...jordan, id: jordan.id.toUpperCase() }} />);
+    expect(optionTexts("Assigned to")).toEqual(["Avery Sample", "Casey Placeholder", "Jordan Example"]);
+  });
+
   it("Lists_people_whose_names_are_unavailable_by_their_ids", async () => {
     const user = userEvent.setup();
     const unavailable = people.map((person) => ({ ...person, name: "Name unavailable" }));

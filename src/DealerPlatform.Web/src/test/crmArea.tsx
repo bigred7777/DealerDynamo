@@ -21,6 +21,8 @@ export interface CrmAreaOptions {
   now?: () => Date;
   /** The viewer's zone. Default "America/New_York" (the zone the tests run in). */
   viewerZone?: string;
+  /** The session at the start: "full" (signed in, the default) or "none" (the sign-in page; sign in with the fake's details). */
+  session?: "full" | "none";
   /** The person is their dealer's administrator. Default false. */
   admin?: boolean;
   /** Rendered beside the app (a location probe, a test-only navigator). */
@@ -42,7 +44,7 @@ export interface CrmAreaResult extends RenderAppResult {
  */
 export function renderCrmArea(route: string, options: CrmAreaOptions = {}): CrmAreaResult {
   const stores = options.stores ?? [exampleStore];
-  const account = fakeAccountServer({ kind: "dealerUser", session: "full", admin: options.admin ?? false, stores });
+  const account = fakeAccountServer({ kind: "dealerUser", session: options.session ?? "full", admin: options.admin ?? false, stores });
   const crm = fakeCrmServer({ ...options.crm, stores });
   server.use(...account.handlers, ...crm.handlers);
   const withArea = withRouteElement(routes, "/crm", crmAreaElement({ now: options.now ?? crmNow, viewerZone: options.viewerZone ?? "America/New_York" }));

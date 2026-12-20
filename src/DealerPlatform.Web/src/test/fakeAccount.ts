@@ -58,9 +58,19 @@ export interface FakeAccountServer {
   /**
    * `locked`: the password step answers 423. `codeLocked`: the code and recovery steps answer 423. `admin`: what `/api/me` says of
    * `isTenantAdmin`. `refused`: `/api/me` answers 403 `tenant-access-denied` (a dealer suspended or a user deactivated meanwhile).
-   * `stores`: the stores `/api/me` lists from now on (a CRM test removes a store or a permission between reads).
+   * `stores`: the stores `/api/me` lists from now on (a CRM test removes a store or a permission between reads). `userId`: the dealership
+   * user `/api/me` names from now on (another person signed in elsewhere in the same browser).
    */
-  state: { session: FakeSession; enrolled: boolean; locked: boolean; codeLocked: boolean; admin: boolean; refused: boolean; stores: MeResponse["rooftops"] };
+  state: {
+    session: FakeSession;
+    enrolled: boolean;
+    locked: boolean;
+    codeLocked: boolean;
+    admin: boolean;
+    refused: boolean;
+    stores: MeResponse["rooftops"];
+    userId: string;
+  };
   /** Every request these handlers answered, in order, with its JSON body (test data only). */
   requests: RecordedRequest[];
 }
@@ -79,12 +89,18 @@ function field(body: unknown, name: string): unknown {
 }
 
 export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId, admin = false, stores }: FakeAccountOptions): FakeAccountServer {
-  const state = { session, enrolled, locked: false, codeLocked: false, admin, refused: false, stores: stores ?? fakeMe.rooftops };
-  const operatorId = accountId ?? fakeOperatorId;
-  const me: MeResponse = {
-    ...fakeMe,
-    ...(accountId === undefined ? {} : { userId: accountId }),
+  const state = {
+    session,
+    enrolled,
+    locked: false,
+    codeLocked: false,
+    admin,
+    refused: false,
+    stores: stores ?? fakeMe.rooftops,
+    userId: accountId ?? fakeMe.userId,
   };
+  const operatorId = accountId ?? fakeOperatorId;
+  const me: MeResponse = fakeMe;
   const requests: RecordedRequest[] = [];
   const record = async (request: Request): Promise<unknown> => {
     const body = request.method === "GET" ? undefined : await bodyOf(request);
@@ -106,7 +122,7 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none", acc
       if (state.session === "restricted") return mfaRequired();
       if (state.session !== "full") return unauthenticated();
       return kind === "dealerUser" && !state.refused
-        ? HttpResponse.json({ ...me, rooftops: state.stores, isTenantAdmin: state.admin } satisfies MeResponse)
+        ? HttpResponse.json({ ...me, userId: state.userId, rooftops: state.stores, isTenantAdmin: state.admin } satisfies MeResponse)
         : problemResponse(403, "tenant-access-denied", "Access denied.");
     }),
     http.post("/api/account/login", async ({ request }) => {

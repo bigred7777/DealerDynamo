@@ -269,6 +269,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (previous !== undefined && nextAccount !== previous && !unknown) {
         endSessionInPlace();
       }
+      // Nobody is signed in, for a known reason: any session this tab had is over, even one that ended while the tab was not running
+      // (expired overnight, a restored tab), so the CRM store it kept goes too. A live session found again (a reload) keeps it.
+      if (next.state === "signedOut" && !unknown) {
+        forgetAllStoreChoices();
+      }
       if (nextAccount !== undefined) {
         cacheAccountRef.current = nextAccount;
       }
@@ -318,6 +323,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Also covered by the generation tag (`sessionFor`); kept so `isRemembered`, which has no tag, agrees after a sign-in.
       forgetViewAsSessions();
       resetAntiforgery();
+      // A new session starts with no CRM store kept from an earlier one in this tab.
+      forgetAllStoreChoices();
       if (restricted !== undefined) {
         // A restricted session: known from the sign-in answer, without a role check. A check still on its way (from before the
         // sign-in) no longer counts. From here a 401 or another tab's message ends this session like any other.
@@ -364,6 +371,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Whatever an earlier account of this tab left in the cache (a session refused here, then checked) is not the new one's.
         cacheAccountRef.current = undefined;
         queryClient.clear();
+        forgetAllStoreChoices();
         void refresh();
       } else if (current.state === "loading") {
         // The first check may have been answered before the other tab's session ended: check again.

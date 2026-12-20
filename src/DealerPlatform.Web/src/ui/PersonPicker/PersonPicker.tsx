@@ -29,7 +29,7 @@ const same = (a: string, b: string | undefined) => b !== undefined && a.toLowerC
  * no none choice, it says "No one available" and is disabled.
  */
 export function PersonPicker({ people, youId, noneLabel, current, disabled, ...rest }: PersonPickerProps) {
-  const missing = current !== undefined && !people.some((person) => person.id === current.id) ? current : undefined;
+  const missing = current !== undefined && !people.some((person) => same(person.id, current.id)) ? current : undefined;
   const nobody = people.length === 0 && noneLabel === undefined && missing === undefined;
   return (
     <Select {...rest} disabled={nobody ? true : disabled}>

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type FocusEvent } from "react";
 import { Button } from "../Button/Button";
 import styles from "./Pager.module.css";
 
@@ -14,6 +14,18 @@ export interface PagerProps {
   label: string;
   /** A page is being read: both buttons are unavailable (they keep focus) and the words stay as they are. Default false. */
   busy?: boolean | undefined;
+  /**
+   * Where focus goes when the pager disappears (everything fits on one page again, or the list goes) while focus is inside it, so it
+   * never drops to the page's top. Default: the page's <main>.
+   */
+  focusWhenGone?: (() => HTMLElement | null) | undefined;
+}
+
+/** The page's <main>, made focusable when it is not already (as the toasts do). */
+function mainOf(): HTMLElement | null {
+  const main = document.querySelector("main");
+  if (main !== null && !main.hasAttribute("tabindex")) main.setAttribute("tabindex", "-1");
+  return main;
 }
 
 /**
@@ -27,7 +39,14 @@ export interface PagerProps {
  * A page past the end (rows removed since) shows the last page's range and Previous steps back inside the list; the caller should
  * correct its page when an answer comes back empty with a total, as the dealer list does.
  */
-export function Pager({ page, pageSize, total, onPage, label, busy = false }: PagerProps) {
+export function Pager({ page, pageSize, total, onPage, label, busy = false, focusWhenGone }: PagerProps) {
+  const navRef = useRef<HTMLElement>(null);
+  /** Whether focus is inside the pager (a focused element removed with it fires no blur in every browser, so this is kept by hand). */
+  const focusInside = useRef(false);
+  const whenGone = useRef(focusWhenGone);
+  useEffect(() => {
+    whenGone.current = focusWhenGone;
+  }, [focusWhenGone]);
   const previousRef = useRef<HTMLButtonElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
   /** Which button takes focus when the page asked for arrives at an end. */
@@ -38,18 +57,48 @@ export function Pager({ page, pageSize, total, onPage, label, busy = false }: Pa
   const atStart = page <= 1;
   const atEnd = page >= lastPage;
 
+  // Settled on every change of page and of either end: the hand-over happens only when the button pressed is now disabled, and a
+  // hand-over still pending is dropped either way, so it can never jump later on some unrelated change (rows added, then removed).
   useEffect(() => {
-    const target = pendingFocus.current === "previous" ? previousRef.current : pendingFocus.current === "next" ? nextRef.current : null;
-    if (target === null) return;
-    // Once only, and only when the hand-over is needed: a pending focus must not jump later, on some unrelated change.
+    const pending = pendingFocus.current;
     pendingFocus.current = undefined;
-    if (!target.disabled) target.focus();
-  }, [atStart, atEnd]);
+    const pressed = pending === "previous" ? nextRef.current : pending === "next" ? previousRef.current : null;
+    const target = pending === "previous" ? previousRef.current : pending === "next" ? nextRef.current : null;
+    if (pressed === null || target === null) return;
+    if (pressed.disabled && !target.disabled) target.focus();
+  }, [page, atStart, atEnd]);
 
-  if (total <= pageSize) return null;
+  const hidden = total <= pageSize;
+  // When the pager goes while it holds focus, focus moves on instead of dropping to the top of the page.
+  useLayoutEffect(() => {
+    if (hidden) return undefined;
+    const nav = navRef.current;
+    return () => {
+      if (!focusInside.current) return;
+      focusInside.current = false;
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || nav?.contains(active) === true;
+      if (!lost) return;
+      (whenGone.current?.() ?? mainOf())?.focus();
+    };
+  }, [hidden]);
+
+  if (hidden) return null;
 
   const first = (shown - 1) * pageSize + 1;
   const last = Math.min(shown * pageSize, total);
+
+  // Kept on the buttons, the only things in the pager that take focus.
+  const tracking = {
+    onFocus: () => {
+      focusInside.current = true;
+    },
+    onBlur: (event: FocusEvent<HTMLButtonElement>) => {
+      // Focus moved somewhere else on the page. (A blur with nowhere to go may be the pager's own removal: still inside.)
+      const to = event.relatedTarget;
+      if (to !== null && navRef.current?.contains(to) !== true) focusInside.current = false;
+    },
+  };
 
   const goTo = (target: number) => {
     if (busy) return;
@@ -58,7 +107,7 @@ export function Pager({ page, pageSize, total, onPage, label, busy = false }: Pa
   };
 
   return (
-    <nav aria-label={label} className={styles.pager}>
+    <nav ref={navRef} aria-label={label} className={styles.pager}>
       <p role="status" className={styles.range}>
         {`Showing ${String(first)} to ${String(last)} of ${String(total)}`}
       </p>
@@ -68,6 +117,7 @@ export function Pager({ page, pageSize, total, onPage, label, busy = false }: Pa
           variant="secondary"
           disabled={atStart}
           aria-disabled={busy ? true : undefined}
+          {...tracking}
           onClick={() => {
             goTo(shown - 1);
           }}
@@ -79,6 +129,7 @@ export function Pager({ page, pageSize, total, onPage, label, busy = false }: Pa
           variant="secondary"
           disabled={atEnd}
           aria-disabled={busy ? true : undefined}
+          {...tracking}
           onClick={() => {
             goTo(page + 1);
           }}

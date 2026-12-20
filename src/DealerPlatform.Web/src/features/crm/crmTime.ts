@@ -160,7 +160,8 @@ const sameWall = (instant: number, wall: number, zone: string) => {
  * The instant (ISO, UTC) at which the store's clock in `zone` reads `time` ("HH:mm") on `day` ("yyyy-MM-dd"): what a task's due time or
  * an appointment's start is sent as. Never built in the viewer's zone. On a daylight-saving change: a time the clocks skip (2:30 AM on
  * the spring change) is taken forward by the gap (3:30 AM); a time that happens twice (1:30 AM on the autumn change) is the first of
- * the two. "" if the day or the time is not one.
+ * the two. "" if the day or the time is not one. An edit form sends the record's original instant when the day and time are unchanged
+ * (see `storeDayAndTime`).
  */
 export function storeInstant(day: string, time: string, zone: string): string {
   const d = dayParts(day);
@@ -177,7 +178,11 @@ export function storeInstant(day: string, time: string, zone: string): string {
   return new Date(instant).toISOString();
 }
 
-/** The store's day ("yyyy-MM-dd") and time ("HH:mm") at `instant` in `zone`, to fill a date and a time input; undefined if not a date. */
+/**
+ * The store's day ("yyyy-MM-dd") and time ("HH:mm") at `instant` in `zone`, to fill a date and a time input; undefined if not a date.
+ * Not always reversible: the second of a repeated time (the second 1:30 AM on the autumn change) reads back through `storeInstant` as
+ * the first. So an edit form must send the ORIGINAL instant when the day and time are unchanged, and build one only when they changed.
+ */
 export function storeDayAndTime(instant: string, zone: string): { day: string; time: string } | undefined {
   const date = new Date(instant);
   if (Number.isNaN(date.getTime())) return undefined;
