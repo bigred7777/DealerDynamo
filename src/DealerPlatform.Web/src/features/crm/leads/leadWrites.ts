@@ -186,8 +186,9 @@ export interface CloseLead {
 }
 
 /**
- * Closes a lead (design 5.2 screen 3, ruling Q3): its status to Lost or Bad with the reason (If-Match: the version the dialog opened
- * with), then, when that worked, its open opportunity to Lost with the same reason (read again first, for its version). A failure of the
+ * Closes a lead (design 5.2 screen 3, ruling Q3): its status to Lost or Bad with the reason (If-Match: the version of the copy the dialog
+ * holds, the one it opened with or a Reload read; sent once more with a newer version only when nothing but the first-response stamp
+ * moved, see `withStampResend`), then, when that worked, its open opportunity to Lost with the same reason (read again first, for its version). A failure of the
  * lead's change is thrown; the opportunity's outcome is returned, so a half-done close is said (the page also works it out from the data).
  * The two are not one change on the server.
  */

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -515,6 +515,21 @@ export function AppointmentStatusActions({ appointment, zone, onAsk, focusAfter 
   const { can, now } = useCrmArea();
   const { run, refusal, setRefusal, runOnce, pending, queryClient } = useStatusChange(appointment);
   const [reloading, setReloading] = useState(false);
+  // Set by Reload (final re-review m2): where focus goes if the re-read takes this row away (a colleague moved it to another day or
+  // list), the heading of the section holding the list, else the page's h1, and the row itself, found while it is still on the page.
+  const afterRowGone = useRef<{ row: Element | null; section: HTMLElement | null } | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      const kept = afterRowGone.current;
+      if (kept === undefined) return;
+      const active = document.activeElement;
+      // Only when focus was in the row that goes (or was already dropped to the body with it): never taken from elsewhere.
+      if (!(active === null || active === document.body || kept.row?.contains(active) === true)) return;
+      const target = kept.section?.isConnected === true ? kept.section : document.querySelector<HTMLElement>("main h1");
+      target?.focus();
+    },
+    [],
+  );
 
   if (!can("appointment.write", appointment.rooftopId)) return null;
   if (!live(appointment.status)) return null;
@@ -525,10 +540,14 @@ export function AppointmentStatusActions({ appointment, zone, onAsk, focusAfter 
     runOnce(async () => {
       setReloading(true);
       try {
+        const before = focusAfter?.() ?? null;
+        afterRowGone.current = { row: before?.closest("li") ?? null, section: before?.closest("section")?.querySelector<HTMLElement>("h2[tabindex]") ?? null };
         await queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
-        // The Reload button goes with its banner: focus the row's heading first, never the document body (final review B Minor 2).
+        // The Reload button goes with its banner: focus the row's heading first, never the document body (final review B Minor 2). If
+        // the row then goes too, the effect above moves focus on.
         const heading = focusAfter?.();
         if (heading?.isConnected === true) heading.focus();
+        else (afterRowGone.current.section?.isConnected === true ? afterRowGone.current.section : document.querySelector<HTMLElement>("main h1"))?.focus();
         setRefusal(undefined);
       } finally {
         setReloading(false);

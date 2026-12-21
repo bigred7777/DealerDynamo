@@ -200,6 +200,21 @@ describe("CustomerPage", () => {
     await noAxeViolations();
   });
 
+  // Final re-review m1: the answer was lost but the mark was cleared: the re-read removes the pressed button; focus goes to the h1.
+  it("An_unclear_Not_a_duplicate_that_did_save_puts_focus_on_the_page_heading", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomer(customer360(1, { possibleDuplicate: true }));
+    app.crm.state.customers.failing[`PATCH /api/customers/${id}`] = { status: 502, slug: "", title: "Bad gateway", times: 1 };
+    // The gateway gave up after the server had saved: the stored customer has no mark any more.
+    (app.crm.state.customers.customers[0] as Customer360).possibleDuplicate = false;
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not tell whether the change was saved.");
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Not a duplicate" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+  });
+
   it("Tabs_are_History_Tasks_and_appointments_then_Details_with_History_shown_on_arrival", async () => {
     await openCustomer();
     const tabs = screen.getByRole("tablist", { name: "Customer" });

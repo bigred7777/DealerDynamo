@@ -268,6 +268,24 @@ describe("AppointmentsPage", () => {
     });
   });
 
+  // Final re-review m2: a colleague moved it to another day, so after Reload its row is gone: focus goes to the page's h1.
+  it("After_the_inline_Reload_of_a_row_moved_to_another_day_focus_is_on_the_page_heading", async () => {
+    const user = userEvent.setup();
+    const app = await openAppointments({ appointments: [pageAppointment(2)] });
+    await rowsShown(1);
+    app.crm.state.work.staleOn.push("changeAppointmentStatus");
+    await user.click(within(row(0)).getByRole("button", { name: "Confirm" }));
+    const alert = await within(row(0)).findByRole("alert");
+    const stored = app.crm.state.work.appointments[0];
+    if (stored === undefined) throw new Error("No stored appointment.");
+    Object.assign(stored, { scheduledStart: "2026-12-21T15:00:00Z", scheduledEnd: "2026-12-21T16:00:00Z", rowVersion: "AAAAAAAAZZ3=" });
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    });
+    expect(screen.queryByRole("list", { name: /^Appointments on / })).not.toBeInTheDocument();
+  });
+
   it("Showed_is_offered_from_the_start_of_the_store_s_day_and_No_show_only_from_the_start", async () => {
     // Appointment 3 starts at 11:00 AM; the clock reads 10:00 AM.
     await openAppointments({ appointments: [pageAppointment(3)] });

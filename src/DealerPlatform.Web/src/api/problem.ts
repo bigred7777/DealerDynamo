@@ -86,6 +86,8 @@ export interface ApiErrorDetails {
 /**
  * Whether `error` is a write refused because someone else changed the record since it was read (412). Show the refusal with a
  * Reload action and keep what the person typed: never discard their input, and never retry the write with a newer version unasked.
+ * The one exception: a CRM lead write is sent once more with the newer version when only the lead's first-response stamp (and so its
+ * version) moved, which nobody chose (`withStampResend` in `features/crm/leads/leadWrites.ts`, CRM daily work final review B-I1).
  */
 export function isStaleWrite(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 412;

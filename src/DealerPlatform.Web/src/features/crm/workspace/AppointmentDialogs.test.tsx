@@ -579,6 +579,25 @@ describe("Appointment dialogs", () => {
     expect(document.body).not.toHaveFocus();
   });
 
+  // Final re-review m2: a colleague moved it into the past, so after Reload its row is gone: focus goes to the list's heading.
+  it("After_the_inline_Reload_of_a_row_that_left_the_list_focus_is_on_the_appointments_heading", async () => {
+    const user = userEvent.setup();
+    const app = await openWork({ work: { appointments: [customerAppointment(1)], staleOn: ["changeAppointmentStatus"] } });
+    await user.click(within(row()).getByRole("button", { name: "Confirm" }));
+    const alert = await within(row()).findByRole("alert");
+    const stored = app.crm.state.work.appointments[0];
+    if (stored === undefined) throw new Error("No stored appointment.");
+    Object.assign(stored, { scheduledStart: "2026-12-17T19:00:00Z", scheduledEnd: "2026-12-17T20:00:00Z", rowVersion: "AAAAAAAAZZ3=" });
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(appointments()).queryByRole("list", { name: "Today and later" })?.querySelectorAll("li") ?? []).toHaveLength(0);
+    });
+    await waitFor(() => {
+      expect(within(appointments()).getByRole("heading", { level: 2 })).toHaveFocus();
+    });
+    expect(document.body).not.toHaveFocus();
+  });
+
   it.each([
     { at: "2026-12-19T04:59:59Z", said: "11:59:59 PM the day before", showed: false, noShow: false },
     { at: "2026-12-19T05:00:00Z", said: "midnight on the store's day", showed: true, noShow: false },

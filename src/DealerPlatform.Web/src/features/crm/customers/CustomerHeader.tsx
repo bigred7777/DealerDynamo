@@ -55,7 +55,9 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
           return;
         }
         if (isUnclearOutcome(error)) {
-          // It may have been cleared: the customer is read again, and the words say we could not tell.
+          // It may have been cleared: the customer is read again, and the words say we could not tell. If it was, the re-read takes
+          // away the button just pressed, so the page's h1 takes focus first (final re-review m1).
+          document.querySelector<HTMLElement>("main h1")?.focus();
           onReload();
           setRefusal({ stale: false, unclear: true, line: words.unclear.next });
           return;
