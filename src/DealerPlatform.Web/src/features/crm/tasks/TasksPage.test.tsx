@@ -599,6 +599,30 @@ describe("TasksPage", () => {
       expect(app.crm.state.work.tasks[0]?.assignedUserId).toBe(morgan.userId);
     });
 
+    // Final review B Minor 5: the Reload merge reads the choice as it is when the read returns, not as it was at the click.
+    it("A_choice_put_back_while_the_Reload_reads_follows_the_colleague_s_person", async () => {
+      const user = userEvent.setup();
+      const app = await openTasks(managerWorld(), { stores: [harborManager] });
+      await rowsShown(2);
+      await openReassign(user);
+      await user.selectOptions(picker(), "Morgan Example");
+      const stored = app.crm.state.work.tasks[0];
+      if (stored === undefined) throw new Error("No stored task.");
+      Object.assign(stored, { assignedUserId: riley.userId, assignedUserDisplayName: riley.displayName, rowVersion: "AAAAAAAAZZE=" });
+      await user.click(within(dialog()).getByRole("button", { name: "Reassign" }));
+      const alert = await within(dialog()).findByRole("alert");
+      const held = app.crm.hold("GET", `/api/tasks/${pageTask(1).id}`);
+      await user.click(within(alert).getByRole("button", { name: "Reload" }));
+      await held.arrived;
+      // Meanwhile the person chooses back who had it when the dialog opened: their choice is untouched again.
+      await user.selectOptions(picker(), "Dana Example (you)");
+      held.release();
+      await waitFor(() => {
+        expect(picker()).toHaveValue(riley.userId);
+      });
+      expect(within(dialog()).queryByText(/Someone else gave it to/)).not.toBeInTheDocument();
+    });
+
     it("Choosing_back_the_person_who_has_it_sends_nothing", async () => {
       const user = userEvent.setup();
       const app = await openTasks(managerWorld(), { stores: [harborManager] });

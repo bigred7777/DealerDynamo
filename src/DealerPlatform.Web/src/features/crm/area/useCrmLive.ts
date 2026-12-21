@@ -46,7 +46,8 @@ export function liveKeysFor(nudge: CrmNudge): QueryKey[] | undefined {
     case "crm.lead.unassigned":
       return leadId === undefined ? undefined : [crmKeys.myDay(store), crmKeys.leadLists(store), crmKeys.lead(leadId)];
     case "crm.lead.assigned":
-      // The lead's open opportunity and open tasks follow a reassignment: the customer's record and the task lists change too.
+      // The lead's open opportunity and open tasks follow a reassignment: the customer's record, the task lists and the opportunity
+      // (its version moves; the push does not say which one, so every opportunity read on screen: final review B Minor 1) change too.
       return leadId === undefined
         ? undefined
         : [
@@ -54,6 +55,7 @@ export function liveKeysFor(nudge: CrmNudge): QueryKey[] | undefined {
             crmKeys.leadLists(store),
             crmKeys.lead(leadId),
             crmKeys.taskLists(),
+            crmKeys.opportunityRecords(),
             ...(customerId === undefined ? [] : [crmKeys.customer(customerId)]),
           ];
     case "crm.lead.sla_breached":

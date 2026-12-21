@@ -365,6 +365,39 @@ describe("CustomerDetails", () => {
     expect(section("Profile")).toHaveTextContent("Customer");
   });
 
+  // Final review B Minor 4: a field both people changed keeps the person's own value, and a line under it says the colleague's.
+  it("Profile_fields_both_changed_keep_mine_and_say_the_colleague_s_after_Reload", async () => {
+    const user = userEvent.setup();
+    const app = await openDetails();
+    await user.click(within(section("Profile")).getByRole("button", { name: "Edit profile" }));
+    const edit = within(dialog());
+    await user.clear(edit.getByRole("textbox", { name: "Last name" }));
+    await user.type(edit.getByRole("textbox", { name: "Last name" }), "Example");
+    await user.selectOptions(edit.getByRole("combobox", { name: "Stage" }), "Lost");
+    // A colleague changed both fields meanwhile, and the preferred contact, which the person left alone.
+    const stored = app.crm.state.customers.customers[0] as Customer360;
+    stored.rowVersion = "AAAAAAAAB9I=";
+    stored.lastName = "Placeholder";
+    stored.lifecycleStage = "Customer";
+    stored.preferredContactMethod = "Call";
+    await user.click(edit.getByRole("button", { name: "Save" }));
+    await user.click(within(await edit.findByRole("alert")).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(edit.getByRole("combobox", { name: "Preferred contact" })).toHaveValue("Call");
+    });
+    expect(edit.getByRole("combobox", { name: "Preferred contact" })).not.toHaveAccessibleDescription(/Someone else/);
+    expect(edit.getByRole("textbox", { name: "Last name" })).toHaveValue("Example");
+    expect(edit.getByRole("textbox", { name: "Last name" })).toHaveAccessibleDescription("Someone else changed this to Placeholder. Save keeps yours.");
+    expect(edit.getByRole("combobox", { name: "Stage" })).toHaveValue("Lost");
+    expect(edit.getByRole("combobox", { name: "Stage" })).toHaveAccessibleDescription("Someone else changed this to Customer. Save keeps yours.");
+    await noAxeViolations();
+    await user.click(edit.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(app.crm.customerRequests.filter((r) => r.method === "PATCH")[1]?.body).toEqual({ lastName: "Example", lifecycleStage: "Lost" });
+  });
+
   it("Profile_field_errors_show_on_the_fields", async () => {
     const user = userEvent.setup();
     const app = await openDetails();

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -65,6 +65,11 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
   const [lead, setLead] = useState(opened);
   const [baseline, setBaseline] = useState<Choice>(() => choiceOf(opened));
   const [values, setValues] = useState<Choice>(baseline);
+  // What the form holds now, for the Reload merge after its read (final review B Minor 5: a choice made while it reads is kept).
+  const valuesRef = useRef(values);
+  useEffect(() => {
+    valuesRef.current = values;
+  }, [values]);
   const [errors, setErrors] = useState<Partial<Record<keyof Choice, string>>>({});
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [reloading, setReloading] = useState(false);
@@ -84,12 +89,13 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
         void queryClient.invalidateQueries({ queryKey: crmKeys.customer(opened.customerId) });
         // What the person did not change here follows the lead as it is now (someone else's choice is kept, never reverted).
         const now = choiceOf(fresh);
+        const typed = valuesRef.current;
         setValues({
-          userId: samePerson(values.userId, baseline.userId) ? now.userId : values.userId,
-          bdc: samePerson(values.bdc, baseline.bdc) ? now.bdc : values.bdc,
+          userId: samePerson(typed.userId, baseline.userId) ? now.userId : typed.userId,
+          bdc: samePerson(typed.bdc, baseline.bdc) ? now.bdc : typed.bdc,
         });
         // m1: a field both people changed keeps the person's own choice; the line under it names the colleague's.
-        const both = (key: keyof Choice) => !samePerson(values[key], baseline[key]) && !samePerson(now[key], baseline[key]) && !samePerson(values[key], now[key]);
+        const both = (key: keyof Choice) => !samePerson(typed[key], baseline[key]) && !samePerson(now[key], baseline[key]) && !samePerson(typed[key], now[key]);
         const nameNow = (id: string, sent: string | null) => (id === "" ? words.noBdc : (nameOf(id) ?? sent ?? leadWords.nameUnavailable));
         setChangedToo({
           userId: both("userId") ? nameNow(now.userId, fresh.assignedUserDisplayName) : undefined,

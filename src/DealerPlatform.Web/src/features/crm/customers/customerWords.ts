@@ -102,6 +102,7 @@ export const customerWords = {
     staleNext: "Reload to see the record as it is now.",
     reload: "Reload",
     notSaved: "The change was not saved.",
+    unclear: { title: "We could not tell whether the change was saved.", next: "The customer was read again. Check it before you try again." },
   },
   page: {
     documentTitle: "Customer",
@@ -187,6 +188,9 @@ export const customerWords = {
     unclear: { title: "We could not tell whether the profile was saved.", next: "The customer was read again. Check it before you try again." },
     staleNext: "Reload to see the record as it is now. What you typed stays.",
     storeGone: "You can no longer choose that store. Choose another one.",
+    /** After Reload, under a field both people changed: the colleague's value (the person's own stays). */
+    changedToo: (value: string) => `Someone else changed this to ${value}. Save keeps yours.`,
+    clearedToo: "Someone else cleared this. Save keeps yours.",
   },
   records: {
     leads: "Leads at your stores",

@@ -67,7 +67,8 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
   const runOnce = useSingleFlight();
   const formId = useId();
   const howId = useId();
-  const [version, setVersion] = useState(opened.rowVersion);
+  // The copy the next save is made from: what was opened, then what a Reload read (its version is sent; B-I1 compares the rest).
+  const [basis, setBasis] = useState(opened);
   const [how, setHow] = useState<"Lost" | "Bad">("Lost");
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | undefined>(undefined);
@@ -82,7 +83,7 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
       const fresh = await readLead(opened.id);
       queryClient.setQueryData(crmKeys.lead(opened.id), fresh);
       void queryClient.invalidateQueries({ queryKey: crmKeys.customer(opened.customerId) });
-      setVersion(fresh.rowVersion);
+      setBasis(fresh);
       setRefusal(fresh.status === "New" || fresh.status === "Working" ? undefined : { title: words.close.cannotNow(words.statusName[fresh.status]), final: true });
     } catch (error) {
       setRefusal(refusalOf(error, words.unclear.close));
@@ -105,7 +106,7 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
       setRefusal(undefined);
       const sent = reason.trim();
       try {
-        const outcome = await close.mutateAsync({ lead: { ...opened, rowVersion: version }, status: how, reason: sent, opportunityId });
+        const outcome = await close.mutateAsync({ lead: basis, status: how, reason: sent, opportunityId });
         close.reset();
         toast.show(words.done[how]);
         onClosed(outcome, sent);

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { components } from "../../../api/schema";
 import { ifMatchFromRowVersion } from "../../../api/etag";
-import { toApiError } from "../../../api/problem";
+import { isStaleWrite, toApiError } from "../../../api/problem";
 import { useAppMutation, type AppMutationContext } from "../../../api/useAppMutation";
 import { crmKeys } from "../crmKeys";
 import type { LeadDetail, OpportunityDetail } from "../crmTypes";
@@ -12,12 +12,16 @@ import type { CreateLeadRequest } from "./newLeadForm";
 /** The lead as a change needs it: its id, the version it was read at (If-Match), and where it lives. */
 export type LeadRef = Pick<LeadDetail, "id" | "rowVersion" | "rooftopId" | "customerId">;
 
-/** After a change to the lead: the lead, its customer (rows and opportunities), the history (a note), tasks, My day and lead lists. */
+/**
+ * After a change to the lead: the lead, its customer (rows and opportunities), every opportunity read (an assignment moves the open
+ * opportunity to the new salesperson, so its version moves: final review B Minor 1), the history (a note), tasks, My day and lead lists.
+ */
 function useLeadRefresh() {
   const queryClient = useQueryClient();
   return (lead: LeadRef) =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: crmKeys.lead(lead.id) }),
+      queryClient.invalidateQueries({ queryKey: crmKeys.opportunityRecords() }),
       queryClient.invalidateQueries({ queryKey: crmKeys.customer(lead.customerId) }),
       queryClient.invalidateQueries({ queryKey: crmKeys.timeline(lead.customerId) }),
       queryClient.invalidateQueries({ queryKey: crmKeys.taskLists() }),
@@ -26,8 +30,49 @@ function useLeadRefresh() {
     ]);
 }
 
+/** Members of a lead that the sending job's first-response stamp changes, and nothing else does on its own. */
+const stampMembers: ReadonlySet<string> = new Set<keyof LeadDetail>(["firstResponseAt", "rowVersion"]);
+
+/**
+ * Whether `now` differs from `seen` only by the first-response stamp and the row version: everything the person can see or was acting
+ * on (status and closed state, salesperson, BDC agent, store, and every other member) is as it was when the write was made.
+ */
+export function onlyStampMoved(seen: LeadDetail, now: LeadDetail): boolean {
+  const members = new Set([...Object.keys(seen), ...Object.keys(now)]);
+  for (const member of members) {
+    if (stampMembers.has(member)) continue;
+    if ((seen as Record<string, unknown>)[member] !== (now as Record<string, unknown>)[member]) return false;
+  }
+  return true;
+}
+
+/**
+ * Sends a lead write with the version of `seen`, the copy it was made from. The sending job stamps a lead's first response with no push
+ * (final review B-I1), which moves its version: when that write is refused 412, the lead is read once, and when nothing but the stamp
+ * and the version moved, the same write is sent ONCE more with the new version, saying nothing. In every other case (a colleague's
+ * change, a read that fails) the first refusal is thrown, so the page says "someone else changed this" as before. The resend's own
+ * failure (412, unclear, any other) is thrown as it is. It stays guarded by If-Match, so nothing anyone saved since is overwritten.
+ */
+async function withStampResend<T>(api: AppMutationContext["api"], seen: LeadDetail, write: (rowVersion: string) => Promise<T>): Promise<T> {
+  try {
+    return await write(seen.rowVersion);
+  } catch (failure) {
+    if (!isStaleWrite(failure)) throw failure;
+    let now: LeadDetail | undefined;
+    try {
+      const read = await api.GET("/api/leads/{id}", { params: { path: { id: seen.id } } });
+      now = read.response.ok ? read.data : undefined;
+    } catch {
+      now = undefined;
+    }
+    if (now === undefined || !onlyStampMoved(seen, now)) throw failure;
+    return write(now.rowVersion);
+  }
+}
+
 export interface ChangeLeadStatus {
-  lead: LeadRef;
+  /** The lead as the person saw it when they acted: its version is sent (If-Match), and the rest decides a resend (B-I1). */
+  lead: LeadDetail;
   status: Extract<LeadStatus, "Working" | "Converted">;
 }
 
@@ -37,11 +82,13 @@ export function useChangeLeadStatus() {
   return useAppMutation({
     gcTime: 0,
     mutationFn: async ({ lead, status }: ChangeLeadStatus, { api }) => {
-      const { error, response } = await api.POST("/api/leads/{id}/status", {
-        params: { path: { id: lead.id }, header: ifMatchFromRowVersion(lead.rowVersion) },
-        body: { status },
+      await withStampResend(api, lead, async (rowVersion) => {
+        const { error, response } = await api.POST("/api/leads/{id}/status", {
+          params: { path: { id: lead.id }, header: ifMatchFromRowVersion(rowVersion) },
+          body: { status },
+        });
+        if (!response.ok) throw toApiError(response, error);
       });
-      if (!response.ok) throw toApiError(response, error);
     },
     onSuccess: async (_result, { lead }) => {
       await refresh(lead);
@@ -50,7 +97,8 @@ export function useChangeLeadStatus() {
 }
 
 export interface AssignLead {
-  lead: LeadRef;
+  /** The lead as the dialog holds it (opened, or as a Reload read it): its version is sent, and the rest decides a resend (B-I1). */
+  lead: LeadDetail;
   userId: string;
   /** Always sent: the server sets the BDC agent to what is sent, so leaving it out would remove them. */
   bdcUserId: string | null;
@@ -61,14 +109,15 @@ export function useAssignLead() {
   const refresh = useLeadRefresh();
   return useAppMutation({
     gcTime: 0,
-    mutationFn: async ({ lead, userId, bdcUserId }: AssignLead, { api }) => {
-      const { data, error, response } = await api.POST("/api/leads/{id}/assign", {
-        params: { path: { id: lead.id }, header: ifMatchFromRowVersion(lead.rowVersion) },
-        body: { userId, bdcUserId },
-      });
-      if (data === undefined || !response.ok) throw toApiError(response, error);
-      return data;
-    },
+    mutationFn: async ({ lead, userId, bdcUserId }: AssignLead, { api }) =>
+      withStampResend(api, lead, async (rowVersion) => {
+        const { data, error, response } = await api.POST("/api/leads/{id}/assign", {
+          params: { path: { id: lead.id }, header: ifMatchFromRowVersion(rowVersion) },
+          body: { userId, bdcUserId },
+        });
+        if (data === undefined || !response.ok) throw toApiError(response, error);
+        return data;
+      }),
     onSuccess: async (_result, { lead }) => {
       await refresh(lead);
     },
@@ -127,7 +176,8 @@ async function closeOpportunity(
 }
 
 export interface CloseLead {
-  lead: LeadRef;
+  /** The lead as the dialog holds it (opened, or as a Reload read it): its version is sent, and the rest decides a resend (B-I1). */
+  lead: LeadDetail;
   status: Extract<LeadStatus, "Lost" | "Bad">;
   /** Customer data: sent in the two bodies only, never logged, kept or put in a key. */
   reason: string;
@@ -147,11 +197,13 @@ export function useCloseLead() {
   return useAppMutation({
     gcTime: 0,
     mutationFn: async ({ lead, status, reason, opportunityId }: CloseLead, { api }): Promise<OpportunityOutcome> => {
-      const { error, response } = await api.POST("/api/leads/{id}/status", {
-        params: { path: { id: lead.id }, header: ifMatchFromRowVersion(lead.rowVersion) },
-        body: { status, reason },
+      await withStampResend(api, lead, async (rowVersion) => {
+        const { error, response } = await api.POST("/api/leads/{id}/status", {
+          params: { path: { id: lead.id }, header: ifMatchFromRowVersion(rowVersion) },
+          body: { status, reason },
+        });
+        if (!response.ok) throw toApiError(response, error);
       });
-      if (!response.ok) throw toApiError(response, error);
       if (opportunityId === undefined) return "none";
       try {
         return await closeOpportunity(api, opportunityId, reason);

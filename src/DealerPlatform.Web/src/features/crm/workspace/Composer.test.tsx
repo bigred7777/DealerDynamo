@@ -86,7 +86,7 @@ describe("Composer", () => {
     ]);
     // The chosen number agreed; another asked to stop: said, not blocked (consent is per number).
     expect(composer()).toHaveTextContent("This customer asked not to get texts at (555) 010-0002.");
-    expect(sendButton()).toBeEnabled();
+    expect(sendButton()).not.toHaveAttribute("aria-disabled", "true");
     await chooseChannel(user, "Email");
     expect(within(toField()).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Home customer1@example.com",
@@ -102,7 +102,7 @@ describe("Composer", () => {
     await user.selectOptions(toField(), "Home (555) 010-0003");
     expect(composer()).toHaveTextContent("No answer about texts yet");
     expect(within(composer()).getByRole("button", { name: "Record agreement" })).toBeInTheDocument();
-    expect(sendButton()).toBeEnabled();
+    expect(sendButton()).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("An_opted_out_number_disables_Send_and_says_why_with_no_way_round", async () => {
@@ -465,6 +465,32 @@ describe("Composer", () => {
       });
       expect(app.queryClient.getQueryState(lead)?.isInvalidated).toBe(true);
     }
+  });
+
+  // Final review B-I1 (a): the sending job stamps the lead's first response within seconds; the acting lead is read again at 2 and 5
+  // seconds too (the history only at 10 and 60), so the lead page's next change usually carries the new version.
+  it("The_acting_lead_is_read_again_2_and_5_seconds_after_a_send_without_the_history", async () => {
+    const timers = vi.spyOn(window, "setTimeout");
+    const user = userEvent.setup();
+    const app = await openWorkspace();
+    await user.type(messageField(), "Hello");
+    await user.click(sendButton());
+    await queued();
+    await appSettled();
+    const early = timers.mock.calls.filter(([, delay]) => delay === 2_000 || delay === 5_000);
+    expect(early.map(([, delay]) => delay)).toEqual([2_000, 5_000]);
+    timers.mockRestore();
+    const reads = app.crm.state.messages.timelineReads;
+    const lead = crmKeys.lead(leadOf(1).id);
+    for (const [index, [run]] of early.entries()) {
+      app.queryClient.setQueryData(lead, { seeded: index });
+      act(() => {
+        (run as () => void)();
+      });
+      expect(app.queryClient.getQueryState(lead)?.isInvalidated).toBe(true);
+    }
+    await appSettled();
+    expect(app.crm.state.messages.timelineReads).toBe(reads);
   });
 
   it("What_was_typed_survives_a_tab_switch_a_live_re_read_and_a_store_switch", async () => {

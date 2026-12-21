@@ -6,7 +6,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Pill } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
-import { crmErrorMessage } from "../crmProblems";
+import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
 import { etagOf, type CustomerRead } from "./customerQueries";
 import { customerDisplayName, customerWords } from "./customerWords";
 import { useUpdateCustomer } from "./customerWrites";
@@ -16,6 +16,8 @@ const words = customerWords.header;
 
 interface Refusal {
   stale: boolean;
+  /** The answer did not say whether the mark was cleared (final review B Minor 3). */
+  unclear?: boolean | undefined;
   line: string;
 }
 
@@ -23,7 +25,8 @@ interface Refusal {
  * The customer page's header (design 5.2 screen 6): the name as the h1 (the document title stays "Customer"), the stage, the preferred
  * way to reach them, the primary store, and the "Possible duplicate" mark. A person with `customer.write` at some store can clear the
  * mark ("Not a duplicate", a profile change with If-Match); someone else's change since the page was read is said, with Reload, and
- * nothing is sent again by itself.
+ * nothing is sent again by itself. An answer that leaves it unknown whether the mark was cleared says so and reads the customer again.
+ * After Reload focus goes to the page's h1 (the Reload button goes with its banner).
  */
 export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReload: () => void }) {
   const { me, canAnywhere } = useCrmArea();
@@ -49,6 +52,12 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
         if (isSessionEnded(error)) return;
         if (isStaleWrite(error) || (error instanceof ApiError && error.status === 428)) {
           setRefusal({ stale: true, line: words.staleNext });
+          return;
+        }
+        if (isUnclearOutcome(error)) {
+          // It may have been cleared: the customer is read again, and the words say we could not tell.
+          onReload();
+          setRefusal({ stale: false, unclear: true, line: words.unclear.next });
           return;
         }
         if (error instanceof ApiError && error.status === 403) void auth.refresh();
@@ -80,12 +89,14 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
       {refusal !== undefined && (
         <Banner
           tone="bad"
-          title={refusal.stale ? words.stale : words.notSaved}
+          title={refusal.stale ? words.stale : refusal.unclear === true ? words.unclear.title : words.notSaved}
           action={
             refusal.stale
               ? {
                   label: words.reload,
                   onClick: () => {
+                    // The button goes with its banner: the page's h1 takes focus first (final review B Minor 2).
+                    document.querySelector<HTMLElement>("main h1")?.focus();
                     setRefusal(undefined);
                     onReload();
                   },

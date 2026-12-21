@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -73,6 +74,47 @@ describe("MyDayPage", () => {
     expect(meReads).toBe(2);
     expect(app.crm.myDayReads()).toBe(1);
     await noAxeViolations();
+  });
+
+  // Final review B Minor 6: a failed read has no data, so it always counts as stale: returning to the window must not run it again.
+  it("After_a_failed_read_returning_to_the_window_reads_nothing_more", async () => {
+    const app = renderCrmArea("/crm");
+    app.crm.state.failing = { status: 500, slug: "server-error", title: "Server error.", times: 3 };
+    expect(await screen.findByRole("heading", { level: 2, name: "Your day could not be loaded" })).toBeInTheDocument();
+    await appSettled();
+    const reads = app.crm.myDayReads();
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+      }
+      await appSettled();
+      expect(app.crm.myDayReads()).toBe(reads);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  // Final review B Minor 6: who the person is is read again once per store, not once per visit.
+  it("A_refusal_at_another_store_reads_who_I_am_again_once_more", async () => {
+    const user = userEvent.setup();
+    const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" });
+    const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
+    const app = renderCrmArea("/crm", { stores: [harbor, bay] });
+    app.crm.state.failing = { status: 404, slug: "not-found", title: "Not found.", times: 50 };
+    expect(await screen.findByText("This record is not available. It may belong to a store you cannot see.")).toBeInTheDocument();
+    await appSettled();
+    const meReads = () => app.account.requests.filter((r) => r.path === "/api/me").length;
+    expect(meReads()).toBe(2);
+    const other = screen.getByRole<HTMLSelectElement>("combobox", { name: "Store" }).value === harbor.rooftopId ? "Bay Motors" : "Harbor Motors";
+    await user.selectOptions(screen.getByRole("combobox", { name: "Store" }), other);
+    await waitFor(() => {
+      expect(meReads()).toBe(3);
+    });
+    await appSettled();
+    expect(meReads()).toBe(3);
   });
 
   it("Losing_lead_read_everywhere_leaves_the_area", async () => {

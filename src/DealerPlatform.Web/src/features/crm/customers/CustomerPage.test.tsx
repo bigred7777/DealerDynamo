@@ -168,6 +168,38 @@ describe("CustomerPage", () => {
     expect(app.crm.customerRequests.filter((r) => r.method === "PATCH")).toHaveLength(1);
   });
 
+  // Final review B Minor 2: the Reload button goes with its banner; focus goes to the page's h1, not the document body.
+  it("After_the_Not_a_duplicate_Reload_focus_is_on_the_page_heading", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomer(customer360(1, { possibleDuplicate: true }));
+    const stored = app.crm.state.customers.customers[0] as Customer360;
+    stored.rowVersion = "AAAAAAAAB9I=";
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    await user.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+  });
+
+  // Final review B Minor 3: no answer (or a 500) may still have cleared the mark: said as unclear, and the customer is read again.
+  it("Not_a_duplicate_with_no_answer_says_we_could_not_tell_and_reads_the_customer_again", async () => {
+    const user = userEvent.setup();
+    const app = await openCustomer(customer360(1, { possibleDuplicate: true }));
+    app.crm.state.customers.failing[`PATCH /api/customers/${id}`] = { status: 0, slug: "", title: "", times: 1, network: true };
+    const reads = app.crm.customerRequests.filter((r) => r.method === "GET" && r.path === `/api/customers/${id}`).length;
+    await user.click(screen.getByRole("button", { name: "Not a duplicate" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell whether the change was saved.");
+    expect(alert).toHaveTextContent("The customer was read again. Check it before you try again.");
+    expect(alert).not.toHaveTextContent("The change was not saved.");
+    await waitFor(() => {
+      expect(app.crm.customerRequests.filter((r) => r.method === "GET" && r.path === `/api/customers/${id}`).length).toBeGreaterThan(reads);
+    });
+    expect(app.crm.customerRequests.filter((r) => r.method === "PATCH")).toHaveLength(1);
+    await noAxeViolations();
+  });
+
   it("Tabs_are_History_Tasks_and_appointments_then_Details_with_History_shown_on_arrival", async () => {
     await openCustomer();
     const tabs = screen.getByRole("tablist", { name: "Customer" });

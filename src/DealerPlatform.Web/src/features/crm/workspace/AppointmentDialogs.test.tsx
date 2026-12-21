@@ -563,6 +563,22 @@ describe("Appointment dialogs", () => {
     expect(app.crm.state.work.appointments[0]?.status).toBe("Confirmed");
   });
 
+  // Final review B Minor 2: the Reload button goes with its banner; focus goes to the row's heading, not the document body.
+  it("After_the_row_s_inline_Reload_focus_is_on_the_row_heading", async () => {
+    const user = userEvent.setup();
+    await openWork({ work: { appointments: [customerAppointment(1)], staleOn: ["changeAppointmentStatus"] } });
+    await user.click(within(row()).getByRole("button", { name: "Confirm" }));
+    const alert = await within(row()).findByRole("alert");
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(row()).queryByRole("alert")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(within(row()).getByRole("heading", { level: 3 })).toHaveFocus();
+    });
+    expect(document.body).not.toHaveFocus();
+  });
+
   it.each([
     { at: "2026-12-19T04:59:59Z", said: "11:59:59 PM the day before", showed: false, noShow: false },
     { at: "2026-12-19T05:00:00Z", said: "midnight on the store's day", showed: true, noShow: false },

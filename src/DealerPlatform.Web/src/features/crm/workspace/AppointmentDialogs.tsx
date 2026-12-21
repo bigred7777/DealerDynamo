@@ -526,6 +526,9 @@ export function AppointmentStatusActions({ appointment, zone, onAsk, focusAfter 
       setReloading(true);
       try {
         await queryClient.invalidateQueries({ queryKey: crmKeys.appointmentLists() });
+        // The Reload button goes with its banner: focus the row's heading first, never the document body (final review B Minor 2).
+        const heading = focusAfter?.();
+        if (heading?.isConnected === true) heading.focus();
         setRefusal(undefined);
       } finally {
         setReloading(false);

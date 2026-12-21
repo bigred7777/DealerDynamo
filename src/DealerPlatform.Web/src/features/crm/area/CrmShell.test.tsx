@@ -392,4 +392,19 @@ describe("CrmShell", () => {
     expect(storeSelect()).toHaveDisplayValue("Bay Motors");
     await appSettled();
   });
+
+  // Final review B Minor 8: the area is keyed by the person, so nothing the previous person typed or opened stays on screen.
+  it("An_account_found_in_place_of_another_starts_the_pages_afresh", async () => {
+    const user = userEvent.setup();
+    const app = renderCrmArea("/crm/customers", { stores: [harbor, bay], extra: <Refresh /> });
+    const search = await screen.findByRole("searchbox", { name: "Find a customer" });
+    await user.type(search, "Jordan");
+    expect(search).toHaveValue("Jordan");
+    app.account.state.userId = "00000000-0000-4000-8000-0000000000b2";
+    await user.click(screen.getByRole("button", { name: "Test: read who I am again" }));
+    await waitFor(() => {
+      expect(screen.getByRole("searchbox", { name: "Find a customer" })).toHaveValue("");
+    });
+    await appSettled();
+  });
 });

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, isStaleWrite } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
@@ -19,6 +19,8 @@ const words = customerWords.profile;
 const fieldWords = customerWords.fields;
 
 type TextField = "firstName" | "lastName" | "companyName";
+/** After a Reload: the line under each field both people changed, saying the colleague's value. */
+type ChangedToo = Partial<Record<keyof ProfileValues, string>>;
 type Errors = Partial<Record<TextField, string>>;
 
 interface Refusal {
@@ -64,7 +66,8 @@ function serverError(key: string, message: string): [TextField, string] | undefi
  * language is shown on the page but not edited here (free text on the server, ruling Q10). The dialog keeps the ETag and the values it
  * opened with; Save sends only what the person changed (`profilePatch`) with If-Match. When someone else changed the customer meanwhile
  * (412) nothing is saved, what the person typed stays, and Reload reads the customer again: their change arrives in the fields the person
- * left alone, the person's own edits stay, and they save again. Never retried by itself.
+ * left alone, the person's own edits stay (a line under a field both changed says the colleague's value), and they save again. Never
+ * retried by itself.
  */
 export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead; onReload: () => void; onClose: () => void }) {
   const { me } = useCrmArea();
@@ -75,6 +78,13 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
   const formId = useId();
   const [pinned, setPinned] = useState<{ etag: string; values: ProfileValues }>(() => ({ etag: etagOf(read), values: profileValuesOf(read.customer) }));
   const [values, setValues] = useState<ProfileValues>(pinned.values);
+  // What the form holds now, for the Reload merge after its read.
+  const valuesRef = useRef(values);
+  useEffect(() => {
+    valuesRef.current = values;
+  }, [values]);
+  // Final review B Minor 4: a field both people changed keeps the person's value, and says the colleague's under it.
+  const [changedToo, setChangedToo] = useState<ChangedToo>({});
   const [errors, setErrors] = useState<Errors>({});
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [reloading, setReloading] = useState(false);
@@ -86,6 +96,19 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
   const set = <K extends keyof ProfileValues>(key: K, value: ProfileValues[K]) => {
     setValues((current) => ({ ...current, [key]: value }));
   };
+
+  /** A saved value as the field shows it, for the "someone else changed this" line. */
+  const shownValue = (key: keyof ProfileValues, from: ProfileValues): string => {
+    const value = from[key];
+    if (value === "") return words.clearedToo;
+    let shown: string = value;
+    if (key === "type") shown = customerWords.type[from.type];
+    else if (key === "preferredContactMethod") shown = from.preferredContactMethod === "" ? customerWords.contactChoice.none : customerWords.contactChoice[from.preferredContactMethod];
+    else if (key === "lifecycleStage") shown = customerWords.stage[from.lifecycleStage];
+    else if (key === "primaryRooftopId") shown = me.rooftops.find((r) => r.rooftopId.toLowerCase() === value.toLowerCase())?.name ?? words.otherStore;
+    return words.changedToo(shown);
+  };
+  const lineFor = (key: keyof ProfileValues) => changedToo[key];
 
   const focusFirst = (found: Errors) => {
     const first = (["companyName", "firstName", "lastName"] as const).find((key) => found[key] !== undefined);
@@ -104,14 +127,17 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
           return;
         }
         const now = profileValuesOf(fresh.customer);
-        // Fields the person left alone take what is saved now; their own edits stay.
-        setValues((typed) => {
-          const merged = { ...now };
-          for (const key of Object.keys(typed) as (keyof ProfileValues)[]) {
-            if (typed[key] !== pinned.values[key]) Object.assign(merged, { [key]: typed[key] });
-          }
-          return merged;
-        });
+        // Fields the person left alone take what is saved now; their own edits stay, and a line says what the colleague saved there.
+        const typed = valuesRef.current;
+        const merged = { ...now };
+        const both: ChangedToo = {};
+        for (const key of Object.keys(typed) as (keyof ProfileValues)[]) {
+          if (typed[key] === pinned.values[key]) continue;
+          Object.assign(merged, { [key]: typed[key] });
+          if (now[key] !== pinned.values[key] && now[key] !== typed[key]) both[key] = shownValue(key, now);
+        }
+        setValues(merged);
+        setChangedToo(both);
         setPinned({ etag: etagOf(fresh), values: now });
         setRefusal(undefined);
       } finally {
@@ -202,7 +228,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
             <p>{refusal.line}</p>
           </Banner>
         )}
-        <fieldset className={styles.radios}>
+        <fieldset className={styles.radios} aria-describedby={lineFor("type") === undefined ? undefined : `${formId}-type-changed`}>
           <legend className={styles.rowLegend}>{words.type}</legend>
           {(["Individual", "Business"] as const).map((type) => (
             <label key={type} className={styles.radio}>
@@ -218,8 +244,13 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
               {customerWords.type[type]}
             </label>
           ))}
+          {lineFor("type") !== undefined && (
+            <p id={`${formId}-type-changed`} className={styles.muted}>
+              {lineFor("type")}
+            </p>
+          )}
         </fieldset>
-        <Field label={customerWords.create.firstName} error={errors.firstName}>
+        <Field label={customerWords.create.firstName} error={errors.firstName} help={lineFor("firstName")}>
           <TextInput
             ref={firstNameRef}
             autoComplete="off"
@@ -229,7 +260,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
             }}
           />
         </Field>
-        <Field label={customerWords.create.lastName} error={errors.lastName}>
+        <Field label={customerWords.create.lastName} error={errors.lastName} help={lineFor("lastName")}>
           <TextInput
             ref={lastNameRef}
             autoComplete="off"
@@ -239,7 +270,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
             }}
           />
         </Field>
-        <Field label={customerWords.create.companyName} required={values.type === "Business"} error={errors.companyName}>
+        <Field label={customerWords.create.companyName} required={values.type === "Business"} error={errors.companyName} help={lineFor("companyName")}>
           <TextInput
             ref={companyNameRef}
             autoComplete="off"
@@ -249,7 +280,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
             }}
           />
         </Field>
-        <Field label={words.preferredContact}>
+        <Field label={words.preferredContact} help={lineFor("preferredContactMethod")}>
           <Select
             value={values.preferredContactMethod}
             onChange={(event) => {
@@ -262,7 +293,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
             <option value="Call">{customerWords.contactChoice.Call}</option>
           </Select>
         </Field>
-        <Field label={words.stage}>
+        <Field label={words.stage} help={lineFor("lifecycleStage")}>
           <Select
             value={values.lifecycleStage}
             onChange={(event) => {
@@ -276,7 +307,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
             ))}
           </Select>
         </Field>
-        <Field label={words.primaryStore}>
+        <Field label={words.primaryStore} help={lineFor("primaryRooftopId")}>
           <Select
             value={values.primaryRooftopId}
             onChange={(event) => {

@@ -67,6 +67,19 @@ export const workspaceWords = {
   },
   composer: {
     heading: "Write to the customer",
+    /** A template's merge fields as the preview shows them, by field name in lower case: "{{customer.firstName}}" reads "[first name]". */
+    mergeFields: {
+      "customer.firstname": "[first name]",
+      "customer.lastname": "[last name]",
+      "salesperson.name": "[your name]",
+      "salesperson.email": "[your email]",
+      "rooftop.name": "[store name]",
+      "rooftop.phone": "[store phone]",
+      "vehicle.year": "[vehicle year]",
+      "vehicle.make": "[vehicle make]",
+      "vehicle.model": "[vehicle model]",
+      "appointment.start": "[appointment time]",
+    } as Readonly<Record<string, string>>,
     from: (store: string) => `Sending from ${store}`,
     channel: "Send a",
     text: "Text",

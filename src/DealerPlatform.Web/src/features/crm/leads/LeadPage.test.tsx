@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { crmStore, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
-import { sensitiveFixture } from "../../../test/fixtures/crmCustomers";
+import { consent, phonePoint, sensitiveFixture } from "../../../test/fixtures/crmCustomers";
+import { recordFirstResponse } from "../../../test/fixtures/crmLeads";
 import {
   bayPacific,
   bayReadOnly,
@@ -17,6 +18,7 @@ import {
   openLead,
   opportunityDetail,
   workspaceStoreId,
+  workspaceCustomer,
   type LeadPageOptions,
 } from "../../../test/crmWorkspace";
 import { renderCrmArea } from "../../../test/crmArea";
@@ -1086,5 +1088,190 @@ describe("Lead page", () => {
     expect(within(leadPanel()).queryByRole("button", { name: "Close this lead" })).not.toBeInTheDocument();
     expect(app.crm.customerRequests).toHaveLength(0);
     await noAxeViolations();
+  });
+
+  // Final review B-I1: the sending job stamps the lead's first response (its version moves, no push says so). A lead write made from the
+  // copy before the stamp is refused 412; when nothing the person sees changed, it is sent again once with the new version, silently.
+  type Action = { what: string; lead: Parameters<typeof leadDetail>[0]; options: LeadPageOptions; write: "changeLeadStatus" | "assignLead"; act: (user: ReturnType<typeof userEvent.setup>) => Promise<void>; done: (app: App) => boolean };
+  const stampActions: Action[] = [
+    {
+      what: "Mark as working",
+      lead: { status: "New" },
+      options: {},
+      write: "changeLeadStatus",
+      act: async (user) => {
+        await user.click(within(leadPanel()).getByRole("button", { name: "Mark as working" }));
+      },
+      done: (app) => stored(app).status === "Working",
+    },
+    {
+      what: "Mark as converted",
+      lead: {},
+      options: {},
+      write: "changeLeadStatus",
+      act: async (user) => {
+        await user.click(within(leadPanel()).getByRole("button", { name: "Mark as converted" }));
+        await user.click(within(dialog()).getByRole("button", { name: "Mark as converted" }));
+      },
+      done: (app) => stored(app).status === "Converted",
+    },
+    {
+      what: "Close this lead",
+      lead: {},
+      options: {},
+      write: "changeLeadStatus",
+      act: async (user) => {
+        await openClose(user);
+        await user.type(within(dialog()).getByRole("textbox", { name: /^Reason/ }), "Bought elsewhere");
+        await user.click(within(dialog()).getByRole("button", { name: "Close the lead" }));
+      },
+      done: (app) => stored(app).status === "Lost",
+    },
+    {
+      what: "Reassign",
+      lead: {},
+      options: { stores: [manager], work: { people: { [storeKey]: [me, morgan, riley] } } },
+      write: "assignLead",
+      act: async (user) => {
+        await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+        await user.selectOptions(within(dialog()).getByRole("combobox", { name: /^Salesperson/ }), riley.userId);
+        await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+      },
+      done: (app) => stored(app).assignedUserId === riley.userId,
+    },
+  ];
+
+  it.each(stampActions)("$what, after the first response was stamped, is sent again once with the new version and says nothing", async ({ lead, options, write, act: run, done }) => {
+    const user = userEvent.setup();
+    const app = await open({ ...options, lead: leadDetail(lead) });
+    // The job runs after the page read the lead: only the first response and the version move.
+    recordFirstResponse(app.crm.state.leads, leadOf(1).id, "2026-12-18T15:00:05Z");
+    const stamped = stored(app).rowVersion;
+    await run(user);
+    await waitFor(() => {
+      expect(done(app)).toBe(true);
+    });
+    await appSettled();
+    expect(screen.queryByText("Someone else changed this record after you opened it.")).not.toBeInTheDocument();
+    expect(requestsOf(app, write).map((r) => r.ifMatch)).toEqual([`"${leadDetail().rowVersion}"`, `"${stamped}"`]);
+    expect(requestsOf(app, write)[1]?.body).toEqual(requestsOf(app, write)[0]?.body);
+  });
+
+  it("A_colleague_s_change_beside_the_first_response_stamp_still_shows_the_banner_and_sends_once", async () => {
+    const user = userEvent.setup();
+    const app = await open({ lead: leadDetail({ status: "New" }), work: { people: { [storeKey]: [me, morgan] } } });
+    recordFirstResponse(app.crm.state.leads, leadOf(1).id, "2026-12-18T15:00:05Z");
+    changedBySomeoneElse(app, { assignedUserId: morgan.userId, assignedUserDisplayName: morgan.displayName });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Mark as working" }));
+    expect(await within(leadPanel()).findByRole("alert")).toHaveTextContent("Someone else changed this record after you opened it.");
+    await appSettled();
+    expect(requestsOf(app, "changeLeadStatus")).toHaveLength(1);
+    expect(stored(app).status).toBe("New");
+  });
+
+  it("A_colleague_s_status_change_beside_the_stamp_in_the_close_dialog_still_shows_the_banner", async () => {
+    const user = userEvent.setup();
+    const app = await open();
+    await openClose(user);
+    await user.type(within(dialog()).getByRole("textbox", { name: /^Reason/ }), "Bought elsewhere");
+    recordFirstResponse(app.crm.state.leads, leadOf(1).id, "2026-12-18T15:00:05Z");
+    changedBySomeoneElse(app, { bdcUserId: morgan.userId });
+    await user.click(within(dialog()).getByRole("button", { name: "Close the lead" }));
+    expect(await within(dialog()).findByRole("alert")).toHaveTextContent("Someone else changed this record after you opened it.");
+    await appSettled();
+    expect(requestsOf(app, "changeLeadStatus")).toHaveLength(1);
+  });
+
+  it("When_the_one_resend_is_refused_412_too_the_banner_shows_and_nothing_more_is_sent", async () => {
+    const user = userEvent.setup();
+    const app = await open({ lead: leadDetail({ status: "New" }) });
+    recordFirstResponse(app.crm.state.leads, leadOf(1).id, "2026-12-18T15:00:05Z");
+    // Each of the next two writes finds the version moved again first (only the version: nothing the person sees).
+    app.crm.state.leads.staleOn.push("changeLeadStatus", "changeLeadStatus");
+    await user.click(within(leadPanel()).getByRole("button", { name: "Mark as working" }));
+    expect(await within(leadPanel()).findByRole("alert")).toHaveTextContent("Someone else changed this record after you opened it.");
+    await appSettled();
+    expect(requestsOf(app, "changeLeadStatus")).toHaveLength(2);
+    expect(stored(app).status).toBe("New");
+    await noAxeViolations();
+  });
+
+  it("An_unclear_answer_to_the_resend_is_said_as_unclear", async () => {
+    const user = userEvent.setup();
+    const app = await open({ lead: leadDetail({ status: "New" }) });
+    recordFirstResponse(app.crm.state.leads, leadOf(1).id, "2026-12-18T15:00:05Z");
+    // The read after the 412 is held: meanwhile the next write is set to get no answer.
+    const held = app.crm.hold("GET", `/api/leads/${leadOf(1).id}`);
+    await user.click(within(leadPanel()).getByRole("button", { name: "Mark as working" }));
+    await held.arrived;
+    app.crm.state.leads.dropOn.push("changeLeadStatus");
+    held.release();
+    const alert = await within(leadPanel()).findByRole("alert");
+    expect(alert).toHaveTextContent("We could not tell");
+    expect(alert).not.toHaveTextContent("Someone else changed");
+    expect(requestsOf(app, "changeLeadStatus")).toHaveLength(2);
+  });
+
+  // Final review B Minor 1: the server moves the open opportunity with the lead, so its version moves: the page reads it again.
+  it("After_assigning_the_opportunity_is_read_again_so_Move_sends_its_new_version", async () => {
+    const user = userEvent.setup();
+    const app = await open({ stores: [manager], work: { people: { [storeKey]: [me, morgan, riley] } } });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+    await user.selectOptions(within(dialog()).getByRole("combobox", { name: /^Salesperson/ }), riley.userId);
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    const moved = app.crm.state.leads.opportunities[0]?.rowVersion;
+    expect(moved).not.toBe(opportunityDetail().rowVersion);
+    await waitFor(() => {
+      expect(requestsOf(app, "getOpportunity").length).toBeGreaterThan(1);
+    });
+    await appSettled();
+    await user.selectOptions(within(leadPanel()).getByRole("combobox", { name: "Move forward to" }), "Demo");
+    await user.click(within(leadPanel()).getByRole("button", { name: "Move" }));
+    await waitFor(() => {
+      expect(fact("Stage")).toHaveTextContent("Demo");
+    });
+    expect(requestsOf(app, "changeOpportunityStage")[0]?.ifMatch).toBe(`"${String(moved)}"`);
+  });
+
+  // Final review B Minor 5: a choice made while the Reload read runs is kept (the merge reads the form as it is when the read returns).
+  it("A_choice_made_while_the_assign_Reload_reads_is_kept", async () => {
+    const user = userEvent.setup();
+    const app = await open({ stores: [manager], work: { people: { [storeKey]: [me, morgan, riley] } } });
+    await user.click(within(leadPanel()).getByRole("button", { name: "Reassign" }));
+    await user.selectOptions(within(dialog()).getByRole("combobox", { name: /^Salesperson/ }), riley.userId);
+    changedBySomeoneElse(app, { bdcUserId: morgan.userId });
+    await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+    const alert = await within(dialog()).findByRole("alert");
+    const held = app.crm.hold("GET", `/api/leads/${leadOf(1).id}`);
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await held.arrived;
+    await user.selectOptions(within(dialog()).getByRole("combobox", { name: /^Salesperson/ }), morgan.userId);
+    held.release();
+    await waitFor(() => {
+      expect(within(dialog()).getByRole("combobox", { name: "BDC agent" })).toHaveValue(morgan.userId);
+    });
+    expect(within(dialog()).getByRole("combobox", { name: /^Salesperson/ })).toHaveValue(morgan.userId);
+  });
+
+  // Final review B Minor 7: the Details tab of a lead at another store says its dates on that store's clock, as the rest of the page.
+  it("The_Details_tab_dates_are_on_the_lead_s_store_clock", async () => {
+    const user = userEvent.setup();
+    const westBay = crmStore({ ...bayPacific, name: "West Bay Motors", permissions: salespersonCodes });
+    const harborWriter = crmStore({ ...harbor });
+    const lead = leadDetail({ rooftopId: westBay.rooftopId });
+    const opportunities = [opportunityDetail({ rooftopId: westBay.rooftopId })];
+    // 1:30 AM on 17 Dec in Eastern Time (the selected store) is 10:30 PM on 16 Dec in Pacific Time (the lead's store).
+    const customer = leadCustomer(lead, opportunities, {
+      phones: [phonePoint(1, { consents: [consent("Sms", "OptIn", "2026-12-17T06:30:00Z")] })],
+      emails: workspaceCustomer().emails,
+    });
+    await open({ stores: [harborWriter, westBay], lead, opportunities, customer });
+    await user.click(screen.getByRole("tab", { name: "Details" }));
+    const details = await screen.findByRole("tabpanel", { name: "Details" });
+    expect(within(details).getByText(/Agreed to texts on 16 Dec 2026/)).toBeInTheDocument();
+    expect(within(details).queryByText(/Agreed to texts on 17 Dec 2026/)).not.toBeInTheDocument();
   });
 });

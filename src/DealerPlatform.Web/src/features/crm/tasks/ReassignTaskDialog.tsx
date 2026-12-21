@@ -60,6 +60,11 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
   // Who had the task when the form was filled (opened, then each Reload): an untouched choice follows it.
   const [baseline, setBaseline] = useState(opened.assignedUserId ?? "");
   const [chosen, setChosen] = useState(opened.assignedUserId ?? "");
+  // The choice as it is now, for the Reload merge after its read (final review B Minor 5: a choice made while it reads counts).
+  const chosenRef = useRef(chosen);
+  useEffect(() => {
+    chosenRef.current = chosen;
+  }, [chosen]);
   const [fieldError, setFieldError] = useState<string | undefined>(undefined);
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [changedTo, setChangedTo] = useState<string | undefined>(undefined);
@@ -99,8 +104,9 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
       // An untouched choice follows whoever has the task now; a choice of the person's own stays, and when someone else gave it to a
       // third person meanwhile, that is said under the field.
       const freshAssignee = fresh.assignedUserId ?? "";
-      const touched = !same(chosen, baseline);
-      const theirs = !same(freshAssignee, baseline) && !same(freshAssignee, chosen);
+      const now = chosenRef.current;
+      const touched = !same(now, baseline);
+      const theirs = !same(freshAssignee, baseline) && !same(freshAssignee, now);
       setChangedTo(touched && theirs ? (fresh.assignedUserDisplayName ?? nameOf(freshAssignee) ?? words.nameUnavailable) : undefined);
       if (!touched) setChosen(freshAssignee);
       setBaseline(freshAssignee);

@@ -25,6 +25,11 @@ const maxBody: Record<Channel, number> = { Sms: 1600, Email: 100_000 };
 const maxSubject = 200;
 /** After a send, the history is read again this long after (no push says a message was sent or delivered). */
 const deliveryRereadsMs = [10_000, 60_000] as const;
+/**
+ * After a send, the acting lead alone is read again sooner too (final review B-I1): the sending job stamps its first response within
+ * seconds and no push says so, and a lead change made from the copy before the stamp is refused. Then again with the history.
+ */
+const stampRereadsMs = [2_000, 5_000] as const;
 
 /** One of the customer's own numbers or addresses for a channel, with its consent as the page read it. */
 interface Point {
@@ -58,19 +63,8 @@ function defaultChannel(customer: CustomerRecord): Channel {
   return customer.phones.length > 0 || customer.emails.length === 0 ? "Sms" : "Email";
 }
 
-/** Merge fields as words in a template's preview: "{{customer.firstName}}" reads "[first name]". */
-const fieldWords: Record<string, string> = {
-  "customer.firstname": "[first name]",
-  "customer.lastname": "[last name]",
-  "salesperson.name": "[your name]",
-  "salesperson.email": "[your email]",
-  "rooftop.name": "[store name]",
-  "rooftop.phone": "[store phone]",
-  "vehicle.year": "[vehicle year]",
-  "vehicle.make": "[vehicle make]",
-  "vehicle.model": "[vehicle model]",
-  "appointment.start": "[appointment time]",
-};
+/** Merge fields as words in a template's preview: "{{customer.firstName}}" reads "[first name]" (the words module's list). */
+const fieldWords: Readonly<Record<string, string>> = workspaceWords.composer.mergeFields;
 const inWords = (text: string) => text.replace(/\{\{\s*([^}]*?)\s*\}\}/g, (all, field: string) => fieldWords[field.toLowerCase()] ?? all);
 
 /** A template's text as the preview shows it: an email's HTML read as text (never put into the page as HTML), merge fields in words. */
@@ -216,6 +210,15 @@ export function Composer() {
         // The sending job records the lead's first response when it runs, which changes the lead's version with no push: the acting
         // lead is read again with the history, so the lead page's next change carries the new version (Task 13).
         const leadId = ws.actingLeadId;
+        if (leadId !== undefined) {
+          for (const after of stampRereadsMs) {
+            rereads.current.push(
+              window.setTimeout(() => {
+                void queryClient.invalidateQueries({ queryKey: crmKeys.lead(leadId) });
+              }, after),
+            );
+          }
+        }
         for (const after of deliveryRereadsMs) {
           rereads.current.push(
             window.setTimeout(() => {

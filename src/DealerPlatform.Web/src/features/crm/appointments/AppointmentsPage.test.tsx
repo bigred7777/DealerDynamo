@@ -251,6 +251,23 @@ describe("AppointmentsPage", () => {
     expect(within(row(0)).getByRole("heading", { level: 3 })).toHaveFocus();
   });
 
+  // Final review B Minor 2: after the row's inline Reload, focus is on the row's heading (the Reload button went with its banner).
+  it("After_a_stale_Confirm_and_Reload_focus_is_on_the_row_heading", async () => {
+    const user = userEvent.setup();
+    const app = await openAppointments({ appointments: [pageAppointment(2)] });
+    await rowsShown(1);
+    app.crm.state.work.staleOn.push("changeAppointmentStatus");
+    await user.click(within(row(0)).getByRole("button", { name: "Confirm" }));
+    const alert = await within(row(0)).findByRole("alert");
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => {
+      expect(within(row(0)).queryByRole("alert")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(within(row(0)).getByRole("heading", { level: 3 })).toHaveFocus();
+    });
+  });
+
   it("Showed_is_offered_from_the_start_of_the_store_s_day_and_No_show_only_from_the_start", async () => {
     // Appointment 3 starts at 11:00 AM; the clock reads 10:00 AM.
     await openAppointments({ appointments: [pageAppointment(3)] });

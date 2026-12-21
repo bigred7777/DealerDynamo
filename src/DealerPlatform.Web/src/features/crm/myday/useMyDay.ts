@@ -13,8 +13,8 @@ export const myDayStaleMs = 30_000;
 /**
  * My day at the selected store (`GET /api/crm/my-day`, design 5.2 screen 1). One read per store, kept fresh for 30 seconds; read again
  * when the window regains focus after that, or on "Try again". Pushes mark it stale through the area's coalescing queue (`useCrmLive`),
- * which reads it only while it is on screen. A refusal that may mean the person's stores or permissions changed (403, 404) re-reads `/api/me` once, so the guard and
- * the store check can act on it.
+ * which reads it only while it is on screen. A refusal that may mean the person's stores or permissions changed (403, 404) re-reads `/api/me` once per store, so the guard
+ * and the store check can act on it.
  */
 export function useMyDay() {
   const { store, can } = useCrmArea();
@@ -29,15 +29,18 @@ export function useMyDay() {
     },
     enabled: can("lead.read"),
     staleTime: myDayStaleMs,
+    // Final review B Minor 6: a failed read has no data and so is always stale; only a day on screen is read again on focus.
+    refetchOnWindowFocus: (q) => q.state.data !== undefined,
   });
 
-  const rechecked = useRef(false);
+  // Once per store (final review B Minor 6): a refusal at another store may mean something else changed there.
+  const recheckedFor = useRef<string | undefined>(undefined);
   const refusal = query.error;
   useEffect(() => {
-    if (rechecked.current || !mayBeAccessChange(refusal)) return;
-    rechecked.current = true;
+    if (recheckedFor.current === storeId || !mayBeAccessChange(refusal)) return;
+    recheckedFor.current = storeId;
     void auth.refresh();
-  }, [refusal, auth]);
+  }, [refusal, auth, storeId]);
 
   return query;
 }

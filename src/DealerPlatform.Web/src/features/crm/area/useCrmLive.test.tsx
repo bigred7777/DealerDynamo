@@ -71,9 +71,9 @@ describe("liveKeysFor", () => {
     {
       type: "crm.lead.assigned",
       ids: { leadId, customerId },
-      keys: [...leadKeys, crmKeys.taskLists(), crmKeys.customer(customerId)],
+      keys: [...leadKeys, crmKeys.taskLists(), crmKeys.opportunityRecords(), crmKeys.customer(customerId)],
     },
-    { type: "crm.lead.assigned", ids: { leadId }, keys: [...leadKeys, crmKeys.taskLists()] },
+    { type: "crm.lead.assigned", ids: { leadId }, keys: [...leadKeys, crmKeys.taskLists(), crmKeys.opportunityRecords()] },
     { type: "crm.lead.sla_breached", ids: { leadId }, keys: [crmKeys.leadLists(store), crmKeys.lead(leadId)] },
     {
       type: "crm.opportunity.status_changed",
@@ -116,6 +116,9 @@ describe("liveKeysFor", () => {
 describe("useCrmLive", () => {
   beforeEach(() => {
     clock.at = 0;
+    // Real time is let through (the testing library's waits need it), so a fake clock can run ahead of what a test advanced by however
+    // long the machine took. Final review C m4: every "not yet" check sits at most half way into the 5-second pause, so a slow machine
+    // has 2.5 seconds of margin and never fails a check falsely (and a fast one cannot pass one falsely: the reads happen at 5 seconds).
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
   afterEach(() => {
@@ -204,9 +207,9 @@ describe("useCrmLive", () => {
     sendToEveryone("crm.lead.assigned", { ...assignment(), assignedUserId: colleague });
     await advance(50);
     expect(toasts()).not.toBeInTheDocument();
-    await advance(3950);
+    await advance(2450);
     expect(app.crm.myDayReads()).toBe(1);
-    await advance(1000);
+    await advance(2500);
     await waitFor(() => {
       expect(app.crm.myDayReads()).toBe(2);
     });
@@ -242,9 +245,9 @@ describe("useCrmLive", () => {
     await waitFor(async () => {
       expect(await toastItems()).toHaveLength(3);
     });
-    await advance(4000);
+    await advance(2500);
     expect(app.crm.myDayReads()).toBe(2);
-    await advance(1000);
+    await advance(2500);
     await waitFor(() => {
       expect(app.crm.myDayReads()).toBe(3);
     });
@@ -349,9 +352,9 @@ describe("useCrmLive", () => {
     await waitFor(() => {
       expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
     });
-    await advance(4000);
+    await advance(2500);
     expect(app.crm.myDayReads()).toBe(1);
-    await advance(1000);
+    await advance(2500);
     await waitFor(() => {
       expect(app.crm.myDayReads()).toBe(2);
     });

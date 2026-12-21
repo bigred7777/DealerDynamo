@@ -28,4 +28,20 @@ describe("workspaceWords", () => {
       expect(word).not.toMatch(/[\u2013\u2014]/);
     }
   });
+
+  // Final review B Minor 16: the template preview's merge-field words are feature text, kept here with the rest.
+  it("hold the merge-field words of the template preview", () => {
+    expect(workspaceWords.composer.mergeFields).toEqual({
+      "customer.firstname": "[first name]",
+      "customer.lastname": "[last name]",
+      "salesperson.name": "[your name]",
+      "salesperson.email": "[your email]",
+      "rooftop.name": "[store name]",
+      "rooftop.phone": "[store phone]",
+      "vehicle.year": "[vehicle year]",
+      "vehicle.make": "[vehicle make]",
+      "vehicle.model": "[vehicle model]",
+      "appointment.start": "[appointment time]",
+    });
+  });
 });

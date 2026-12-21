@@ -54,7 +54,15 @@ const same = (a: string | undefined, b: string | undefined) => a !== undefined &
  * store and says so once (`storeLostFor`); a stale choice found on arrival is replaced without a word. The session forgets the choice
  * when it ends (`AuthProvider`, `src/app/crmStoreChoice.ts`).
  */
-export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, children }: CrmAreaProviderProps) {
+export function CrmAreaProvider(props: CrmAreaProviderProps) {
+  const userId = useAuth().user?.userId;
+  // Keyed by the person (final review B Minor 8): when the signed-in account changes in place (a check found someone else), the whole
+  // area starts again, so nothing of the previous person's state stays: the store choice, the lists' memories, and what the pages
+  // under it hold (a search typed, a draft, an open dialog).
+  return <CrmAreaState key={userId?.toLowerCase() ?? ""} {...props} />;
+}
+
+function CrmAreaState({ now = systemNow, viewerZone: givenZone, children }: CrmAreaProviderProps) {
   const auth = useAuth();
   const me = auth.user;
   const userId = me?.userId;
@@ -62,19 +70,10 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
   // The store last shown: if it disappears from /api/me, the person is told.
   const [shown, setShown] = useState<string | undefined>(undefined);
   const [storeLostFor, setStoreLostFor] = useState<string | undefined>(undefined);
-  // The person this state belongs to. When the signed-in account changes in place (a check found someone else), nothing of the
-  // previous person's choice carries over: start again from the new person's own kept store.
-  const [forUser, setForUser] = useState(userId);
-  if (forUser !== userId) {
-    setForUser(userId);
-    setWanted(userId === undefined ? undefined : readStoreChoice(userId));
-    setShown(undefined);
-    setStoreLostFor(undefined);
-  }
   const store = me === undefined ? undefined : chooseStore(me, wanted);
 
   // Following /api/me during render (the accepted pattern): settle the choice on the store actually shown.
-  if (store !== undefined && forUser === userId) {
+  if (store !== undefined) {
     if (shown !== undefined && same(shown, wanted) && !same(store.rooftopId, wanted)) {
       setStoreLostFor(store.name);
     }
@@ -95,7 +94,8 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
     setStoreLostFor(undefined);
   }, []);
 
-  // The Customers list's last search, in memory only (a box made once, read and written by the list); a new person starts with none.
+  // The Customers list's last search, in memory only (a box made once, read and written by the list); a new person starts with none
+  // (the area is made again for them).
   const [customerSearch] = useState<CustomerSearchMemory>(() => {
     let kept: CustomerSearch = { text: "", page: 1 };
     return {
@@ -110,15 +110,6 @@ export function CrmAreaProvider({ now = systemNow, viewerZone: givenZone, childr
   const [taskFilters] = useState(() => memoryBox(defaultTaskFilters));
   const [appointmentFilters] = useState(() => memoryBox(noAppointmentFilters));
   const [dashboardRange] = useState(() => memoryBox(noDashboardRange));
-  // A new person starts with nothing of the last one's.
-  useEffect(() => {
-    customerSearch.keep({ text: "", page: 1 });
-    leadFilters.keep(noLeadFilters);
-    taskFilters.keep(defaultTaskFilters);
-    appointmentFilters.keep(noAppointmentFilters);
-    dashboardRange.keep(noDashboardRange);
-  }, [userId, customerSearch, leadFilters, taskFilters, appointmentFilters, dashboardRange]);
-
   // The customers whose History is on screen (a count per id, so two mounts of one History do not undo each other).
   const [openHistories] = useState<OpenHistories>(() => {
     const open = new Map<string, number>();

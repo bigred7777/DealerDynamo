@@ -292,7 +292,8 @@ function ConvertedDialog({
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
-  const [version, setVersion] = useState(opened.rowVersion);
+  // The copy the next save is made from: what was opened, then what a Reload read (its version is sent; B-I1 compares the rest).
+  const [basis, setBasis] = useState(opened);
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const [reloading, setReloading] = useState(false);
 
@@ -301,7 +302,7 @@ function ConvertedDialog({
     try {
       const fresh = await readLead(opened.id);
       queryClient.setQueryData(crmKeys.lead(opened.id), fresh);
-      setVersion(fresh.rowVersion);
+      setBasis(fresh);
       setRefusal(fresh.status === "Working" ? undefined : { title: words.statusMoved, final: true });
     } catch (error) {
       setRefusal(refusalOf(error, words.unclear.status));
@@ -314,7 +315,7 @@ function ConvertedDialog({
     void runOnce(async () => {
       setRefusal(undefined);
       try {
-        await change.mutateAsync({ lead: { ...opened, rowVersion: version }, status: "Converted" });
+        await change.mutateAsync({ lead: basis, status: "Converted" });
         change.reset();
         toast.show(words.done.Converted);
         onClose(true);

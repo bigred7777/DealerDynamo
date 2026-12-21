@@ -5,6 +5,7 @@ import { Button, Pill } from "../../../ui";
 import { formatPhone } from "../../shared/phone";
 import { useCrmArea } from "../area/useCrmArea";
 import { formatDay, formatStoreDate } from "../crmTime";
+import { useWorkspace } from "../workspace/workspaceContext";
 import type { CustomerConsentView, CustomerEmailView, CustomerPhoneView } from "../crmTypes";
 import { ConsentDialog } from "./ConsentDialog";
 import { AddPointDialog, ClearBounceDialog, RemovePointDialog } from "./ContactPointDialogs";
@@ -108,11 +109,13 @@ function PointRow({ id, shown, label, primary, channel, consent, extra, actions,
  * read only; nothing records or changes call consent here.
  */
 export function CustomerDetails({ read, onReload }: { read: CustomerRead; onReload: () => void }) {
-  const { me, canAnywhere, storeZone } = useCrmArea();
+  const { me, canAnywhere } = useCrmArea();
+  // The workspace's zone: the acting store's (on a lead page, the lead's store, as every other time there: final review B Minor 7).
+  const { zone } = useWorkspace();
   const [open, setOpen] = useState<Open | undefined>(undefined);
   const { customer } = read;
   const canWrite = canAnywhere("customer.write");
-  const day = (instant: string) => formatStoreDate(instant, storeZone);
+  const day = (instant: string) => formatStoreDate(instant, zone);
   const storeName = (id: string) => me.rooftops.find((s) => s.rooftopId.toLowerCase() === id.toLowerCase())?.name ?? words.records.otherStore;
   const close = () => {
     setOpen(undefined);
