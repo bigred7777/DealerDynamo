@@ -341,9 +341,12 @@ public sealed partial class InboundMessageService(
         InboundOutcome outcome, CancellationToken ct)
     {
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
-        // CRM daily work Task 5: whose reply it is, read BEFORE this transaction writes the conversation and the message. The rule does not
-        // read the message being delivered, and reading other customers' rows while holding this message's locks would deadlock with a
-        // concurrent inbound message (without read-committed snapshot, two such transactions each wait for the other's new rows).
+        // CRM daily work Task 5: whose reply it is, read BEFORE this method writes the conversation and the message. The rule does not read
+        // the message being delivered, and reading other customers' rows while holding this message's locks could deadlock with a
+        // concurrent inbound message (without read-committed snapshot, two such transactions each wait for the other's new rows). This
+        // removes that wait for a known sender only: for an unknown sender this transaction has already written the customer, the lead
+        // and its outbox rows (CreateLeadAsync) before this read, so two such messages at one store can still wait on each other. A
+        // deadlock victim is retried by the lead transaction, and read-committed snapshot (on by default on Azure SQL Database) avoids it.
         Guid? owner = notifyStaff ? await ReplyWaiting.OwnerAsync(db, customerId, rooftopId, ct) : null;
         var to = message.To;
         var conversationId = await Conversations.GetOrCreateAsync(db, customerId, message.Channel, rooftopId, message.Subject, now, ct);

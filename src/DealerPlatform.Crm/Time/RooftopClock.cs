@@ -33,8 +33,10 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
 
     /// <summary>
     /// As <see cref="ZoneForAsync"/>, but null instead of throwing when neither the rooftop nor the tenant has a <see cref="SettingKey"/>
-    /// value, or the value is not a known zone (CRM daily work Task 6: My day still answers what does not depend on the store's day). The
-    /// same resolution as <c>/api/me</c>, which answers an empty time zone in exactly these cases.
+    /// value, or the value is not a known zone (CRM daily work Task 6: My day still answers what does not depend on the store's day). For
+    /// every value the settings accept (Windows ids), <c>/api/me</c> answers an empty time zone in exactly these cases. It converts with
+    /// <c>TimeZoneInfo.TryConvertWindowsIdToIanaId</c>, not this lookup, so a value written past the settings
+    /// check (an IANA id put in by hand) can resolve here while <c>/api/me</c> answers it empty.
     /// </summary>
     public async Task<TimeZoneInfo?> TryZoneForAsync(Guid rooftopId, CancellationToken ct)
     {

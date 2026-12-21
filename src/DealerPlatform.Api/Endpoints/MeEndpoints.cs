@@ -106,7 +106,9 @@ public static partial class MeEndpoints
 
     /// <summary>
     /// The IANA id of a Windows time zone id (the <c>TimeZone</c> setting holds Windows ids; browsers format with IANA ids), or empty for a
-    /// missing, blank or unknown value: <c>/api/me</c> never fails for it.
+    /// missing, blank or unknown value: <c>/api/me</c> never fails for it. The server's clock (<c>RooftopClock</c>) resolves the same setting
+    /// with <c>TimeZoneInfo.FindSystemTimeZoneById</c>: the two agree for every value the settings accept (Windows ids),
+    /// not for a value written past the settings check (an IANA id, which this answers empty and the clock resolves).
     /// </summary>
     internal static string IanaZone(string? windowsId) =>
         !string.IsNullOrWhiteSpace(windowsId) && TimeZoneInfo.TryConvertWindowsIdToIanaId(windowsId, out var iana) ? iana : "";
