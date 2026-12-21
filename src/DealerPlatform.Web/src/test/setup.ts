@@ -84,6 +84,8 @@ afterEach(async () => {
   resumeGuardedPaths();
   endSecondStep();
   resetViewAsState();
+  // The CRM area keeps the chosen store in this tab's session storage.
+  if (typeof sessionStorage !== "undefined") sessionStorage.clear();
   if (unhandledRequests.length > 0) {
     const requests = unhandledRequests.splice(0).join(", ");
     throw new Error(`The test made requests no mock handler answered: ${requests}`);

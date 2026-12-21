@@ -151,11 +151,12 @@ test("the colleague accepts the emailed invitation and signs in", async ({ brows
   watchSockets(zoePage);
   zoe = await acceptInvitationAs(
     zoePage,
-    { ...colleague, landing: (p) => p.getByRole("heading", { level: 1, name: "Colleagues" }) },
+    { ...colleague, landing: (p) => p.getByRole("heading", { level: 1, name: "My day" }) },
     invitation.token,
   );
   await signIn(zoePage, zoe.account);
-  await expect(zoePage).toHaveURL(/\/chat$/);
+  // A salesperson lands on the CRM area's My day (CRM daily work).
+  await expect(zoePage).toHaveURL(/\/crm$/);
 });
 
 test("People shows the colleague's name and the address as typed", async () => {

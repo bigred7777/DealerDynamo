@@ -10,6 +10,12 @@ namespace DealerPlatform.Crm.Pipeline;
 public sealed record TaskActor(
     Guid UserId, IReadOnlySet<Guid> ReadRooftops, IReadOnlySet<Guid> WriteRooftops, IReadOnlySet<Guid> AssignRooftops);
 
+/// <summary>
+/// What a task list keeps (CRM daily work Task 4). Each set member narrows <see cref="TaskService.Visible"/>; <c>Assignee</c> null means anyone
+/// whose tasks the caller may see, so no filter widens what the caller sees.
+/// </summary>
+public sealed record TaskListFilter(Guid? Assignee, TaskStatus? Status, DateTime? DueBefore, Guid? CustomerId, Guid? LeadId);
+
 /// <summary>A new task (already parsed). <c>AssignedUserId</c> null means the caller.</summary>
 public sealed record TaskInput(
     string? Title, TaskType Type, TaskPriority Priority, DateTime? DueAt, Guid? AssignedUserId, Guid? CustomerId, Guid? LeadId, Guid? OpportunityId);
@@ -61,15 +67,25 @@ public sealed class TaskService(PlatformDbContext db, TimeProvider time)
     public Task<CrmTask?> GetAsync(Guid id, TaskActor actor, CancellationToken ct) =>
         Visible(actor).SingleOrDefaultAsync(t => t.Id == id, ct);
 
-    /// <summary>One page of <paramref name="assignee"/>'s visible tasks, soonest due first (no due date last). The caller has checked who may ask for whom.</summary>
+    /// <summary>
+    /// One page of the visible tasks <paramref name="filter"/> keeps, soonest due first (no due date last). The caller has checked who may ask
+    /// for whom.
+    /// </summary>
     public async Task<(IReadOnlyList<CrmTask> Items, int Total)> ListAsync(
-        TaskActor actor, Guid assignee, TaskStatus? status, DateTime? dueBefore, int page, int pageSize, CancellationToken ct)
+        TaskActor actor, TaskListFilter filter, int page, int pageSize, CancellationToken ct)
     {
-        var query = Visible(actor).Where(t => t.AssignedUserId == assignee);
-        if (status is { } s)
+        ArgumentNullException.ThrowIfNull(filter);
+        var query = Visible(actor);
+        if (filter.Assignee is { } assignee)
+            query = query.Where(t => t.AssignedUserId == assignee);
+        if (filter.Status is { } s)
             query = query.Where(t => t.Status == s);
-        if (dueBefore is { } before)
+        if (filter.DueBefore is { } before)
             query = query.Where(t => t.DueAt != null && t.DueAt < before);
+        if (filter.CustomerId is { } customer)
+            query = query.Where(t => t.CustomerId == customer);
+        if (filter.LeadId is { } lead)
+            query = query.Where(t => t.LeadId == lead);
         var total = await query.CountAsync(ct);
         var items = await query.OrderBy(t => t.DueAt == null).ThenBy(t => t.DueAt).ThenBy(t => t.CreatedAt).ThenBy(t => t.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);

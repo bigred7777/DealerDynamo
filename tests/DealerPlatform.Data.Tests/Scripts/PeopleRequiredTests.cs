@@ -131,7 +131,7 @@ public sealed class PeopleRequiredTests(SqlServerFixture sql)
 
         Assert.True(exit == 0, output + error);
         Assert.Contains("Database migrated.", output, StringComparison.Ordinal);
-        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db)); // Task 8 ruling Q2: step (d) waits a run
+        Assert.Equal(StepDAndLater(), await PendingAsync(db)); // Task 8 ruling Q2: step (d) waits a run
         Assert.Equal(0, await AllowsNullAsync(db));
         var next = await MigratorWithStepDAsync(db);
         Assert.True(next.Exit == 0, next.Output + next.Error);

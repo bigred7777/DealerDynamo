@@ -249,8 +249,11 @@ export type ClientPaths = { [Path in keyof paths]: ClientPathItem<paths[Path]> }
 type Method = "get" | "put" | "post" | "delete" | "patch";
 type AnyMedia = `${string}/${string}`;
 
-/** The only options a request may carry. Everything else openapi-fetch or `fetch` would take is refused (see `restricted`). */
-const allowedOptions: ReadonlySet<string> = new Set(["params", "body", "parseAs", "signal"]);
+/**
+ * The only options a request may carry. Everything else openapi-fetch or `fetch` would take is refused (see `restricted`). `cache` only
+ * as "no-store", for an answer the browser must never keep (a customer's record): it can only make a request store less.
+ */
+const allowedOptions: ReadonlySet<string> = new Set(["params", "body", "parseAs", "signal", "cache"]);
 /**
  * The options openapi-fetch and `fetch` know that a request may not carry, as types: its own `fetch`, `middleware`, `baseUrl` or
  * `Request` (each would go around `send` or the antiforgery middleware), `headers` (headers the API defines go in
@@ -269,7 +272,6 @@ type RefusedOptions = {
     | "method"
     | "credentials"
     | "mode"
-    | "cache"
     | "redirect"
     | "referrer"
     | "referrerPolicy"
@@ -279,7 +281,7 @@ type RefusedOptions = {
     | "window"
     | "duplex"]?: never;
 };
-type InitFor<Path extends keyof ClientPaths, M extends Method> = MaybeOptionalInit<ClientPaths[Path], M> & RefusedOptions;
+type InitFor<Path extends keyof ClientPaths, M extends Method> = MaybeOptionalInit<ClientPaths[Path], M> & RefusedOptions & { cache?: "no-store" };
 /** As openapi-fetch's own: the options are optional when the operation needs none. */
 type InitArgument<Init> = object extends Init ? [(Init & Record<string, unknown>)?] : [Init & Record<string, unknown>];
 type ApiMethod<M extends Method> = <Path extends ClientPathsWithMethod<Client<ClientPaths>, M>, Init extends InitFor<Path, M>>(
@@ -289,7 +291,7 @@ type ApiMethod<M extends Method> = <Path extends ClientPathsWithMethod<Client<Cl
 
 /**
  * The typed API client as the app sees it: the five request methods, and nothing that could change how requests are sent (no
- * `use`; of the per-request options only `params`, `body`, `parseAs` and `signal`). A refused request resolves with `error` (the
+ * `use`; of the per-request options only `params`, `body`, `parseAs`, `signal` and `cache: "no-store"`). A refused request resolves with `error` (the
  * problem details) and `response`: turn them into an `ApiError` with `toApiError(response, error)`.
  */
 export interface ApiClient {
@@ -308,8 +310,8 @@ function rawClient(boundTo: number | undefined): Client<ClientPaths> {
 }
 
 /**
- * `method`, taking only the allowed four options. A call whose options hold anything else is refused before anything is built or
- * sent. What reaches openapi-fetch is a new object with those four and nothing more: it reads its options by destructuring, which
+ * `method`, taking only the allowed options. A call whose options hold anything else is refused before anything is built or
+ * sent. What reaches openapi-fetch is a new object with those and nothing more: it reads its options by destructuring, which
  * also sees inherited and non-enumerable properties, and those must not get through either.
  */
 function restricted<Arguments extends unknown[], Result>(method: (...rest: Arguments) => Promise<Result>): (...rest: Arguments) => Promise<Result> {
@@ -324,7 +326,7 @@ function restricted<Arguments extends unknown[], Result>(method: (...rest: Argum
     for (const name in given) {
       names.add(name);
     }
-    const refused = [...names].find((name) => !allowedOptions.has(name));
+    const refused = [...names].find((name) => !allowedOptions.has(name) || (name === "cache" && given[name] !== "no-store"));
     if (refused !== undefined) {
       // Rejected rather than thrown: callers await the call or chain on it.
       return Promise.reject(new Error(`A request cannot carry the option "${refused}".`));

@@ -191,4 +191,53 @@ test.describe("live chat on the production build", () => {
 
     expect(problems.messages).toEqual([]);
   });
+
+  // CRM daily work Task 17: the CRM area on the production build, under the CSP. The customer page's tabs (Radix Tabs, which set
+  // their state from script) switched with the keyboard, a dialog, a toast and the dashboard, with no console error or CSP violation.
+  // The same signed-in administrator, who holds every permission at the store; the customer is made up.
+  test("the CRM customer page with its tabs, a dialog, a toast and the dashboard load under the CSP with no console error", async () => {
+    const problems = await watch(dealerPage, { dealerUser: true });
+    await dealerPage.goto("/crm");
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "My day" })).toBeVisible();
+    await dealerPage.goto("/crm/customers/new");
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "New customer" })).toBeVisible();
+    await dealerPage.getByLabel("First name").fill("Casey");
+    await dealerPage.getByLabel("Last name").fill("Placeholder");
+    await dealerPage.getByRole("button", { name: "Create customer" }).click();
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "Casey Placeholder" })).toBeVisible();
+
+    const history = dealerPage.getByRole("tab", { name: "History" });
+    await expect(history).toHaveAttribute("aria-selected", "true");
+    // The tabs are activated by hand: an arrow moves focus, Enter shows the tab.
+    await history.focus();
+    await dealerPage.keyboard.press("ArrowRight");
+    await expect(dealerPage.getByRole("tab", { name: "Tasks and appointments" })).toBeFocused();
+    await dealerPage.keyboard.press("Enter");
+    await expect(dealerPage.getByRole("tab", { name: "Tasks and appointments" })).toHaveAttribute("aria-selected", "true");
+    await expect(dealerPage.getByRole("region", { name: "Tasks" })).toBeVisible();
+    await expect(dealerPage.getByRole("tab", { name: "Tasks and appointments" })).toBeFocused();
+    await dealerPage.keyboard.press("ArrowRight");
+    await expect(dealerPage.getByRole("tab", { name: "Details" })).toBeFocused();
+    await dealerPage.keyboard.press("Enter");
+    await expect(dealerPage.getByRole("tab", { name: "Details" })).toHaveAttribute("aria-selected", "true");
+
+    await dealerPage.getByRole("button", { name: "Edit profile" }).click();
+    await expect(dealerPage.getByRole("dialog", { name: "Edit profile" })).toBeVisible();
+    await dealerPage.keyboard.press("Escape");
+    await expect(dealerPage.getByRole("dialog")).toBeHidden();
+
+    await dealerPage.getByRole("tab", { name: "Tasks and appointments" }).click();
+    await dealerPage.getByRole("region", { name: "Tasks" }).getByRole("button", { name: "Add task" }).click();
+    const add = dealerPage.getByRole("dialog", { name: "Add a task" });
+    await add.getByLabel(/^Title/).fill(`E2E test task on the production build (${run})`);
+    await add.getByLabel(/^Due time/).fill("23:55");
+    await add.getByRole("button", { name: "Add task" }).click();
+    await expect(dealerPage.getByRole("region", { name: "Notifications" }).getByText("Task added.")).toBeVisible();
+
+    await dealerPage.goto("/crm/dashboard");
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(dealerPage.getByTestId("dashboard-status")).toContainText("Figures as of");
+
+    expect(problems.messages).toEqual([]);
+  });
 });

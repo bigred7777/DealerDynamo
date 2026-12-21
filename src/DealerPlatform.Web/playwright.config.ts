@@ -15,6 +15,9 @@ import { localTarget } from "./config/e2eTarget";
 //   the dealer administration specs read invitations there (e2e/support/mail.ts). Never a real mailbox.
 // - DP_E2E_SQL_CONTAINER: the AppHost's SQL Server container, for the one raw database set-up (e2e/support/database.ts), when it is not
 //   found by itself.
+// - DP_E2E_WEBHOOK_SIGNING_KEY: the local stack's webhook signing key, which the AppHost generates on its first run
+//   (`aspire secret get Parameters:webhook-signing-key` from the repository root). e2e/crm-daily-work.spec.ts signs a made-up inbound text
+//   with it; that test stops with the reason when it is not set.
 // - DP_E2E_CHROMIUM_PATH: a Chrome or Chromium to use instead of Playwright's own (`npx playwright install chromium`), on a machine
 //   where that download is not possible.
 const executablePath = process.env["DP_E2E_CHROMIUM_PATH"];

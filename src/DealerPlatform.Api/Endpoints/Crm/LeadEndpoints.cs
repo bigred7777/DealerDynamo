@@ -3,6 +3,7 @@ using DealerPlatform.Api.Hosting;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using Microsoft.EntityFrameworkCore;
@@ -15,7 +16,10 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// body rooftop outside that scope. Paging is <c>page</c> / <c>pageSize</c> (default 25, max 100). Changes need <c>If-Match</c>
 /// (428 missing, 412 stale) and answer 204 with the new <c>ETag</c>. Request and response bodies never reach the logs (PII).
 /// <list type="bullet">
-/// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>). Both carry <c>releasedAt</c> (Plan 6 Task 2): when a lead held while the dealer was suspended was released (its first-response clock starts there); null for a lead never held.</item>
+/// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|unassigned|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>). Both carry <c>releasedAt</c> (Plan 6 Task 2): when a lead held while the dealer was suspended was released (its first-response clock starts there); null for a lead never held.</item>
+/// <item>Rows name the customer (<see cref="CustomerNames.Display"/>), the lead source and the assigned person (CRM daily work Task 3): one
+/// customer query, one source query and one <see cref="ICrmPeopleNames"/> read per answer, never one per row; a person's name is
+/// "Name unavailable" while the key that protects names cannot be reached.</item>
 /// <item><c>POST /api/leads</c> (<c>lead.write</c>): manual or phone-up entry, processed in the same transaction (<see cref="LeadService.CreateManualAsync"/>) → 201 <c>{leadId, outcome}</c>.</item>
 /// <item><c>POST /api/leads/{id}/assign {userId, bdcUserId?}</c> (<c>lead.assign</c>); the target must hold <c>lead.write</c> at the lead's rooftop (400 otherwise). 200 <c>{opportunityMoved}</c> with the new ETag: the lead's open opportunity follows the lead when it was unowned or owned by the previous assignee (<see cref="LeadService.AssignAsync"/>).</item>
 /// <item><c>POST /api/leads/{id}/status {status, reason?}</c> (<c>lead.write</c>): 409 <c>invalid-transition</c> for a move not allowed, 400 for a missing reason.</item>
@@ -31,12 +35,14 @@ public static class LeadEndpoints
 
     public sealed record LeadListItem(
         Guid Id, Guid RooftopId, Guid CustomerId, Guid LeadSourceId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId,
-        Guid? BdcUserId, DateTime? FirstResponseAt, Guid? DuplicateOfLeadId, DateTime? ReleasedAt);
+        Guid? BdcUserId, DateTime? FirstResponseAt, Guid? DuplicateOfLeadId, DateTime? ReleasedAt, string? CustomerDisplayName,
+        string LeadSourceName, string? AssignedUserDisplayName);
 
     public sealed record LeadDetail(
         Guid Id, Guid RooftopId, Guid CustomerId, Guid LeadSourceId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId,
         Guid? BdcUserId, DateTime? FirstResponseAt, Guid? DuplicateOfLeadId, Guid? VehicleOfInterestId, int? DesiredYear, string? DesiredMake,
-        string? DesiredModel, string? TradeInDescription, string RowVersion, DateTime? ReleasedAt);
+        string? DesiredModel, string? TradeInDescription, string RowVersion, DateTime? ReleasedAt, string? CustomerDisplayName,
+        string LeadSourceName, string? AssignedUserDisplayName);
 
     public sealed record PersonRequest(string? FirstName, string? LastName, string? Email, string? Phone, string? PostalCode);
 
@@ -62,18 +68,29 @@ public static class LeadEndpoints
     public static IEndpointRouteBuilder MapLeadEndpoints(this IEndpointRouteBuilder app)
     {
         var leads = app.MapGroup("/api/leads");
-        leads.MapGet("", ListAsync).RequirePermission("lead.read");
-        leads.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read");
-        leads.MapPost("", CreateAsync).RequirePermission("lead.write");
-        leads.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign");
-        leads.MapPost("/{id:guid}/status", StatusAsync).RequirePermission("lead.write");
+        // CRM daily work Task 1: the operations the screens use are documented one by one (reprocessing is not).
+        leads.MapGet("", ListAsync).RequirePermission("lead.read")
+            .Documented().WithName("listLeads").WithTags(OpenApiSetup.CrmTag).Produces<PagedResult<LeadListItem>>()
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftopId filter names a rooftop outside your lead.read rooftops (problem type not-found).");
+        leads.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read")
+            .Documented().WithName("getLead").WithTags(OpenApiSetup.CrmTag).Produces<LeadDetail>().WithETag(StatusCodes.Status200OK);
+        leads.MapPost("", CreateAsync).RequirePermission("lead.write")
+            .Documented().WithName("createLead").WithTags(OpenApiSetup.CrmTag).Produces<ManualLeadResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).");
+        leads.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign")
+            .Documented().WithName("assignLead").WithTags(OpenApiSetup.CrmTag).Produces<AssignResponse>()
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status200OK);
+        leads.MapPost("/{id:guid}/status", StatusAsync).RequirePermission("lead.write")
+            .Documented().WithName("changeLeadStatus").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The move is not allowed from the lead's current status (problem type invalid-transition).");
         leads.MapPost("/raw/{rawId:guid}/reprocess", ReprocessAsync).RequirePermission("crm.configure");
         return app;
     }
 
     private static async Task<IResult> ListAsync(
         Guid? rooftopId, string? status, string? assignedTo, DateTime? receivedFrom, DateTime? receivedTo, int? page, int? pageSize,
-        PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
+        PlatformDbContext db, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var p = page ?? 1;
@@ -86,14 +103,17 @@ public static class LeadEndpoints
         if (status is not null && (statusFilter = PipelineHttp.ParseEnum<LeadStatus>(status)) is null)
             errors["status"] = $"Must be one of {string.Join(", ", Enum.GetNames<LeadStatus>())}.";
         Guid? assignee = null;
+        var unassigned = false;
         if (assignedTo is not null)
         {
             if (assignedTo.Equals("me", StringComparison.OrdinalIgnoreCase))
                 assignee = db.Tenant.UserId ?? Guid.Empty;
+            else if (assignedTo.Equals("unassigned", StringComparison.OrdinalIgnoreCase))
+                unassigned = true; // CRM daily work Task 4: no salesperson (a BDC user alone does not count)
             else if (Guid.TryParse(assignedTo, out var parsed))
                 assignee = parsed;
             else
-                errors["assignedTo"] = "Must be me or a user id.";
+                errors["assignedTo"] = "Must be me, unassigned or a user id.";
         }
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
@@ -109,6 +129,8 @@ public static class LeadEndpoints
             query = query.Where(l => l.Status == s);
         if (assignee is { } a)
             query = query.Where(l => l.AssignedUserId == a);
+        if (unassigned)
+            query = query.Where(l => l.AssignedUserId == null);
         if (receivedFrom is { } from)
             query = query.Where(l => l.ReceivedAt >= from.ToUniversalTime());
         if (receivedTo is { } to)
@@ -118,21 +140,48 @@ public static class LeadEndpoints
         var items = await query.OrderByDescending(l => l.ReceivedAt).ThenBy(l => l.Id).Skip((p - 1) * size).Take(size)
             .Select(l => new { l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type, l.Status, l.ReceivedAt, l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.ReleasedAt })
             .ToListAsync(ct);
+        var customers = await CustomerNames.OfAsync(db, [.. items.Select(l => l.CustomerId)], ct);
+        var sources = await SourceNamesAsync(db, [.. items.Select(l => l.LeadSourceId)], ct);
+        var names = await people.NamesAsync(db, [.. items.Where(l => l.AssignedUserId is not null).Select(l => l.AssignedUserId!.Value)], ct);
         return TypedResults.Ok(new PagedResult<LeadListItem>(
             [.. items.Select(l => new LeadListItem(l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt,
-                l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.ReleasedAt))], p, size, total));
+                l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.ReleasedAt, customers.GetValueOrDefault(l.CustomerId),
+                sources.GetValueOrDefault(l.LeadSourceId, ""), NameOf(names, l.AssignedUserId)))], p, size, total));
     }
 
-    private static async Task<IResult> GetAsync(Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
+    private static async Task<IResult> GetAsync(
+        Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var l = await db.Set<Lead>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
         if (l is null || !scope.AllowedRooftops("lead.read").Contains(l.RooftopId))
             return PipelineHttp.NotFound("The lead was not found.");
+        var customers = await CustomerNames.OfAsync(db, [l.CustomerId], ct);
+        var sources = await SourceNamesAsync(db, [l.LeadSourceId], ct);
+        var names = await people.NamesAsync(db, l.AssignedUserId is { } assignee ? [assignee] : [], ct);
         IfMatch.SetETag(response, l.RowVersion);
         return TypedResults.Ok(new LeadDetail(l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt,
             l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.VehicleOfInterestId, l.DesiredYear, l.DesiredMake,
-            l.DesiredModel, l.TradeInDescription, Convert.ToBase64String(l.RowVersion), l.ReleasedAt));
+            l.DesiredModel, l.TradeInDescription, Convert.ToBase64String(l.RowVersion), l.ReleasedAt, customers.GetValueOrDefault(l.CustomerId),
+            sources.GetValueOrDefault(l.LeadSourceId, ""), NameOf(names, l.AssignedUserId)));
     }
+
+    /// <summary>
+    /// The names of <paramref name="sourceIds"/> in one query (none for an empty set). A deleted source keeps its name: leads still point at
+    /// it (the dashboard reads names the same way). Sources belong to the whole dealership.
+    /// </summary>
+    internal static async Task<IReadOnlyDictionary<Guid, string>> SourceNamesAsync(
+        PlatformDbContext db, IReadOnlyCollection<Guid> sourceIds, CancellationToken ct)
+    {
+        var ids = sourceIds.Distinct().ToList();
+        if (ids.Count == 0)
+            return new Dictionary<Guid, string>();
+        return await db.Set<LeadSource>().IgnoreQueryFilters().AsNoTracking().Where(s => ids.Contains(s.Id))
+            .Select(s => new { s.Id, s.Name }).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+    }
+
+    /// <summary>The person's name from names read for the whole answer; null when there is no person or the id is not a person of the dealership.</summary>
+    internal static string? NameOf(IReadOnlyDictionary<Guid, string> names, Guid? userId) =>
+        userId is { } id && names.TryGetValue(id, out var name) ? name : null;
 
     private static async Task<IResult> CreateAsync(ManualLeadRequest body, LeadService leads, IRooftopScope scope, CancellationToken ct)
     {

@@ -139,7 +139,8 @@ test("the administrator's Colleagues page says nobody else can chat yet", async 
   await expect(dealerPage.getByText("Nobody else at your dealership can chat yet")).toBeVisible();
   await expect(dealerPage.getByText("Colleagues appear here once they have accounts.")).toBeVisible();
   const menu = dealerPage.getByRole("navigation", { name: "Main menu" });
-  await expect(menu.getByRole("link")).toHaveText(["Colleagues", "DealerDynamo support", "Administration"]);
+  // An administrator holds lead.read, so chat's menu also leads to the CRM area (CRM daily work).
+  await expect(menu.getByRole("link")).toHaveText(["Colleagues", "DealerDynamo support", "CRM", "Administration"]);
   await expect(dealerPage.getByText(`${dealer.name} Chat`, { exact: true })).toBeVisible();
   await expectAccessibleAtBothWidths(dealerPage, "Colleagues, nobody else yet");
 

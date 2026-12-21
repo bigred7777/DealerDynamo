@@ -339,8 +339,10 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(a2, evt.Payload.GetProperty("rooftopId").GetGuid());
         Assert.Equal(rep2, evt.Payload.GetProperty("assignedUserId").GetGuid());
         Assert.Equal(bdc, evt.Payload.GetProperty("bdcUserId").GetGuid());
+        // The manager who assigned it is named, so a person who assigns a lead to themselves is not told of it as news.
+        Assert.Equal(manager.UserId, evt.Payload.GetProperty("actorUserId").GetGuid());
         Assert.Equal(
-            ["assignedUserId", "bdcUserId", "customerId", "leadId", "rooftopId"],
+            ["actorUserId", "assignedUserId", "bdcUserId", "customerId", "leadId", "rooftopId"],
             evt.Payload.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray());
     }
 

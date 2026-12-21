@@ -4,12 +4,15 @@ using System.Text.Json;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Caching;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Seed;
 using DealerPlatform.Identity;
+using DealerPlatform.Settings;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Platform.Tests.Api;
@@ -81,6 +84,42 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
+    /// <summary>Gives the user a new role at the rooftop holding exactly <paramref name="codes"/>.</summary>
+    private async Task GrantRoleAsync(Guid tenantId, Guid userId, Guid rooftopId, string roleName, IReadOnlyCollection<string> codes)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var role = new Role { TenantId = tenantId, Name = roleName };
+        db.Add(role);
+        foreach (var permissionId in await db.Set<Permission>().Where(p => codes.Contains(p.Code)).Select(p => p.Id).ToListAsync())
+            db.Add(new RolePermission { TenantId = tenantId, RoleId = role.Id, PermissionId = permissionId });
+        db.Add(new UserRooftopRole { TenantId = tenantId, UserId = userId, RooftopId = rooftopId, RoleId = role.Id });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>A second store of the dealership.</summary>
+    private async Task<Guid> AddRooftopAsync(Guid tenantId, string name)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var rooftop = new Rooftop { Id = Guid.NewGuid(), TenantId = tenantId, Name = name, DealerCode = "D-" + Guid.NewGuid().ToString("N")[..8] };
+        db.Add(rooftop);
+        await db.SaveChangesAsync();
+        return rooftop.Id;
+    }
+
+    /// <summary>
+    /// Writes a setting of the dealership (no rooftop) or of one store. Written before the user's first request: the API caches the dealership's
+    /// settings from then on.
+    /// </summary>
+    private async Task SetSettingAsync(Guid tenantId, Guid? rooftopId, string key, string value)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        db.Add(new TenantSetting { TenantId = tenantId, RooftopId = rooftopId, Key = key, Value = value });
+        await db.SaveChangesAsync();
+    }
+
+    private static string[] Codes(JsonElement store, string property) =>
+        [.. store.GetProperty(property).EnumerateArray().Select(c => c.GetString()!)];
+
     /// <summary>A six-digit code that is not valid in any of the accepted time steps around now.</summary>
     private string WrongCode(string key)
     {
@@ -108,6 +147,77 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(rooftop, store.GetProperty("rooftopId").GetGuid());
         Assert.EndsWith(" Main", store.GetProperty("name").GetString());
         Assert.Equal(new[] { "Desk", "Sales" }, store.GetProperty("roles").EnumerateArray().Select(r => r.GetString()!).ToArray());
+    }
+
+    [Fact]
+    public async Task Me_lists_each_store_permissions_and_time_zone()
+    {
+        var (t, storeA) = await TenantAsync();
+        var storeB = await AddRooftopAsync(t, "Example West Store");
+        await SetSettingAsync(t, null, SettingKeys.TimeZone, "Eastern Standard Time");
+        await SetSettingAsync(t, storeB, SettingKeys.TimeZone, "Pacific Standard Time");
+        var user = await SignInAsync(t, "Jordan Sample");
+        var salesperson = ReferenceData.RoleTemplates.Single(r => r.Code == "Salesperson").Permissions;
+        var manager = ReferenceData.RoleTemplates.Single(r => r.Code == "SalesManager").Permissions;
+        await GrantRoleAsync(t, user.UserId, storeA, "Salesperson", salesperson);
+        await GrantRoleAsync(t, user.UserId, storeB, "Sales Manager", manager);
+        // Task 2 review m1: another person of the dealership is a Sales Manager at store A; the signed-in person's codes there stay theirs.
+        var colleague = await TestPeople.AddAsync(Sql, t, TestSignIn.NewEmail(), "Casey Placeholder");
+        await GrantRoleAsync(t, colleague, storeA, "Sales Manager at A", manager);
+
+        var stores = (await JsonAsync(await user.Client.GetAsync("/api/me"))).GetProperty("rooftops").EnumerateArray()
+            .ToDictionary(s => s.GetProperty("rooftopId").GetGuid());
+        var a = stores[storeA];
+        Assert.Equal(salesperson.Order(StringComparer.Ordinal), Codes(a, "permissions"));
+        Assert.DoesNotContain("lead.assign", Codes(a, "permissions"));
+        Assert.Equal("America/New_York", a.GetProperty("timeZone").GetString());
+        var b = stores[storeB];
+        Assert.Equal(manager.Distinct().Order(StringComparer.Ordinal), Codes(b, "permissions"));
+        Assert.Contains("lead.assign", Codes(b, "permissions"));
+        Assert.Contains("report.read", Codes(b, "permissions"));
+        Assert.Equal("America/Los_Angeles", b.GetProperty("timeZone").GetString());
+        Assert.Equal(["Sales Manager"], Codes(b, "roles"));
+    }
+
+    [Fact]
+    public async Task Me_answers_an_empty_time_zone_when_the_setting_is_missing()
+    {
+        var (t, storeA) = await TenantAsync();
+        var storeB = await AddRooftopAsync(t, "Example North Store");
+        // The catalog refuses such a value; written directly, it stands for any id the server cannot convert.
+        await SetSettingAsync(t, storeB, SettingKeys.TimeZone, "Mars Standard Time");
+        var user = await SignInAsync(t);
+        await AssignRoleAsync(t, user.UserId, storeA, "Sales");
+        await AssignRoleAsync(t, user.UserId, storeB, "Desk");
+
+        var stores = (await JsonAsync(await user.Client.GetAsync("/api/me"))).GetProperty("rooftops").EnumerateArray()
+            .ToDictionary(s => s.GetProperty("rooftopId").GetGuid());
+        Assert.Equal("", stores[storeA].GetProperty("timeZone").GetString());
+        Assert.Equal("", stores[storeB].GetProperty("timeZone").GetString());
+        // Roles that grant nothing: no permission codes.
+        Assert.Empty(Codes(stores[storeA], "permissions"));
+        Assert.Empty(Codes(stores[storeB], "permissions"));
+    }
+
+    /// <summary>
+    /// Task 2 review m2: a store's own value wins even when the server cannot convert it, so a store with an unknown zone answers "" although
+    /// the dealership's zone is valid (no fall-back for an unknown value; the dealership's zone applies only to a store with no value).
+    /// </summary>
+    [Fact]
+    public async Task Me_answers_an_empty_time_zone_for_a_store_whose_own_value_is_unknown()
+    {
+        var (t, storeA) = await TenantAsync();
+        var storeB = await AddRooftopAsync(t, "Example North Store");
+        await SetSettingAsync(t, null, SettingKeys.TimeZone, "Eastern Standard Time");
+        await SetSettingAsync(t, storeB, SettingKeys.TimeZone, "Mars Standard Time");
+        var user = await SignInAsync(t);
+        await AssignRoleAsync(t, user.UserId, storeA, "Sales");
+        await AssignRoleAsync(t, user.UserId, storeB, "Desk");
+
+        var stores = (await JsonAsync(await user.Client.GetAsync("/api/me"))).GetProperty("rooftops").EnumerateArray()
+            .ToDictionary(s => s.GetProperty("rooftopId").GetGuid());
+        Assert.Equal("America/New_York", stores[storeA].GetProperty("timeZone").GetString());
+        Assert.Equal("", stores[storeB].GetProperty("timeZone").GetString());
     }
 
     [Fact]

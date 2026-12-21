@@ -1,5 +1,6 @@
 using System.Globalization;
 using DealerPlatform.Api.Authorization;
+using DealerPlatform.Api.Hosting;
 using DealerPlatform.Crm.Reporting;
 
 namespace DealerPlatform.Api.Endpoints.Crm;
@@ -21,7 +22,11 @@ public static class DashboardEndpoints
 
     public static IEndpointRouteBuilder MapDashboardEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/crm/dashboard", GetAsync).RequirePermission(Permission);
+        app.MapGet("/api/crm/dashboard", GetAsync).RequirePermission(Permission)
+            .Documented().WithName("getCrmDashboard").WithTags(OpenApiSetup.CrmTag).Produces<CrmDashboard>()
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your report.read rooftops (problem type not-found).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable,
+                "The key that protects people's names cannot be reached right now; try again shortly (problem type service-unavailable).");
         return app;
     }
 

@@ -1,5 +1,6 @@
 import { createContext } from "react";
 import type { components } from "../api/schema";
+import { crmAccessOf } from "./crmAccess";
 import type { SignedInAccount } from "./returnPath";
 
 export type MeResponse = components["schemas"]["MeResponse"];
@@ -62,11 +63,11 @@ export interface AuthContextValue {
 
 export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-/** The signed-in account (kind, id and whether an administrator), or undefined when nobody is signed in. Used to tie a return path to one account. */
+/** The signed-in account (kind, id, whether an administrator and its CRM access), or undefined when nobody is signed in. Used to tie a return path to one account. */
 export function signedInAccount(value: Pick<AuthContextValue, "state" | "operator" | "user">): SignedInAccount | undefined {
   if (value.state === "staff" && value.operator !== undefined) return { role: "staff", id: value.operator.id };
   if (value.state === "dealerUser" && value.user !== undefined) {
-    return { role: "dealerUser", id: value.user.userId, admin: value.user.isTenantAdmin };
+    return { role: "dealerUser", id: value.user.userId, admin: value.user.isTenantAdmin, crm: crmAccessOf(value.user) };
   }
   return undefined;
 }

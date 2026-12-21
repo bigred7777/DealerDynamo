@@ -636,7 +636,7 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         var again = await MigratorAsync(db);
         Assert.True(again.Exit == 0, again.Output + again.Error);
         Assert.Contains("Database migrated.", again.Output, StringComparison.Ordinal);
-        Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db)); // step (c) done; step (d) is held back here
+        Assert.Equal(StepDAndLater(), await PendingAsync(db)); // step (c) done; step (d) and every later migration are held back here
         await AssertConvertedAsync(people, db, second);
     }
 
@@ -859,6 +859,19 @@ public sealed class PeopleUpgradeTests(SqlServerFixture sql)
         Assert.Contains(DatabaseMigrator.PeopleEncryptedRequiredMigration, await PendingAsync(db));
         Assert.Equal(1, (int)(await Db.ScalarAsync(db.ConnectionString,
             "SELECT COLUMNPROPERTY(OBJECT_ID(N'platform.[User]'), N'EmailFingerprint', 'AllowsNull')"))!);
+    }
+
+    /// <summary>
+    /// Rollout step (d) and every platform migration after it, in order: what a run that holds step (d) back leaves pending (final review B M4).
+    /// CRM daily work Task 5 added the first later migration (<c>ConversationRooftopIndex</c>).
+    /// </summary>
+    internal static List<string> StepDAndLater()
+    {
+        using var context = new PlatformDbContext(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer("Server=unused").Options, new NullTenantContext());
+        var all = context.Database.GetMigrations().ToList();
+        var stepD = all.IndexOf(DatabaseMigrator.PeoplePlaintextRemovedMigration);
+        Assert.True(stepD > 0);
+        return [.. all.Skip(stepD)];
     }
 
     internal static async Task<List<string>> PendingAsync(ScratchDatabase db)

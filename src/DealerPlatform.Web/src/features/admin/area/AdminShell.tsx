@@ -29,6 +29,12 @@ export interface AdminShellProps {
    * Leave it out for none (view-as mode: staff never see chat). The area itself knows nothing of chat and asks it for nothing.
    */
   chatEntry?: ReactNode;
+  /**
+   * The way into the CRM area, before the chat entry, given by the route table in dealer mode: a whole list item ("CRM") or nothing
+   * (an administrator with no CRM permission), so it is rendered as given, not wrapped. Leave it out for none (view-as mode: staff
+   * never see the CRM). The area itself knows nothing of the CRM.
+   */
+  crmEntry?: ReactNode;
   /** Tests: a fixed "today" for the pages (`useAdminPage().today`). Left out, the viewer's real today, kept current past midnight. */
   today?: Date | undefined;
 }
@@ -110,7 +116,7 @@ export function AdminShell(props: AdminShellProps) {
   return <AdminShellAttempt key={attempt} {...props} onRetry={retry} />;
 }
 
-function AdminShellAttempt({ banner, chatEntry, today: fixedToday, onRetry }: AdminShellProps & { onRetry: () => void }) {
+function AdminShellAttempt({ banner, chatEntry, crmEntry, today: fixedToday, onRetry }: AdminShellProps & { onRetry: () => void }) {
   const area = useAdminArea();
   const auth = useAuth();
   const { pathname } = useLocation();
@@ -165,6 +171,7 @@ function AdminShellAttempt({ banner, chatEntry, today: fixedToday, onRetry }: Ad
                 </MenuLink>
               </li>
             ))}
+            {crmEntry}
             {chatEntry !== undefined && chatEntry !== null && <li>{chatEntry}</li>}
           </>
         )

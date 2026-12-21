@@ -18,7 +18,8 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// consent. Customers are tenant-wide (any rooftop's <c>customer.read</c> sees them); the 360's rooftop-owned sections are limited to
 /// the rooftops where the user holds that section's permission: leads, opportunities and their activities <c>lead.read</c>, deals
 /// <c>deal.read</c>, repair orders <c>ro.read</c>. A primary rooftop outside the user's <c>customer.write</c> rooftops is 404.
-/// Request and response bodies never reach the logs (PII).
+/// Request and response bodies never reach the logs (PII). The 360's lead and opportunity rows name their salesperson (CRM daily work Task 3):
+/// one <see cref="ICrmPeopleNames"/> read for both, "Name unavailable" while the key that protects names cannot be reached.
 /// <para>
 /// Sensitive data (<c>/api/customers/{id}/sensitive</c>, <see cref="SensitiveDataService"/>): PUT (<c>customer.write</c>) merges into
 /// the record (absent keeps, null clears) and answers 204 without echoing anything; GET (<c>customer.sensitive.read</c>) decrypts
@@ -66,9 +67,11 @@ public static class CustomerEndpoints
 
     public sealed record PhoneView(Guid Id, string Number, string Label, bool IsPrimary, IReadOnlyList<ConsentView> Consents);
 
-    public sealed record LeadView(Guid Id, Guid RooftopId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId, Guid? DuplicateOfLeadId);
+    public sealed record LeadView(
+        Guid Id, Guid RooftopId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId, Guid? DuplicateOfLeadId, string? AssignedUserDisplayName);
 
-    public sealed record OpportunityView(Guid Id, Guid RooftopId, Guid? LeadId, string Stage, Guid? SalespersonId, DateOnly? ExpectedCloseDate, Guid? DealId);
+    public sealed record OpportunityView(
+        Guid Id, Guid RooftopId, Guid? LeadId, string Stage, Guid? SalespersonId, DateOnly? ExpectedCloseDate, Guid? DealId, string? SalespersonDisplayName);
 
     public sealed record ActivityView(Guid Id, string Kind, string? Direction, string? Outcome, string? Body, Guid? LeadId, Guid? OpportunityId, Guid? UserId, DateTime OccurredAt);
 
@@ -83,17 +86,38 @@ public static class CustomerEndpoints
     public static IEndpointRouteBuilder MapCustomerEndpoints(this IEndpointRouteBuilder app)
     {
         var customers = app.MapGroup("/api/customers");
-        customers.MapPost("", CreateAsync).RequirePermission("customer.write");
-        customers.MapGet("", SearchAsync).RequirePermission("customer.read");
-        customers.MapGet("/{id:guid}", GetAsync).RequirePermission("customer.read");
-        customers.MapPatch("/{id:guid}", PatchAsync).RequirePermission("customer.write");
-        customers.MapPost("/{id:guid}/emails", AddEmailAsync).RequirePermission("customer.write");
-        customers.MapPost("/{id:guid}/phones", AddPhoneAsync).RequirePermission("customer.write");
-        customers.MapDelete("/{id:guid}/emails/{pointId:guid}", DeleteEmailAsync).RequirePermission("customer.write");
-        customers.MapDelete("/{id:guid}/phones/{pointId:guid}", DeletePhoneAsync).RequirePermission("customer.write");
-        customers.MapDelete("/{id:guid}/emails/{pointId:guid}/undeliverable", ClearUndeliverableAsync).RequirePermission("customer.write");
+        // CRM daily work Task 1: the operations the screens use are documented one by one (sensitive data is not).
+        customers.MapPost("", CreateAsync).RequirePermission("customer.write")
+            .Documented().WithName("createCustomer").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The primaryRooftopId is outside your customer.write rooftops (problem type not-found).")
+            .WithProblem(StatusCodes.Status409Conflict, "The customer conflicts with a concurrent change (problem type conflict).");
+        customers.MapGet("", SearchAsync).RequirePermission("customer.read")
+            .Documented().WithName("searchCustomers").WithTags(OpenApiSetup.CrmTag).Produces<PagedResult<CustomerListItem>>();
+        customers.MapGet("/{id:guid}", GetAsync).RequirePermission("customer.read")
+            .Documented().WithName("getCustomer").WithTags(OpenApiSetup.CrmTag).Produces<Customer360>().WithETag(StatusCodes.Status200OK);
+        // The body is a JSON merge patch read as raw JSON (absent and null differ): documented as an open object.
+        customers.MapPatch("/{id:guid}", PatchAsync).RequirePermission("customer.write")
+            .Documented().WithName("updateCustomer").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
+        customers.MapPost("/{id:guid}/emails", AddEmailAsync).RequirePermission("customer.write")
+            .Documented().WithName("addCustomerEmail").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status409Conflict, "The customer already has this email address, or it was changed at the same time (problem type conflict).");
+        customers.MapPost("/{id:guid}/phones", AddPhoneAsync).RequirePermission("customer.write")
+            .Documented().WithName("addCustomerPhone").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status409Conflict, "The customer already has this phone number, or it was changed at the same time (problem type conflict).");
+        customers.MapDelete("/{id:guid}/emails/{pointId:guid}", DeleteEmailAsync).RequirePermission("customer.write")
+            .Documented().WithName("removeCustomerEmail").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The email address was changed at the same time (problem type conflict).");
+        customers.MapDelete("/{id:guid}/phones/{pointId:guid}", DeletePhoneAsync).RequirePermission("customer.write")
+            .Documented().WithName("removeCustomerPhone").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The phone number was changed at the same time (problem type conflict).");
+        customers.MapDelete("/{id:guid}/emails/{pointId:guid}/undeliverable", ClearUndeliverableAsync).RequirePermission("customer.write")
+            .Documented().WithName("clearEmailUndeliverable").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The email address was changed at the same time (problem type conflict).");
         // Consent is append-only: no update or delete route (and no UPDATE/DELETE grant for dp_app).
-        customers.MapPost("/{id:guid}/consents", AddConsentAsync).RequirePermission("customer.write");
+        customers.MapPost("/{id:guid}/consents", AddConsentAsync).RequirePermission("customer.write")
+            .Documented().WithName("recordConsent").WithTags(OpenApiSetup.CrmTag).Produces<CreatedResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status409Conflict, "An OptIn on a contact point the customer opted out of: only the customer can opt back in (problem type opted-out).");
         customers.MapPut("/{id:guid}/sensitive", PutSensitiveAsync).RequirePermission("customer.write");
         customers.MapGet("/{id:guid}/sensitive", GetSensitiveAsync).RequirePermission("customer.sensitive.read");
         return app;
@@ -175,7 +199,7 @@ public static class CustomerEndpoints
     /// latest consents, vehicles, leads, opportunities, deals, repair orders and the last <see cref="ActivityLimit"/> activities.
     /// </summary>
     private static async Task<IResult> GetAsync(
-        Guid id, HttpResponse response, PlatformDbContext db, CrmReadQueries reads, IRooftopScope scope, CancellationToken ct)
+        Guid id, HttpResponse response, PlatformDbContext db, CrmReadQueries reads, IRooftopScope scope, ICrmPeopleNames people, CancellationToken ct)
     {
         var customer = await db.Set<Customer>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (customer is null)
@@ -204,13 +228,16 @@ public static class CustomerEndpoints
         var leads = await db.Set<Lead>().AsNoTracking()
             .Where(l => l.CustomerId == id && leadRooftops.Contains(l.RooftopId))
             .OrderByDescending(l => l.ReceivedAt).ThenBy(l => l.Id)
-            .Select(l => new LeadView(l.Id, l.RooftopId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt, l.AssignedUserId, l.DuplicateOfLeadId))
+            .Select(l => new { l.Id, l.RooftopId, l.Type, l.Status, l.ReceivedAt, l.AssignedUserId, l.DuplicateOfLeadId })
             .ToListAsync(ct);
         var opportunities = await db.Set<Opportunity>().AsNoTracking()
             .Where(o => o.CustomerId == id && leadRooftops.Contains(o.RooftopId))
             .OrderByDescending(o => o.CreatedAt).ThenBy(o => o.Id)
-            .Select(o => new OpportunityView(o.Id, o.RooftopId, o.LeadId, o.Stage.ToString(), o.SalespersonId, o.ExpectedCloseDate, o.DealId))
+            .Select(o => new { o.Id, o.RooftopId, o.LeadId, o.Stage, o.SalespersonId, o.ExpectedCloseDate, o.DealId })
             .ToListAsync(ct);
+        // The people the lead and opportunity rows name (only rows at the caller's lead.read stores), in one read (CRM daily work Task 3).
+        var names = await people.NamesAsync(db,
+            [.. leads.Select(l => l.AssignedUserId).Concat(opportunities.Select(o => o.SalespersonId)).OfType<Guid>()], ct);
 
         // Activities on the customer or on its leads/opportunities; one tied to a lead or opportunity at a rooftop outside the
         // user's lead.read scope is hidden like the lead itself.
@@ -234,6 +261,8 @@ public static class CustomerEndpoints
         var deals = await reads.DealsFor(id, scope.AllowedRooftops("deal.read"), ct);
         var repairOrders = await reads.RepairOrdersFor(id, scope.AllowedRooftops("ro.read"), ct);
 
+        // The answer carries the last four of the SSN and every phone and address: never stored by the browser (as the sensitive read).
+        response.Headers.CacheControl = "no-store";
         IfMatch.SetETag(response, customer.RowVersion);
         return TypedResults.Ok(new Customer360(
             customer.Id, customer.Type.ToString(), customer.FirstName, customer.LastName, customer.CompanyName,
@@ -244,7 +273,12 @@ public static class CustomerEndpoints
             [.. emails.Select(e => new EmailView(e.Id, e.Address, e.Label.ToString(), e.IsPrimary, ConsentsFor(e.Address, ContactChannel.Email),
                 e.UndeliverableAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null, e.UndeliverableReason))],
             [.. phones.Select(x => new PhoneView(x.Id, x.Number, x.Label.ToString(), x.IsPrimary, ConsentsFor(x.Number, ContactChannel.Sms, ContactChannel.Call)))],
-            vehicles, leads, opportunities, deals, repairOrders,
+            vehicles,
+            [.. leads.Select(l => new LeadView(l.Id, l.RooftopId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt, l.AssignedUserId, l.DuplicateOfLeadId,
+                LeadEndpoints.NameOf(names, l.AssignedUserId)))],
+            [.. opportunities.Select(o => new OpportunityView(o.Id, o.RooftopId, o.LeadId, o.Stage.ToString(), o.SalespersonId, o.ExpectedCloseDate, o.DealId,
+                LeadEndpoints.NameOf(names, o.SalespersonId)))],
+            deals, repairOrders,
             [.. activities.Select(a => new ActivityView(a.Id, a.Kind.ToString(), a.Direction?.ToString(), a.Outcome, a.Body, a.LeadId, a.OpportunityId, a.UserId, a.OccurredAt))]));
     }
 

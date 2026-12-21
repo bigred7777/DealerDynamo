@@ -6,8 +6,12 @@ using DealerPlatform.Api.Chat;
 using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Endpoints.Chat;
+using DealerPlatform.Api.Endpoints.Crm;
 using DealerPlatform.Api.Endpoints.Ops;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
@@ -15,6 +19,9 @@ using DealerPlatform.Data.Platform;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
+using CrmAppointmentStatus = DealerPlatform.Data.Crm.AppointmentStatus;
+using CrmTaskStatus = DealerPlatform.Data.Crm.TaskStatus;
+using CustomerActivityView = DealerPlatform.Api.Endpoints.Crm.CustomerEndpoints.ActivityView;
 
 namespace DealerPlatform.Api.Hosting;
 
@@ -37,17 +44,33 @@ public sealed record IfMatchMetadata(IfMatchUse Use);
 public sealed record ETagMetadata(IReadOnlyList<int> Statuses);
 
 /// <summary>
+/// Endpoint metadata read by the OpenAPI document only (CRM daily work Task 1): this one operation is documented although its route is not under
+/// <see cref="OpenApiSetup.DocumentedPrefixes"/>. Set with <see cref="OpenApiSetup.Documented{TBuilder}"/>.
+/// </summary>
+public sealed record DocumentedOperationMetadata;
+
+/// <summary>
+/// Endpoint metadata read by the OpenAPI document only (CRM daily work Task 1): the operation may answer <paramref name="Status"/> as a problem, for the
+/// reason <paramref name="Description"/> gives. Set with <see cref="OpenApiSetup.WithProblem{TBuilder}"/>.
+/// </summary>
+public sealed record ProblemMetadata(int Status, string Description);
+
+/// <summary>
 /// Plan 5 Task 12: the OpenAPI document of the console and admin API, <c>GET /openapi/v1.json</c> (Microsoft.AspNetCore.OpenApi), from which the
 /// admin console's typed client is generated. Served in Development and Test only (<see cref="IsServed"/>: elsewhere the document service is not
 /// even registered and the route does not exist, so it answers 404), anonymously and without tenant resolution, like the health endpoints.
 /// <list type="bullet">
-/// <item>Exclude by default: only routes under <see cref="DocumentedPrefixes"/> (whole segments) are documented, so a new route elsewhere (public
-/// ingress, health, the hub, the CRM routes) is never documented by accident.</item>
+/// <item>Exclude by default: only routes under <see cref="DocumentedPrefixes"/> (whole segments), and single operations marked
+/// <see cref="Documented{TBuilder}"/> (the CRM operations the dealership screens use), are documented, so a new route elsewhere (public ingress,
+/// health, the hub, the rest of the CRM) is never documented by accident.</item>
 /// <item>Operation ids are the endpoints' names (<c>WithName</c>, camelCase); a documented endpoint without a name fails the document.</item>
 /// <item>Schema ids are the type names; a type nested in an <c>Ops…Endpoints</c> or <c>AdminEndpoints</c> class is prefixed <c>Ops</c> or <c>Admin</c>
-/// (the two areas reuse names such as <c>EntitlementView</c>). Two types claiming the same id fail the document rather than being renamed silently.</item>
+/// (the two areas reuse names such as <c>EntitlementView</c>), and one nested in a CRM <c>&lt;Stem&gt;Endpoints</c> class is prefixed <c>&lt;Stem&gt;</c>
+/// unless its name already starts with it (the CRM classes reuse <c>StatusRequest</c>, <c>CreatedResponse</c>, ...). Closed generic types are never
+/// prefixed (their item type names them). Two types claiming the same id fail the document rather than being renamed silently.</item>
 /// <item>Errors: every operation answers <c>application/problem+json</c> with the shared <see cref="ProblemSchemaId"/> schema (RFC 9457 plus the
-/// API's extension members), as a <c>default</c> response plus the statuses its conventions imply.</item>
+/// API's extension members), as a <c>default</c> response plus the statuses its conventions imply and those it declares with
+/// <see cref="WithProblem{TBuilder}"/>.</item>
 /// <item>Conventions: cookie authentication (<see cref="CookieSchemeId"/>), the antiforgery header on unsafe methods, <c>If-Match</c> and
 /// <c>ETag</c> where the endpoint declares them (<see cref="WithIfMatch{TBuilder}"/>, <see cref="WithETag{TBuilder}"/>), and the impersonation
 /// headers on the tenant routes an operator may impersonate.</item>
@@ -75,6 +98,9 @@ public static class OpenApiSetup
 
     public const string ProblemJson = "application/problem+json";
 
+    /// <summary>The tag of every documented CRM operation.</summary>
+    public const string CrmTag = "Crm";
+
     /// <summary>The allow-list: the route prefixes (whole segments) the document describes. Everything else is excluded.</summary>
     public static readonly IReadOnlyList<string> DocumentedPrefixes = ["/ops", "/api/admin", "/api/settings", "/api/me", "/api/account", "/api/chat"];
 
@@ -98,6 +124,23 @@ public static class OpenApiSetup
     private static readonly string[] StepStatuses = Enum.GetNames<OnboardingStepStatus>();
     private static readonly string[] ConnectionStatuses = Enum.GetNames<ProviderConnectionStatus>();
     private static readonly string[] Ownerships = Enum.GetNames<ConnectionOwnership>();
+
+    // CRM daily work Task 1. Answers list the whole enumeration; requests list what the handler accepts.
+    private static readonly string[] LeadTypes = Enum.GetNames<LeadType>();
+    private static readonly string[] LeadStatuses = Enum.GetNames<LeadStatus>();
+    private static readonly string[] ContactChannels = Enum.GetNames<ContactChannel>();
+    private static readonly string[] MessageChannels = [nameof(ContactChannel.Sms), nameof(ContactChannel.Email)];
+    private static readonly string[] ConsentStatuses = Enum.GetNames<ConsentStatus>();
+    private static readonly string[] OpportunityStages = Enum.GetNames<OpportunityStage>();
+    private static readonly string[] CustomerTypes = Enum.GetNames<CustomerType>();
+    private static readonly string[] ContactLabels = Enum.GetNames<ContactLabel>();
+    private static readonly string[] ActivityKinds = Enum.GetNames<ActivityKind>();
+    private static readonly string[] LoggableActivityKinds = ActivityKinds.Where(k => k != nameof(ActivityKind.TaskCompleted)).ToArray();
+    private static readonly string[] Directions = Enum.GetNames<Direction>();
+    private static readonly string[] TaskTypes = Enum.GetNames<TaskType>();
+    private static readonly string[] TaskPriorities = Enum.GetNames<TaskPriority>();
+    private static readonly string[] AppointmentTypes = Enum.GetNames<AppointmentType>();
+    private static readonly string[] AppointmentStatuses = Enum.GetNames<CrmAppointmentStatus>();
 
     /// <summary>
     /// Final review A1: string members that carry one of a fixed set of names (an enum's names, or the admin view's account modes), listed as
@@ -141,6 +184,65 @@ public static class OpenApiSetup
         [typeof(OpsChatEndpoints.OpsChatInboxRow)] = new() { ["status"] = TenantStatuses },
         [typeof(OpsChatEndpoints.OpsChatMessageView)] = new() { ["senderKind"] = Enum.GetNames<ChatSenderKind>() },
         [typeof(OpsEndpoints.StatusRequest)] = new() { ["status"] = TenantStatuses },
+        // CRM daily work Task 1: the CRM operations the screens use.
+        [typeof(LeadEndpoints.LeadListItem)] = new() { ["type"] = LeadTypes, ["status"] = LeadStatuses },
+        [typeof(LeadEndpoints.LeadDetail)] = new() { ["type"] = LeadTypes, ["status"] = LeadStatuses },
+        [typeof(LeadEndpoints.ManualLeadRequest)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>(), ["type"] = LeadTypes },
+        [typeof(LeadEndpoints.ManualLeadResponse)] = new() { ["outcome"] = Enum.GetNames<LeadProcessingOutcome>() },
+        [typeof(LeadEndpoints.ConsentRequest)] = new() { ["channel"] = ContactChannels },
+        [typeof(LeadEndpoints.StatusRequest)] = new() { ["status"] = LeadStatuses },
+        [typeof(OpportunityEndpoints.OpportunityDetail)] = new() { ["stage"] = OpportunityStages },
+        [typeof(OpportunityEndpoints.StageRequest)] = new() { ["stage"] = OpportunityStages },
+        [typeof(CustomerEndpoints.CustomerListItem)] = new() { ["type"] = CustomerTypes },
+        [typeof(CustomerEndpoints.Customer360)] = new()
+        {
+            ["type"] = CustomerTypes, ["preferredContactMethod"] = ContactChannels, ["lifecycleStage"] = Enum.GetNames<LifecycleStage>(),
+        },
+        [typeof(CustomerEndpoints.CreateCustomerRequest)] = new() { ["type"] = CustomerTypes },
+        [typeof(CustomerEndpoints.ConsentRequest)] = new() { ["channel"] = ContactChannels, ["status"] = ConsentStatuses },
+        [typeof(CustomerEndpoints.ConsentView)] = new() { ["channel"] = ContactChannels, ["status"] = ConsentStatuses, ["basis"] = Enum.GetNames<ConsentBasis>() },
+        [typeof(CustomerEndpoints.EmailView)] = new() { ["label"] = ContactLabels },
+        [typeof(CustomerEndpoints.PhoneView)] = new() { ["label"] = ContactLabels },
+        [typeof(CustomerEndpoints.EmailRequest)] = new() { ["label"] = ContactLabels },
+        [typeof(CustomerEndpoints.PhoneRequest)] = new() { ["label"] = ContactLabels },
+        [typeof(CustomerEndpoints.LeadView)] = new() { ["type"] = LeadTypes, ["status"] = LeadStatuses },
+        [typeof(CustomerEndpoints.OpportunityView)] = new() { ["stage"] = OpportunityStages },
+        [typeof(CustomerActivityView)] = new() { ["kind"] = ActivityKinds, ["direction"] = Directions },
+        [typeof(CustomerVehicleView)] = new() { ["relationship"] = Enum.GetNames<VehicleRelationship>() },
+        [typeof(CustomerDealView)] = new()
+        {
+            ["type"] = Enum.GetNames<DealerPlatform.Data.Sales.DealType>(), ["status"] = Enum.GetNames<DealerPlatform.Data.Sales.DealStatus>(),
+            ["role"] = Enum.GetNames<DealerPlatform.Data.Sales.BuyerRole>(),
+        },
+        [typeof(CustomerRepairOrderView)] = new() { ["status"] = Enum.GetNames<DealerPlatform.Data.Service.RoStatus>() },
+        [typeof(ActivityEndpoints.ActivityRequest)] = new() { ["kind"] = LoggableActivityKinds, ["direction"] = Directions },
+        [typeof(TimelineItem)] = new()
+        {
+            ["type"] = ["Activity", "Message"], ["kind"] = ActivityKinds, ["direction"] = Directions, ["channel"] = ContactChannels,
+            ["deliveryStatus"] = Enum.GetNames<DeliveryStatus>(),
+        },
+        [typeof(TaskEndpoints.TaskItem)] = new() { ["type"] = TaskTypes, ["priority"] = TaskPriorities, ["status"] = Enum.GetNames<CrmTaskStatus>() },
+        [typeof(TaskEndpoints.TaskRequest)] = new() { ["type"] = TaskTypes, ["priority"] = TaskPriorities },
+        [typeof(AppointmentEndpoints.AppointmentItem)] = new() { ["type"] = AppointmentTypes, ["status"] = AppointmentStatuses },
+        [typeof(AppointmentEndpoints.CreateRequest)] = new() { ["type"] = AppointmentTypes },
+        [typeof(AppointmentEndpoints.StatusRequest)] = new() { ["status"] = AppointmentStatuses },
+        [typeof(MessageEndpoints.SendRequest)] = new() { ["channel"] = MessageChannels },
+        // CRM daily work Task 4: the look-ups.
+        [typeof(LeadSourceOption)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>() },
+        [typeof(SendingTemplate)] = new() { ["channel"] = MessageChannels },
+        // CRM daily work Task 6: My day.
+        [typeof(MyDayLead)] = new() { ["type"] = LeadTypes },
+        [typeof(MyDayReply)] = new() { ["channel"] = MessageChannels },
+    };
+
+    /// <summary>CRM daily work Task 6: what a screen must know about an answer that its members' types do not say.</summary>
+    private static readonly Dictionary<Type, string> TypeDescriptions = new()
+    {
+        [typeof(MyDay)] = "The signed-in person's day at a store. today (the store's local date, yyyy-MM-dd), tasks and appointments are null "
+                          + "when the store has no time zone set or its value is not a known zone; unowned is null unless the person holds lead.assign at the store. Each list "
+                          + "holds at most 10 items; total counts them all.",
+        [typeof(MyDayReply)] = "A customer waiting for a reply at the store. leadId is the customer's newest open lead at the store (null when there "
+                               + "is none), which is not always the lead whose assignee owns the reply.",
     };
 
     /// <summary>Final review A1: query parameters the handler requires (it answers 400 without them), by operation id.</summary>
@@ -149,6 +251,10 @@ public static class OpenApiSetup
         ["removeThirdPartyConsentSource"] = ["reason"],
         ["opsClearSetting"] = ["rooftopId", "reason"],
         ["clearSetting"] = ["rooftopId"],
+        ["getCrmDashboard"] = ["rooftopId", "from", "to"],
+        ["listAssignablePeople"] = ["rooftopId"],
+        ["listSendingTemplates"] = ["rooftopId", "channel"],
+        ["getMyDay"] = ["rooftopId"],
     };
 
     /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>
@@ -176,7 +282,7 @@ public static class OpenApiSetup
             return services;
         services.AddOpenApi(DocumentName, o =>
         {
-            o.ShouldInclude = d => IsDocumented(d.RelativePath);
+            o.ShouldInclude = d => IsDocumented(d.RelativePath) || d.ActionDescriptor.EndpointMetadata.OfType<DocumentedOperationMetadata>().Any();
             o.CreateSchemaReferenceId = SchemaId;
             o.AddSchemaTransformer(TransformSchema);
             o.AddOperationTransformer(TransformOperation);
@@ -201,6 +307,21 @@ public static class OpenApiSetup
     public static TBuilder WithETag<TBuilder>(this TBuilder builder, params int[] statuses) where TBuilder : IEndpointConventionBuilder =>
         builder.WithMetadata(new ETagMetadata(statuses));
 
+    /// <summary>
+    /// Documents this one operation although its route is not under <see cref="DocumentedPrefixes"/> (document metadata only). A prefix would
+    /// document every route under it, sensitive data and configuration included; this documents exactly the operations a client uses. The
+    /// operation still needs a name (<c>WithName</c>) and its success responses (<c>Produces</c>).
+    /// </summary>
+    public static TBuilder Documented<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>
+        builder.WithMetadata(new DocumentedOperationMetadata());
+
+    /// <summary>
+    /// Documents a problem answer with <paramref name="status"/> beyond the statuses the conventions imply (document metadata only). One per
+    /// status: a later one for the same status, or one for a convention status, replaces its description.
+    /// </summary>
+    public static TBuilder WithProblem<TBuilder>(this TBuilder builder, int status, string description) where TBuilder : IEndpointConventionBuilder =>
+        builder.WithMetadata(new ProblemMetadata(status, description));
+
     // ---------------------------------------------------------------- schemas
 
     /// <summary>The type's name, prefixed by its area when nested in an area's endpoint class; unique per type (a clash throws).</summary>
@@ -211,7 +332,7 @@ public static class OpenApiSetup
         var type = Nullable.GetUnderlyingType(info.Type) ?? info.Type;
         if (id is null || type == typeof(System.Text.Json.JsonElement))
             return null;
-        if (type.DeclaringType is { } declaring && AreaPrefix(declaring) is { } prefix && !id.StartsWith(prefix, StringComparison.Ordinal))
+        if (!type.IsGenericType && type.DeclaringType is { } declaring && AreaPrefix(declaring) is { } prefix && !id.StartsWith(prefix, StringComparison.Ordinal))
             id = prefix + id;
         var owner = SchemaIds.GetOrAdd(id, type);
         return owner == type
@@ -221,10 +342,17 @@ public static class OpenApiSetup
 
     private static string? AreaPrefix(Type declaring) => declaring.Name switch
     {
-        var n when n.StartsWith("Ops", StringComparison.Ordinal) && n.EndsWith("Endpoints", StringComparison.Ordinal) => "Ops",
+        var n when n.StartsWith("Ops", StringComparison.Ordinal) && n.EndsWith(EndpointsSuffix, StringComparison.Ordinal) => "Ops",
         "AdminEndpoints" => "Admin",
+        // CRM daily work Task 1: LeadEndpoints.StatusRequest is LeadStatusRequest, AppointmentEndpoints.StatusRequest AppointmentStatusRequest.
+        var n when declaring.Namespace == CrmEndpointsNamespace && n.Length > EndpointsSuffix.Length && n.EndsWith(EndpointsSuffix, StringComparison.Ordinal)
+            => n[..^EndpointsSuffix.Length],
         _ => null,
     };
+
+    private const string EndpointsSuffix = "Endpoints";
+
+    private static readonly string? CrmEndpointsNamespace = typeof(LeadEndpoints).Namespace;
 
     private static Task TransformSchema(OpenApiSchema schema, OpenApiSchemaTransformerContext context, CancellationToken ct)
     {
@@ -255,6 +383,8 @@ public static class OpenApiSetup
         }
         if (context.JsonPropertyInfo is null && context.JsonTypeInfo.Type == typeof(ProviderCredentials))
             schema.Description = "Provider credentials: write-only, never returned, logged or audited.";
+        if (context.JsonPropertyInfo is null && TypeDescriptions.TryGetValue(context.JsonTypeInfo.Type, out var typeDescription))
+            schema.Description = typeDescription;
         return Task.CompletedTask;
     }
 
@@ -272,14 +402,21 @@ public static class OpenApiSetup
         operation.OperationId = metadata.OfType<IEndpointNameMetadata>().LastOrDefault()?.EndpointName
             ?? throw new InvalidOperationException($"OpenAPI: {method} {path} is documented but has no endpoint name (add WithName).");
 
-        // A nullable body (T?) is an optional body of T, not "T or the JSON null".
+        // A nullable body (T?) is an optional body of T, not "T or the JSON null". A raw JSON body (JsonElement: the customer merge patch,
+        // which tells an absent member from a null one) is an open object: any member, none declared.
+        var rawJsonBody = description.ParameterDescriptions.Any(p => p.Source == Microsoft.AspNetCore.Mvc.ModelBinding.BindingSource.Body
+                                                                     && p.Type == typeof(System.Text.Json.JsonElement));
         if (operation.RequestBody is OpenApiRequestBody { Content: { } bodyContent } body)
             foreach (var media in bodyContent.Values)
+            {
                 if (media.Schema is OpenApiSchema { OneOf: [OpenApiSchema { Type: JsonSchemaType.Null }, var actual] })
                 {
                     media.Schema = actual;
                     body.Required = false;
                 }
+                if (rawJsonBody)
+                    media.Schema = new OpenApiSchema { Type = JsonSchemaType.Object, AdditionalProperties = new OpenApiSchema() };
+            }
 
         var parameters = operation.Parameters ??= [];
         if (RequiredQueryParameters.TryGetValue(operation.OperationId, out var requiredQuery))
@@ -330,6 +467,8 @@ public static class OpenApiSetup
             errors[StatusCodes.Status412PreconditionFailed] = "If-Match names another version (or is malformed): read the resource again.";
             errors[StatusCodes.Status428PreconditionRequired] = "If-Match is required.";
         }
+        foreach (var problem in metadata.OfType<ProblemMetadata>())
+            errors[problem.Status] = problem.Description;
         foreach (var (status, text) in errors)
             responses[status.ToString(System.Globalization.CultureInfo.InvariantCulture)] = ProblemResponse(text, document);
         responses["default"] = ProblemResponse("An error, as RFC 9457 problem details.", document);
@@ -373,9 +512,10 @@ public static class OpenApiSetup
     {
         document.Info = new OpenApiInfo
         {
-            Title = "DealerDynamo console and admin API",
+            Title = "DealerDynamo console, admin and CRM API",
             Version = DocumentName,
-            Description = "The operator console (/ops), the dealer administration API (/api/admin), settings, the signed-in user and the account endpoints. "
+            Description = "The operator console (/ops), the dealer administration API (/api/admin), settings, the signed-in user, the account endpoints, "
+                + "chat, and the CRM operations the dealership screens use. "
                 + "Cookie authentication; every state-changing request carries the antiforgery header; errors are RFC 9457 problem details.",
         };
         // No servers entry: the client calls the API on its own origin (and the document never names a host).
@@ -459,6 +599,9 @@ public static class OpenApiSetup
                 ],
             },
             ["blockingStep"] = Text("Onboarding: the earlier step to finish first (onboarding-out-of-order)."),
+            // CRM daily work Task 1: the composer tells the person when a text may go, and why consent refused it.
+            ["notBefore"] = Text("quiet-hours: the earliest time the text may be sent, UTC", format: "date-time"),
+            ["reason"] = Text("consent refusals: the consent rule's reason code"),
             // User management Task 3: an invitation to an address a person of the dealership already has names that person.
             // Account recovery final fix S10: the staff invitation's refusal names nobody.
             ["personId"] = Text("People: on the dealer's invitation, the person of this dealership who already has the address "

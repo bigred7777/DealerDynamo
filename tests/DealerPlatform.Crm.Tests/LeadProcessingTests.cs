@@ -448,7 +448,9 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
         var lead = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == result.LeadId));
         Assert.Equal((rep, bdc), (lead.AssignedUserId!.Value, lead.BdcUserId!.Value));
         var assigned = Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadAssigned));
-        Assert.Equal(["assignedUserId", "bdcUserId", "customerId", "leadId", "rooftopId"], PropertyNames(assigned.Payload));
+        Assert.Equal(["actorUserId", "assignedUserId", "bdcUserId", "customerId", "leadId", "rooftopId"], PropertyNames(assigned.Payload));
+        // Routing assigned it, not a person: no one caused it, so the assignee is told as news.
+        Assert.Equal(JsonValueKind.Null, assigned.Payload.GetProperty("actorUserId").ValueKind);
         Assert.Equal((result.LeadId, lead.CustomerId, a, rep, bdc),
             (GuidOf(assigned.Payload, "leadId")!.Value, GuidOf(assigned.Payload, "customerId")!.Value, GuidOf(assigned.Payload, "rooftopId")!.Value,
              GuidOf(assigned.Payload, "assignedUserId")!.Value, GuidOf(assigned.Payload, "bdcUserId")!.Value));

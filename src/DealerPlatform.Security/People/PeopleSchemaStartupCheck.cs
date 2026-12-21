@@ -28,7 +28,9 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
 {
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (environment.IsEnvironment("Test"))
+        // CRM daily work Task 1: the build-time OpenAPI generator (GetDocument.Insider) starts the API host with placeholder connection strings
+        // only to read its endpoints; it serves nothing and reaches no database, so the check would only stop the document being written.
+        if (environment.IsEnvironment("Test") || IsOpenApiDocumentGenerator(System.Reflection.Assembly.GetEntryAssembly()))
             return;
         // A context bound to no real dealership: the query reads only the table's metadata.
         await using var db = contexts(Guid.NewGuid());
@@ -38,6 +40,10 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Whether <paramref name="entry"/> is the build-time OpenAPI document generator of Microsoft.Extensions.ApiDescription.Server.</summary>
+    public static bool IsOpenApiDocumentGenerator(System.Reflection.Assembly? entry) =>
+        string.Equals(entry?.GetName().Name, "GetDocument.Insider", StringComparison.Ordinal);
 
     /// <summary>
     /// Why this build cannot run on <paramref name="db"/>'s database, or null when it can: <c>platform.User.EmailFingerprint</c> must be NOT NULL,

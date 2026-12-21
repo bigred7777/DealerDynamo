@@ -29,3 +29,30 @@ export function withRouteElement(table: RouteObject[], path: string, element: Re
   }
   return result;
 }
+
+/**
+ * Test helper: a copy of `table` with the children of the route whose full path is `path` replaced by `children` (for example the CRM
+ * area's routes with stand-in pages under their guards). Throws if no route has that path.
+ */
+export function withRouteChildren(table: RouteObject[], path: string, children: RouteObject[]): RouteObject[] {
+  const search = { found: false };
+  const join = (parent: string, child: string | undefined) => {
+    if (child === undefined) return parent;
+    if (child.startsWith("/")) return child;
+    return `${parent.replace(/\/$/, "")}/${child}`;
+  };
+  const visit = (routes: RouteObject[], parent: string): RouteObject[] =>
+    routes.map((route) => {
+      const full = route.index === true ? parent : join(parent, route.path);
+      if (route.path !== undefined && full === path) {
+        search.found = true;
+        return { ...route, children } as RouteObject;
+      }
+      return route.children === undefined ? route : { ...route, children: visit(route.children, full) };
+    });
+  const result = visit(table, "");
+  if (!search.found) {
+    throw new Error(`No route has the path ${path}.`);
+  }
+  return result;
+}

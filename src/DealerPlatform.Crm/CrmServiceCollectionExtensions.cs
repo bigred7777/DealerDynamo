@@ -37,7 +37,7 @@ public static class CrmServiceCollectionExtensions
     /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/>, <see cref="LeadProcessor"/> and <see cref="ITenantAvailability"/>), <see cref="TimeProvider"/>, logging,
     /// and <c>IFieldEncryptor</c> with <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>), and the singleton
     /// <c>PeopleDirectory</c> (<c>AddPeopleDirectory</c>: people's names for <see cref="UpQueueService"/>, <see cref="ShowroomService"/>,
-    /// <see cref="CrmDashboardQueries"/> and <see cref="MessageService"/>, people data encryption Task 5). Also registers the scoped
+    /// <see cref="CrmDashboardQueries"/>, <see cref="MessageService"/> and <see cref="CrmPeopleNames"/>, people data encryption Task 5). Also registers the scoped
     /// <see cref="IJobScheduler"/> (manual leads schedule their SLA job from the API, Task 9).
     /// </summary>
     public static IServiceCollection AddCrm(this IServiceCollection services, IConfiguration configuration)
@@ -71,6 +71,9 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<UnsubscribeService>();
         // Manager dashboard (Task 17): reads through the read-only ReportingDbContext, which the API host's PlatformServices registers.
         services.TryAddScoped<CrmDashboardQueries>();
+        // People's names in CRM list and detail rows (CRM daily work Task 3): one directory read per answer, "Name unavailable" while the
+        // key-encryption key cannot be reached. The dashboard keeps reading the directory itself (503 during an outage).
+        services.TryAddSingleton<ICrmPeopleNames, CrmPeopleNames>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;

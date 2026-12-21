@@ -139,7 +139,15 @@ describe("Dialog", () => {
     const dialog = await screen.findByRole("dialog");
     await user.keyboard("{Escape}");
     await user.click(backdrop());
-    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+    const close = screen.getByRole("button", { name: "Close" });
+    // aria-disabled, never native disabled: a keyboard user on Close keeps focus there while the work runs.
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    expect(close).not.toBeDisabled();
+    close.focus();
+    expect(close).toHaveFocus();
+    await user.click(close);
+    await user.keyboard("{Enter}");
+    expect(close).toHaveFocus();
     expect(onClose).not.toHaveBeenCalled();
     expect(dialog).toBeInTheDocument();
   });

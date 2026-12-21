@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   clearReturnPath,
   destinationFor,
+  homeFor,
+  isCrmAreaPath,
   isAuthPath,
   pauseGuardedPaths,
   rememberGuardedPath,
@@ -76,6 +78,26 @@ describe("returnPath", () => {
     "/favicon.ico",
   ])("refuses %j", (path) => {
     expect(safeReturnPath(path)).toBeUndefined();
+  });
+
+  it("Home_is_the_start_page_of_each_kind_of_account", () => {
+    expect(homeFor(staff)).toBe("/dealers");
+    expect(homeFor({ role: "dealerUser", id: "u", admin: true })).toBe("/admin");
+    expect(homeFor({ role: "dealerUser", id: "u", admin: true, crm: "full" })).toBe("/admin");
+    expect(homeFor({ role: "dealerUser", id: "u", crm: "full" })).toBe("/crm");
+    expect(homeFor({ role: "dealerUser", id: "u", crm: "customers" })).toBe("/chat");
+    expect(homeFor({ role: "dealerUser", id: "u", crm: "none" })).toBe("/chat");
+    expect(homeFor({ role: "dealerUser", id: "u" })).toBe("/chat");
+  });
+
+  it("A_remembered_crm_path_is_offered_only_to_an_account_with_crm_access", () => {
+    expect(isCrmAreaPath("/CRM/tasks?x=1")).toBe(true);
+    expect(isCrmAreaPath("/crmx")).toBe(false);
+    rememberReturnPath({ pathname: "/crm/tasks", search: "", hash: "" }, "dealerUser", "u");
+    expect(returnPathFor({ role: "dealerUser", id: "u", crm: "full" })).toBe("/crm/tasks");
+    expect(returnPathFor({ role: "dealerUser", id: "u", crm: "customers" })).toBe("/crm/tasks");
+    expect(returnPathFor({ role: "dealerUser", id: "u", crm: "none" })).toBeUndefined();
+    expect(destinationFor({ role: "dealerUser", id: "u" })).toBe("/chat");
   });
 
   it("tells sign-in and account pages apart as the router matches them", () => {

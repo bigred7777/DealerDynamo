@@ -1,0 +1,153 @@
+/* The Appointments page (CRM daily work Task 15). Tokens only. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.subline {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+/* The day and whose: one row at 1280 px that wraps on narrower screens. */
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-6);
+}
+
+.dayControls {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+}
+
+.dayField {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.whose {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  min-height: var(--control-min-height);
+}
+
+.whoseLabel {
+  font-weight: var(--font-weight-semibold);
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-min-height);
+  font-size: var(--font-size-md);
+  cursor: pointer;
+}
+
+.radio input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+.radio input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.dayHeading {
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+
+.note {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.status {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.status:empty {
+  position: absolute;
+}
+
+.muted {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+/* Ruling Q5: a cancelled appointment is listed, muted. Its "Cancelled" pill says so in words; the muted text keeps AA contrast. */
+.cancelledRow {
+  composes: row;
+  border-style: dashed;
+}
+
+.cancelledRow .title,
+.cancelledRow .facts,
+.cancelledRow .notes {
+  color: var(--color-text-muted);
+}
+
+.rowTop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.wrap {
+  overflow-wrap: anywhere;
+}
+
+/* Notes a person typed keep their line breaks, and a long word wraps. */
+.notes {
+  margin: 0;
+  font-size: var(--font-size-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

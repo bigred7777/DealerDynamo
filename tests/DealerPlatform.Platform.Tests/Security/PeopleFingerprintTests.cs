@@ -308,6 +308,41 @@ public class PeopleFingerprintTests(PlatformFixture platform)
         Assert.All(key, b => Assert.Equal(0, b));
     }
 
+    /// <summary>
+    /// Two people added at once to a dealership with no fingerprint key: one caller reads "no key", the other creates the key and writes the
+    /// first person with a fingerprint, then the first caller reaches the creator's "people with fingerprints but no key" check. It must read
+    /// the key the other caller created, not report the key as missing (ChatTestUsers creates people in parallel this way).
+    /// </summary>
+    [Fact]
+    public async Task First_use_that_lost_the_race_to_the_first_person_uses_that_persons_key()
+    {
+        var t = await TenantAsync();
+        var contexts = 0;
+        using var reachedCreator = new SemaphoreSlim(0);
+        using var release = new ManualResetEventSlim(false);
+        // The second context this instance opens is the creator's: by then it has read "no key row".
+        using var late = new PeopleFingerprints(x =>
+        {
+            if (Interlocked.Increment(ref contexts) == 2)
+            {
+                reachedCreator.Release();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(60)), "never released");
+            }
+
+            return TenantScope.Create(Sql, x);
+        }, TestPeople.KekProvider());
+
+        var lateCall = Task.Run(() => late.OfAsync(t, "lee.sample@example.com", default));
+        Assert.True(await reachedCreator.WaitAsync(TimeSpan.FromSeconds(30)), "the late caller never reached the key creator");
+        await TestPeople.AddAsync(Sql, t, "kim.sample@example.com", "Kim Sample");
+        release.Set();
+
+        var fingerprint = await lateCall;
+        using var fresh = New();
+        Assert.Equal(await fresh.OfAsync(t, "lee.sample@example.com", default), fingerprint);
+        Assert.Single(await KeysAsync(t));
+    }
+
     [Fact]
     public async Task The_fingerprint_does_not_change_when_the_data_key_rotates()
     {

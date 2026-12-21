@@ -66,3 +66,40 @@
 .info {
   border-left-color: var(--color-pill-info-text);
 }
+
+/* A toast with a link: the message on its own line, then the link, then Close at the end of the line. */
+.withLink .message {
+  flex-basis: 100%;
+}
+
+.withLink .close {
+  margin-left: auto;
+}
+
+/* A link after the message (a toast that leads to a page): the app's link colours, a target as tall as the Close button. */
+.link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-1);
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.link:hover {
+  color: var(--color-link-hover);
+}
+
+/*
+ * On <html> while toasts show (set by ToastProvider): room at the bottom of the page about as tall as one linked toast and its gap from
+ * the edge, so the page's last rows can be scrolled clear of the toasts and a focused element scrolls above them.
+ */
+.roomForToasts {
+  scroll-padding-bottom: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+}
+
+.roomForToasts main {
+  padding-bottom: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+}

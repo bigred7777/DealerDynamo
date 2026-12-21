@@ -21,6 +21,21 @@ import { DirectPage } from "../features/chat/dealer/DirectPage";
 import { SupportPage } from "../features/chat/dealer/SupportPage";
 import { DealerChatPage } from "../features/chat/staff/DealerChatPage";
 import { InboxPage } from "../features/chat/staff/InboxPage";
+import { AppointmentsPage } from "../features/crm/appointments/AppointmentsPage";
+import { CrmAreaProvider } from "../features/crm/area/CrmAreaProvider";
+import { CrmEntry } from "../features/crm/area/CrmEntry";
+import { CrmHome } from "../features/crm/area/CrmHome";
+import { CrmPageGuard } from "../features/crm/area/CrmPageGuard";
+import { crmPageRules, type CrmPageName } from "../features/crm/area/crmPages";
+import { CrmShell } from "../features/crm/area/CrmShell";
+import { CustomerPage } from "../features/crm/customers/CustomerPage";
+import { CustomersPage } from "../features/crm/customers/CustomersPage";
+import { DashboardPage } from "../features/crm/dashboard/DashboardPage";
+import { NewCustomerPage } from "../features/crm/customers/NewCustomerPage";
+import { LeadPage } from "../features/crm/leads/LeadPage";
+import { LeadsPage } from "../features/crm/leads/LeadsPage";
+import { NewLeadPage } from "../features/crm/leads/NewLeadPage";
+import { TasksPage } from "../features/crm/tasks/TasksPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -39,7 +54,7 @@ import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
 import { NotFoundPage } from "./NotFoundPage";
 import { adminPages, routePatterns, type AdminPage } from "./paths";
-import { RequireDealerAdmin, RequireDealershipUser, RequireStaff } from "./RequireStaff";
+import { RequireCrmUser, RequireDealerAdmin, RequireDealershipUser, RequireStaff } from "./RequireStaff";
 import { DealerHomeRedirect } from "./RequireTenantId";
 import { Shell } from "./Shell";
 
@@ -105,6 +120,61 @@ export const chatAreaRoutes: RouteObject[] = [
   { path: "*", element: <NotFoundPage /> },
 ];
 
+/** The routes of each CRM page below its guard, by page (`crmPageRules`). My day is the area's root, decided by `CrmHome`. */
+export type CrmPageRoutes = Partial<Record<Exclude<CrmPageName, "myDay">, RouteObject[]>>;
+
+/** Every page with a rule except My day (the area's root, decided by `CrmHome`): a rule added to `crmPageRules` is guarded at once. */
+const guardedCrmPages = (Object.keys(crmPageRules) as CrmPageName[]).filter(
+  (page): page is Exclude<CrmPageName, "myDay"> => page !== "myDay",
+);
+
+/**
+ * The CRM area's routes (`/crm`): My day at its root for a person with `lead.read` at the selected store (`CrmHome` sends anyone else
+ * on to Customers); each page's routes inside a `CrmPageGuard` layout route, so a person the page's rule (the same as its menu entry's)
+ * refuses gets the area's not-found page on a direct visit, never a page that answers 403; and the not-found page for any other address.
+ */
+export function crmAreaRoutesWith(pages: CrmPageRoutes): RouteObject[] {
+  return [
+    { index: true, element: <CrmHome /> },
+    ...guardedCrmPages.map((page): RouteObject => ({ element: <CrmPageGuard page={page} />, children: pages[page] ?? [] })),
+    { path: "*", element: <NotFoundPage /> },
+  ];
+}
+
+/**
+ * The app's CRM pages. Screen tasks add their routes under their page's rule, for example
+ * `leads: [{ path: routePatterns.crmLeads, element: <LeadsPage /> }]`, `lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }]`
+ * and `newLead: [{ path: routePatterns.crmNewLead, element: <NewLeadPage /> }]`. A record page shows the area's not-found page itself
+ * when the API answers 404 for its record.
+ */
+export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({
+  customers: [
+    { path: routePatterns.crmCustomers, element: <CustomersPage /> },
+    { path: routePatterns.crmCustomer, element: <CustomerPage /> },
+  ],
+  newCustomer: [{ path: routePatterns.crmNewCustomer, element: <NewCustomerPage /> }],
+  leads: [{ path: routePatterns.crmLeads, element: <LeadsPage /> }],
+  newLead: [{ path: routePatterns.crmNewLead, element: <NewLeadPage /> }],
+  lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }],
+  tasks: [{ path: routePatterns.crmTasks, element: <TasksPage /> }],
+  appointments: [{ path: routePatterns.crmAppointments, element: <AppointmentsPage /> }],
+  dashboard: [{ path: routePatterns.crmDashboard, element: <DashboardPage /> }],
+});
+
+/**
+ * The CRM area's element: its guard, its state (store, clock, zones) and its shell, with the way into chat. Tests pass a fixed clock and
+ * viewer zone (`src/test/crmArea.tsx`).
+ */
+export function crmAreaElement(options: { now?: () => Date; viewerZone?: string } = {}): ReactNode {
+  return (
+    <RequireCrmUser>
+      <CrmAreaProvider {...options}>
+        <CrmShell chatEntry={<AdminChatEntry />} />
+      </CrmAreaProvider>
+    </RequireCrmUser>
+  );
+}
+
 /**
  * The app's route table, rendered by `AppRoutes` (App.tsx) with `useRoutes` inside `AuthProvider`. A plain array. No path may end
  * in a segment with a dot (the server treats those as files), and none may start with a server-owned segment (`/api`, `/ops`, ...).
@@ -124,7 +194,7 @@ export const routes: RouteObject[] = [
   // The old start page of dealership users: each person to their own start page now.
   { path: routePatterns.welcome, element: <HomeRedirect /> },
   {
-    // Both dealership areas (chat plan Task 8), under one layout that keeps the user's status and the unread counts live across them.
+    // The dealership areas (chat, CRM and administration), under one layout that keeps the user's status and the unread counts live across them.
     element: (
       <RequireDealershipUser>
         <DealershipLayout />
@@ -132,12 +202,13 @@ export const routes: RouteObject[] = [
     ),
     children: [
       { path: routePatterns.chat, element: <ChatShell />, children: chatAreaRoutes },
+      { path: routePatterns.crm, element: crmAreaElement(), children: crmAreaRoutes },
       {
         path: routePatterns.admin,
         element: (
           <RequireDealerAdmin>
             <DealerAdminProvider>
-              <AdminShell chatEntry={<AdminChatEntry />} />
+              <AdminShell crmEntry={<CrmEntry />} chatEntry={<AdminChatEntry />} />
             </DealerAdminProvider>
           </RequireDealerAdmin>
         ),

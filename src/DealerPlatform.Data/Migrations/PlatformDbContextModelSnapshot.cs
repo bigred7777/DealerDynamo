@@ -1608,6 +1608,10 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "CustomerId", "LastMessageAt");
 
+                    b.HasIndex("TenantId", "RooftopId", "LastMessageAt");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("TenantId", "RooftopId", "LastMessageAt"), new[] { "CustomerId", "Channel" });
+
                     b.HasIndex("TenantId", "CustomerId", "Channel", "RooftopId")
                         .IsUnique()
                         .HasDatabaseName("UX_Conversation_Customer_Channel_Rooftop")

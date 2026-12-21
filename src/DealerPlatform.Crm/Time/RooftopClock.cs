@@ -32,6 +32,19 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
     }
 
     /// <summary>
+    /// As <see cref="ZoneForAsync"/>, but null instead of throwing when neither the rooftop nor the tenant has a <see cref="SettingKey"/>
+    /// value, or the value is not a known zone (CRM daily work Task 6: My day still answers what does not depend on the store's day). For
+    /// every value the settings accept (Windows ids), <c>/api/me</c> answers an empty time zone in exactly these cases. It converts with
+    /// <c>TimeZoneInfo.TryConvertWindowsIdToIanaId</c>, not this lookup, so a value written past the settings
+    /// check (an IANA id put in by hand) can resolve here while <c>/api/me</c> answers it empty.
+    /// </summary>
+    public async Task<TimeZoneInfo?> TryZoneForAsync(Guid rooftopId, CancellationToken ct)
+    {
+        var tenantId = tenant.TenantId ?? throw new InvalidOperationException("RooftopClock needs a tenant context.");
+        return Lookup(await settings.GetAsync(tenantId, ct), rooftopId, out _, out _);
+    }
+
+    /// <summary>
     /// The rooftop's zone from an already loaded settings snapshot (same rules as <see cref="ZoneForAsync"/>): for stateless services
     /// that run on a passed-in context rather than in a scope with an <see cref="ITenantContext"/> (Task 11 message sending).
     /// </summary>
@@ -44,22 +57,39 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
     public static TimeZoneInfo Zone(TenantSettingsSnapshot snapshot, Guid tenantId, Guid? rooftopId)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        var id = snapshot.Setting(SettingKey, rooftopId);
+        if (Lookup(snapshot, rooftopId, out var id, out var failure) is { } zone)
+            return zone;
         if (string.IsNullOrWhiteSpace(id))
             throw new InvalidOperationException(rooftopId is null
                 ? $"Tenant {tenantId} has no {SettingKey} setting."
                 : $"Rooftop {rooftopId} of tenant {tenantId} has no {SettingKey} setting (rooftop or tenant).");
-        return Zones.GetOrAdd(id, static key =>
+        throw new InvalidOperationException($"Unknown time zone id '{id}' in the {SettingKey} setting.", failure);
+    }
+
+    /// <summary>
+    /// The one zone lookup behind <see cref="Zone(TenantSettingsSnapshot, Guid, Guid?)"/> (which throws on null) and
+    /// <see cref="TryZoneForAsync"/> (which answers null), so the two cannot drift: the <see cref="SettingKey"/> value (the rooftop's row
+    /// first, then the tenant's; a null <paramref name="rooftopId"/> reads the tenant row only) resolved with
+    /// <see cref="TimeZoneInfo.FindSystemTimeZoneById"/>. Null when the value is missing or blank (<paramref name="id"/> blank) or not a
+    /// known zone (<paramref name="failure"/> says why). Known zones are cached by id; an unknown id is not.
+    /// </summary>
+    private static TimeZoneInfo? Lookup(TenantSettingsSnapshot snapshot, Guid? rooftopId, out string? id, out Exception? failure)
+    {
+        failure = null;
+        id = snapshot.Setting(SettingKey, rooftopId);
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+        if (Zones.TryGetValue(id, out var known))
+            return known;
+        try
         {
-            try
-            {
-                return TimeZoneInfo.FindSystemTimeZoneById(key);
-            }
-            catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException)
-            {
-                throw new InvalidOperationException($"Unknown time zone id '{key}' in the {SettingKey} setting.", e);
-            }
-        });
+            return Zones.GetOrAdd(id, TimeZoneInfo.FindSystemTimeZoneById(id));
+        }
+        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            failure = e;
+            return null;
+        }
     }
 
     /// <summary>

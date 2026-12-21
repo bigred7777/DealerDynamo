@@ -1,3 +1,4 @@
+import type { CrmAccess } from "./crmAccess";
 import { paths } from "./paths";
 
 /**
@@ -9,12 +10,14 @@ export type SignedInRole = "staff" | "dealerUser";
 
 /**
  * A signed-in account: its kind, its id (the operator's account id, or the dealership user's user id) and, for a dealership user,
- * whether they are their dealer's administrator (`isTenantAdmin` from `/api/me`; left out means no).
+ * whether they are their dealer's administrator (`isTenantAdmin` from `/api/me`; left out means no) and what they may do in the CRM
+ * area (`crmAccessOf`; left out means none).
  */
 export interface SignedInAccount {
   role: SignedInRole;
   id: string;
   admin?: boolean | undefined;
+  crm?: CrmAccess | undefined;
 }
 
 /**
@@ -40,9 +43,14 @@ export const homePath: Readonly<Record<SignedInRole, string>> = { staff: paths.d
 /** The start page of each part of the app. */
 export const roleHome: Readonly<Record<AppRole, string>> = { ...homePath, dealerAdmin: paths.admin.overview };
 
-/** An account's start page: `/dealers` for staff, `/admin` for a dealership administrator, `/chat` for any other dealership user. */
+/**
+ * An account's start page: `/dealers` for staff, `/admin` for a dealership administrator, `/crm` (My day) for a dealership user who
+ * holds `lead.read` at some store (CRM daily work design 5.1), `/chat` for any other dealership user.
+ */
 export function homeFor(account: SignedInAccount): string {
-  return roleHome[roleOf(account)];
+  const role = roleOf(account);
+  if (role === "dealerUser" && account.crm === "full") return paths.crm.home;
+  return roleHome[role];
 }
 
 /** First path segments the server owns (the dev proxy and the API's reserved prefixes): never app pages. */
@@ -161,10 +169,17 @@ export function isAdminAreaPath(path: string): boolean {
   return first?.toLowerCase() === "admin";
 }
 
+/** Whether `path` is in the CRM area (`/crm`, `/crm/...`; decoded and any case, as the router matches). */
+export function isCrmAreaPath(path: string): boolean {
+  const pathname = path.split(/[?#]/, 1)[0] ?? "";
+  const first = decodedSegments(pathname)?.find((segment) => segment !== "");
+  return first?.toLowerCase() === "crm";
+}
+
 /**
  * The remembered path, if there is one for this account and it is still safe. A path into the dealer administration area is offered
- * only to an account that is an administrator now (a session's own path only to that same user, as every bound path). Does not forget
- * it: see `clearReturnPath`.
+ * only to an account that is an administrator now, and a path into the CRM area only to an account with CRM access now (a session's
+ * own path only to that same user, as every bound path). Does not forget it: see `clearReturnPath`.
  */
 export function returnPathFor(account: SignedInAccount): string | undefined {
   if (remembered === undefined || remembered.role !== account.role) {
@@ -174,6 +189,9 @@ export function returnPathFor(account: SignedInAccount): string | undefined {
     return undefined;
   }
   if (isAdminAreaPath(remembered.path) && roleOf(account) !== "dealerAdmin") {
+    return undefined;
+  }
+  if (isCrmAreaPath(remembered.path) && (account.crm ?? "none") === "none") {
     return undefined;
   }
   return safeReturnPath(remembered.path);

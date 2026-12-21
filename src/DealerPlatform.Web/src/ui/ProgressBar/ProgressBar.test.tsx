@@ -20,6 +20,15 @@ describe("ProgressBar", () => {
     expect(screen.getByText("8,214 used, 82%")).toBeVisible();
   });
 
+  // Task 16 review m2: a page that shows the value large elsewhere shows only the rest beside the bar; the bar still announces it all.
+  it("shows shorter words beside the bar when given, and announces the whole value", () => {
+    render(<ProgressBar value={81.8} max={100} label="Within the response time" valueText="81.8%, of 55 answered" shownText="of 55 answered" />);
+    const bar = screen.getByRole("progressbar", { name: "Within the response time" });
+    expect(bar).toHaveAttribute("aria-valuetext", "81.8%, of 55 answered");
+    expect(screen.getByText("of 55 answered")).toBeVisible();
+    expect(screen.queryByText("81.8%, of 55 answered")).not.toBeInTheDocument();
+  });
+
   it("falls back to a percentage as the element's text", () => {
     render(<ProgressBar value={41} max={100} label="Emails used this month" />);
     expect(screen.getByRole("progressbar")).toHaveTextContent("41%");

@@ -25,6 +25,13 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(1);
 
+    /// <summary>The database library's categories for a commit or connection open cancelled by the stop (Task 2 review W-m1): never Database.Command.</summary>
+    private static readonly HashSet<string> StopCancellationCategories = new(StringComparer.Ordinal)
+    {
+        "Microsoft.EntityFrameworkCore.Database.Transaction",
+        "Microsoft.EntityFrameworkCore.Database.Connection",
+    };
+
     private readonly ApiFactory _api = new(platform);
     private readonly CapturingLoggerProvider _workerLogs = new();
 
@@ -202,6 +209,11 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
             }
         }
 
+        // Work the stop cancels (a message or job mid-transaction) is a clean stop for the host (left unsettled, redelivered or run again),
+        // but the database library logs its own cancelled commit or connection open at Error ("An error occurred using a transaction.",
+        // without the exception). Only those two categories (Transaction and Connection), logged after the stop began, are tolerated below;
+        // Database.Command errors (a real SQL failure such as a deadlock or a constraint violation) still fail the test.
+        var beforeStop = _workerLogs.Entries.Count;
         var clock = Stopwatch.StartNew();
         using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             await host.StopAsync(stop.Token);
@@ -210,7 +222,10 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
         await WaitForConsumerAsync(exactly: 0);
 
         // The shared dp.realtime queue may hold other tests' events; parking one of those is about that message, not the host.
-        var errors = _workerLogs.Entries.Where(e => e.Level >= LogLevel.Error && !e.Message.StartsWith("MessageParked", StringComparison.Ordinal)).ToList();
+        var errors = _workerLogs.Entries
+            .Where((e, index) => e.Level >= LogLevel.Error && !e.Message.StartsWith("MessageParked", StringComparison.Ordinal)
+                && !(index >= beforeStop && StopCancellationCategories.Contains(e.Category)))
+            .ToList();
         Assert.True(errors.Count == 0, string.Join("\n", errors.Select(e => e.Category + ": " + e.Message + " " + e.Exception)));
         Assert.Contains(_workerLogs.Entries, e => e.Category == typeof(IntegrationEvent).Namespace + ".Consumers.ConsumerHost" || e.Category.EndsWith("Lifetime", StringComparison.Ordinal));
     }

@@ -36,8 +36,14 @@ public static class OpportunityEndpoints
     {
         var opportunities = app.MapGroup("/api/opportunities");
         opportunities.MapGet("", ListAsync).RequirePermission("lead.read");
-        opportunities.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read");
-        opportunities.MapPost("/{id:guid}/stage", StageAsync).RequirePermission("lead.write");
+        // CRM daily work Task 1: the operations the screens use are documented one by one (the list and assign are not).
+        opportunities.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.read")
+            .Documented().WithName("getOpportunity").WithTags(OpenApiSetup.CrmTag).Produces<OpportunityDetail>().WithETag(StatusCodes.Status200OK);
+        opportunities.MapPost("/{id:guid}/stage", StageAsync).RequirePermission("lead.write")
+            .Documented().WithName("changeOpportunityStage").WithTags(OpenApiSetup.CrmTag).Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent)
+            .WithProblem(StatusCodes.Status409Conflict, "The move is not allowed from the opportunity's current stage (problem type invalid-transition), "
+                                                        + "or it asks for Sold, which only booking a deal sets (problem type sold-via-deal-booking).");
         opportunities.MapPost("/{id:guid}/assign", AssignAsync).RequirePermission("lead.assign");
         return app;
     }

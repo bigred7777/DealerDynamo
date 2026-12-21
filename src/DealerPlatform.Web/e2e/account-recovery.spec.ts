@@ -242,8 +242,8 @@ test("staff invite a new administrator for a dealer whose only administrator is 
   await expect(section.getByText(`${newAdmin.name} has not accepted the invitation yet.`)).toHaveCount(0);
 });
 
-// (b) The new administrator invites a colleague as Salesperson, who joins and lands on chat without Administration. Staff make them an
-// administrator with a reason; the MadeAdministrator notice arrives; after a reload their menu has Administration.
+// (b) The new administrator invites a colleague as Salesperson, who joins and lands on My day (the CRM area) without Administration. Staff
+// make them an administrator with a reason; the MadeAdministrator notice arrives; after a reload their menu has Administration.
 test("staff make an Active colleague an administrator, who sees Administration after a reload", async ({ browser }) => {
   await morganPage.goto("/admin/people/invite");
   await expect(morganPage.getByRole("heading", { level: 1, name: "Invite a person" })).toBeVisible();
@@ -263,15 +263,15 @@ test("staff make an Active colleague an administrator, who sees Administration a
     rileyPage,
     {
       ...colleague,
-      landing: (p) => p.getByRole("heading", { level: 1, name: "Colleagues" }),
+      landing: (p) => p.getByRole("heading", { level: 1, name: "My day" }),
     },
     await invitationToken(colleague.email),
   );
   riley.account = keepingCodes(riley.account);
   await signIn(rileyPage, riley.account);
-  await expect(rileyPage).toHaveURL(/\/chat$/);
+  await expect(rileyPage).toHaveURL(/\/crm$/);
   const rileyMenu = rileyPage.getByRole("navigation", { name: "Main menu" });
-  await expect(rileyMenu.getByRole("link")).toHaveText(["Colleagues"]);
+  await expect(rileyMenu.getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat"]);
 
   const section = await peopleAndAccess();
   const row = personRow(section, colleague.name);
@@ -292,8 +292,9 @@ test("staff make an Active colleague an administrator, who sees Administration a
   ]);
 
   await rileyPage.reload();
-  await expect(rileyPage.getByRole("heading", { level: 1, name: "Colleagues" })).toBeVisible();
-  await expect(rileyMenu.getByRole("link")).toHaveText(["Colleagues", "Administration"]);
+  await expect(rileyPage.getByRole("heading", { level: 1, name: "My day" })).toBeVisible();
+  // An administrator holds every permission at every store: the Dashboard too, and Administration.
+  await expect(rileyMenu.getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Dashboard", "Chat", "Administration"]);
   await rileyMenu.getByRole("link", { name: "Administration" }).click();
   await expect(rileyPage.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 

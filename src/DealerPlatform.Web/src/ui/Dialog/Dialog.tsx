@@ -16,7 +16,7 @@ export interface DialogProps {
   children?: ReactNode;
   /** The dialog's buttons, for example Cancel and the confirming action. Pass null for none. */
   footer: ReactNode;
-  /** Work is under way: Escape and outside clicks do nothing and the Close button is disabled. */
+  /** Work is under way: Escape and outside clicks do nothing and the Close button is aria-disabled (it keeps focus). */
   busy?: boolean | undefined;
   /**
    * Where focus goes when the dialog closes, asked at that moment: for example a notice saying what the dialog's action did. Undefined,
@@ -87,7 +87,7 @@ export function Dialog({ open = true, title, description, onClose, children, foo
             <div className={styles.header}>
               <RadixDialog.Title className={styles.title}>{title}</RadixDialog.Title>
               <RadixDialog.Close asChild>
-                <Button variant="secondary" disabled={busy} className={styles.close}>
+                <Button variant="secondary" aria-disabled={busy ? true : undefined} className={styles.close}>
                   Close
                 </Button>
               </RadixDialog.Close>

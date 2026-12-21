@@ -168,6 +168,59 @@ public sealed class CustomerApiTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain("secret", body, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// CRM daily work Task 10 review (I2): the customer page carries the last four of the SSN and every phone and address, so the browser
+    /// must never store it (as the sensitive read already says); the ETag is still sent for the next change.
+    /// </summary>
+    [Fact]
+    public async Task Customer360_tells_the_browser_never_to_store_it()
+    {
+        var (user, tenantId, _, _) = await UserAtAAsync();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample", emails: ["jordan.sample@example.com"]);
+
+        var response = await user.Client.GetAsync($"/api/customers/{customerId}");
+
+        await JsonAsync(response, HttpStatusCode.OK);
+        Assert.Contains("no-store", response.Headers.CacheControl?.ToString() ?? "", StringComparison.Ordinal);
+        Assert.NotNull(response.Headers.ETag);
+    }
+
+    /// <summary>CRM daily work Task 1 (design 6.10): the customer page's vehicles, deals and repair orders send their enumerations as names, like every other CRM answer.</summary>
+    [Fact]
+    public async Task Customer360_sends_vehicle_deal_and_repair_order_enums_as_names()
+    {
+        var (user, tenantId, a, _) = await UserAtAAsync();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample", emails: ["jordan.sample@example.com"]);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var vehicle = new Vehicle { TenantId = tenantId, Vin = "1HGCM82633A" + Random.Shared.Next(100000, 999999), Year = 2021, Make = "Honda", Model = "Civic" };
+            db.Add(vehicle);
+            db.Add(new CustomerVehicle { TenantId = tenantId, CustomerId = customerId, VehicleId = vehicle.Id, Relationship = VehicleRelationship.Owner });
+            db.Add(new RepairOrder { TenantId = tenantId, RooftopId = a, RONumber = "RO-1", CustomerId = customerId, VehicleId = vehicle.Id, OpenedAt = DateTime.UtcNow, Status = RoStatus.WaitingParts });
+            var deal = new Deal { TenantId = tenantId, RooftopId = a, DealNumber = "D-1", Type = DealType.Lease, Status = DealStatus.Contracted };
+            db.Add(deal);
+            db.Add(new DealBuyer { TenantId = tenantId, RooftopId = a, DealId = deal.Id, CustomerId = customerId, Role = BuyerRole.CoBuyer });
+            await db.SaveChangesAsync();
+        }
+
+        var view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{customerId}"), HttpStatusCode.OK);
+
+        static string? Name(JsonElement row, string member)
+        {
+            var value = row.GetProperty(member);
+            Assert.True(value.ValueKind == JsonValueKind.String, $"{member} is sent as {value.ValueKind}");
+            return value.GetString();
+        }
+        var vehicleRow = Assert.Single(view.GetProperty("vehicles").EnumerateArray());
+        Assert.Equal("Owner", Name(vehicleRow, "relationship"));
+        var dealRow = Assert.Single(view.GetProperty("deals").EnumerateArray());
+        Assert.Equal("Lease", Name(dealRow, "type"));
+        Assert.Equal("Contracted", Name(dealRow, "status"));
+        Assert.Equal("CoBuyer", Name(dealRow, "role"));
+        var repairOrder = Assert.Single(view.GetProperty("repairOrders").EnumerateArray());
+        Assert.Equal("WaitingParts", Name(repairOrder, "status"));
+    }
+
     [Fact]
     public async Task Customer_360_sections_follow_their_own_permissions()
     {

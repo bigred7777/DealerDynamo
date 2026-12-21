@@ -20,6 +20,11 @@ export interface FakeAccountOptions {
   accountId?: string;
   /** A dealership user who is their dealer's administrator (`isTenantAdmin`). Default false. Change it later through `state.admin`. */
   admin?: boolean;
+  /**
+   * The stores `/api/me` lists (each with its roles, permission codes and IANA time zone), in place of `fakeMe.rooftops`. CRM tests give
+   * Salesperson stores this way; `fakeMe` itself holds no permission.
+   */
+  stores?: MeResponse["rooftops"];
 }
 
 export const fakeEmail = { staff: "staff.person@example.com", dealerUser: "dealer.person@example.com" } as const;
@@ -37,7 +42,8 @@ export const fakeMe: MeResponse = {
   userId: "00000000-0000-4000-8000-0000000000b1",
   email: fakeEmail.dealerUser,
   displayName: "Dana Example",
-  rooftops: [{ rooftopId: "00000000-0000-4000-8000-0000000000c1", name: "Example Motors", roles: ["Sales"] }],
+  // No permission at its one store, so the chat and administration tests keep their meaning (no CRM menu link); store time Eastern.
+  rooftops: [{ rooftopId: "00000000-0000-4000-8000-0000000000c1", name: "Example Motors", roles: ["Sales"], permissions: [], timeZone: "America/New_York" }],
   isTenantAdmin: false,
 };
 
@@ -52,8 +58,19 @@ export interface FakeAccountServer {
   /**
    * `locked`: the password step answers 423. `codeLocked`: the code and recovery steps answer 423. `admin`: what `/api/me` says of
    * `isTenantAdmin`. `refused`: `/api/me` answers 403 `tenant-access-denied` (a dealer suspended or a user deactivated meanwhile).
+   * `stores`: the stores `/api/me` lists from now on (a CRM test removes a store or a permission between reads). `userId`: the dealership
+   * user `/api/me` names from now on (another person signed in elsewhere in the same browser).
    */
-  state: { session: FakeSession; enrolled: boolean; locked: boolean; codeLocked: boolean; admin: boolean; refused: boolean };
+  state: {
+    session: FakeSession;
+    enrolled: boolean;
+    locked: boolean;
+    codeLocked: boolean;
+    admin: boolean;
+    refused: boolean;
+    stores: MeResponse["rooftops"];
+    userId: string;
+  };
   /** Every request these handlers answered, in order, with its JSON body (test data only). */
   requests: RecordedRequest[];
 }
@@ -71,10 +88,19 @@ function field(body: unknown, name: string): unknown {
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>)[name] : undefined;
 }
 
-export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId, admin = false }: FakeAccountOptions): FakeAccountServer {
-  const state = { session, enrolled, locked: false, codeLocked: false, admin, refused: false };
+export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId, admin = false, stores }: FakeAccountOptions): FakeAccountServer {
+  const state = {
+    session,
+    enrolled,
+    locked: false,
+    codeLocked: false,
+    admin,
+    refused: false,
+    stores: stores ?? fakeMe.rooftops,
+    userId: accountId ?? fakeMe.userId,
+  };
   const operatorId = accountId ?? fakeOperatorId;
-  const me: MeResponse = accountId === undefined ? fakeMe : { ...fakeMe, userId: accountId };
+  const me: MeResponse = fakeMe;
   const requests: RecordedRequest[] = [];
   const record = async (request: Request): Promise<unknown> => {
     const body = request.method === "GET" ? undefined : await bodyOf(request);
@@ -96,7 +122,7 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none", acc
       if (state.session === "restricted") return mfaRequired();
       if (state.session !== "full") return unauthenticated();
       return kind === "dealerUser" && !state.refused
-        ? HttpResponse.json({ ...me, isTenantAdmin: state.admin } satisfies MeResponse)
+        ? HttpResponse.json({ ...me, userId: state.userId, rooftops: state.stores, isTenantAdmin: state.admin } satisfies MeResponse)
         : problemResponse(403, "tenant-access-denied", "Access denied.");
     }),
     http.post("/api/account/login", async ({ request }) => {

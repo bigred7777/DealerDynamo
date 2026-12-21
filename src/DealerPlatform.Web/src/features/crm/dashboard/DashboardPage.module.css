@@ -1,0 +1,133 @@
+/* The Store dashboard (CRM daily work Task 16). Tokens only; the bars are native progress elements (src/ui ProgressBar), never an
+   inline width. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.subline {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+/* The days: the quick choices, then From, To and Show on one row at 1280 px, wrapping on narrower screens. */
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-3) var(--space-4);
+}
+
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex-basis: 100%;
+}
+
+/* The pressed quick choice says so beyond colour: a thicker border and bold words. */
+.quick [aria-pressed="true"] {
+  border-width: 2px;
+  border-color: var(--color-text);
+  font-weight: var(--font-weight-bold);
+}
+
+.dayField {
+  flex: 0 1 12rem;
+  min-width: 0;
+}
+
+.showButton {
+  padding-top: calc(var(--font-size-md) * 1.5 + var(--space-1));
+}
+
+.help {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.status {
+  margin: 0;
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
+}
+
+/* Before the first answer an empty line takes no room; once figures are shown it keeps one line's height (Task 17 review m4). */
+.status:empty:not([data-holds-height]) {
+  position: absolute;
+}
+
+.status[data-holds-height] {
+  min-height: calc(var(--font-size-md) * var(--line-height-body));
+}
+
+.note {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.group,
+.tableGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+}
+
+/* Figures as cards: three across at 1280 px, fewer on narrower screens. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.figure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.figure dd {
+  margin: 0;
+}
+
+.name {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.value {
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+}
+
+.detail {
+  font-size: var(--font-size-md);
+}
+
+.bar {
+  padding: var(--space-1) 0;
+}
+
+.means {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}

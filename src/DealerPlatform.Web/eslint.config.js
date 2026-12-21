@@ -170,6 +170,11 @@ const otherFeature = (depth) => ({
   regex: `^(\\.\\./){${String(depth)}}(?!admin(/|$)|shared(/|$)|(${sharedFeatureModules.join("|")})(\\.[cm]?[jt]sx?)?$)[^./]`,
   message: otherFeatureMessage,
 });
+/** From a file `depth` folders below src/features/crm: another feature's modules (anything but crm and shared). */
+const crmOtherFeature = (depth) => ({
+  regex: `^(\\.\\./){${String(depth)}}(?!crm(/|$)|shared(/|$))[^./]`,
+  message: "The CRM area does not use another feature's modules. Shared pieces live in src/features/shared/; menu links between areas are slots the route table fills.",
+});
 const adminScreenImportsAt = (depth) => ({ ...adminScreenImports, patterns: [...adminScreenImports.patterns, otherFeature(depth)] });
 /** Query and mutation defaults would reach the area's queries around the hooks: the area never sets them. */
 const queryDefaults = "/^(setQueryDefaults|setMutationDefaults|setDefaultOptions)$/";
@@ -241,11 +246,14 @@ export default tseslint.config(
     // finish" from it, and a view as the dealer counts its time left and stops at its end: they read it only from the injected clock
     // (`now`, or the view's `ViewAsClock`), so tests can fix it and nothing quietly depends on the real date. A page's default clock is
     // the one marked exception. Chat (src/features/chat) groups messages by day and labels times from the injected `now` too.
+    // The UI primitives (src/ui) never read the clock at all: a date or time input is given its days by the page.
     files: [
       "src/features/limits/**/*.{ts,tsx}",
       "src/features/onboarding/**/*.{ts,tsx}",
       "src/features/viewas/**/*.{ts,tsx}",
       "src/features/chat/**/*.{ts,tsx}",
+      "src/features/crm/**/*.{ts,tsx}",
+      "src/ui/**/*.{ts,tsx}",
     ],
     rules: {
       "no-restricted-syntax": [
@@ -266,6 +274,17 @@ export default tseslint.config(
       "no-restricted-syntax": ["error", ...unnamedImports, ...requestMembers, ...adminUnnamedImports, ...noQueryDefaults, ...realClock],
     },
   },
+  // The CRM area (CRM daily work) imports only itself, src/features/shared, src/app, src/api and src/ui: another feature's modules are
+  // refused at lint time too (config/featureImports.test.ts resolves every spelling). One block per folder depth, as for the admin area.
+  ...[1, 2, 3].map((depth) => ({
+    files: [`src/features/crm/${"*/".repeat(depth - 1)}*.{ts,tsx}`],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport, signalRImport, ...realtimeTestImports, crmOtherFeature(depth)] },
+      ],
+    },
+  })),
   // One block per folder depth, because another feature is "../" from src/features/admin, "../../" from a folder in it, and so on.
   // config/adminAreaPaths.test.ts keeps the area's files within these depths.
   ...[1, 2, 3].map((depth) => ({

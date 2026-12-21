@@ -80,7 +80,9 @@ public sealed class StepDGateTests(SqlServerFixture sql)
             Assert.Contains(DatabaseMigrator.HeldBackLine(switchGiven: false, stepCCompleteAtStart: true), run.Output, StringComparison.Ordinal);
             Assert.DoesNotContain("People verification", run.Output, StringComparison.Ordinal);
             Assert.True(await PlainColumnExistsAsync(db));
-            Assert.Equal([DatabaseMigrator.PeoplePlaintextRemovedMigration], await PendingAsync(db));
+            Assert.Equal(StepDAndLater(), await PendingAsync(db));
+            // CRM daily work Task 5: a migration after step (d) (the conversation index) waits with it.
+            Assert.Contains(await PendingAsync(db), m => m.EndsWith("_ConversationRooftopIndex", StringComparison.Ordinal));
             AssertNoPersonalData(run.Output + run.Error);
         }
 

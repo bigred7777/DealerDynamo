@@ -341,6 +341,13 @@ public sealed partial class InboundMessageService(
         InboundOutcome outcome, CancellationToken ct)
     {
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
+        // CRM daily work Task 5: whose reply it is, read BEFORE this method writes the conversation and the message. The rule does not read
+        // the message being delivered, and reading other customers' rows while holding this message's locks could deadlock with a
+        // concurrent inbound message (without read-committed snapshot, two such transactions each wait for the other's new rows). This
+        // removes that wait for a known sender only: for an unknown sender this transaction has already written the customer, the lead
+        // and its outbox rows (CreateLeadAsync) before this read, so two such messages at one store can still wait on each other. A
+        // deadlock victim is retried by the lead transaction, and read-committed snapshot (on by default on Azure SQL Database) avoids it.
+        Guid? owner = notifyStaff ? await ReplyWaiting.OwnerAsync(db, customerId, rooftopId, ct) : null;
         var to = message.To;
         var conversationId = await Conversations.GetOrCreateAsync(db, customerId, message.Channel, rooftopId, message.Subject, now, ct);
         await Conversations.TouchAsync(db, conversationId, sentAt, ct);
@@ -356,7 +363,7 @@ public sealed partial class InboundMessageService(
 
         await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.CustomerReplied, autoOnly: true, ct);
         if (notifyStaff)
-            await EnqueueReceivedAsync(db, row.Id, customerId, rooftopId, ct);
+            EnqueueReceived(db, row.Id, customerId, rooftopId, owner);
 
         Guid? revocationId = null;
         if (detection.IsFlag)
@@ -366,15 +373,14 @@ public sealed partial class InboundMessageService(
         return new InboundResult(outcome, row.Id, customerId, revocationId);
     }
 
-    /// <summary><c>crm.message.received</c> (ids only) to the lead's assignee, else the customer's owner: the realtime layer tells them.</summary>
-    private static async Task EnqueueReceivedAsync(PlatformDbContext db, Guid messageId, Guid customerId, Guid rooftopId, CancellationToken ct)
-    {
-        var assignee = await db.Set<Lead>().AsNoTracking()
-            .Where(l => l.CustomerId == customerId && l.RooftopId == rooftopId && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
-            .OrderByDescending(l => l.ReceivedAt).Select(l => l.AssignedUserId).FirstOrDefaultAsync(ct)
-            ?? await db.Set<Customer>().AsNoTracking().Where(c => c.Id == customerId).Select(c => c.OwnerUserId).FirstOrDefaultAsync(ct);
-        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(messageId, customerId, rooftopId, assignee), rooftopId);
-    }
+    /// <summary>
+    /// <c>crm.message.received</c> (ids only), addressed to whose reply it is (<paramref name="owner"/>, from
+    /// <see cref="ReplyWaiting.OwnerAsync"/>, CRM daily work Task 5): the newest open lead's assignee at the rooftop, or nobody when it has
+    /// none; with no open lead there, the person who last wrote to the customer from the rooftop; else nobody. The realtime layer tells that
+    /// person; every user of the dealership gets the plain notice.
+    /// </summary>
+    private static void EnqueueReceived(PlatformDbContext db, Guid messageId, Guid customerId, Guid rooftopId, Guid? owner) =>
+        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(messageId, customerId, rooftopId, owner), rooftopId);
 
     /// <summary>
     /// The lead of an unknown or ambiguous sender (Plan 3 Task 12): stored through <see cref="LeadIntake"/> (<see cref="IntakeOptions.InboundMessage"/>,

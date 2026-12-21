@@ -31,7 +31,9 @@ public sealed record ProcessResult(Guid LeadId, LeadProcessingOutcome Outcome);
 /// and type received within <see cref="DuplicateWindow"/> (72 h) of this one, before or after (R23). Found: the lead is stored <c>Duplicate</c> with
 /// <c>DuplicateOfLeadId</c>, a note goes on the original, and nothing is routed or scheduled.</item>
 /// <item>Otherwise the lead is <c>New</c>; a <c>Sales</c> lead also gets an <see cref="Opportunity"/> (<c>New</c>). It is routed
-/// (<see cref="LeadRouter"/>) and the job <see cref="CrmEvents.FirstResponseDueJob"/> is scheduled at <c>ReceivedAt</c> +
+/// (<see cref="LeadRouter"/>); a lead a person entered by hand that routing gives to nobody goes to that person when they may hold leads
+/// at the store (CRM daily work Task 6A, <see cref="EnteredByAsync"/>), and its opportunity with it. Then the job
+/// <see cref="CrmEvents.FirstResponseDueJob"/> is scheduled at <c>ReceivedAt</c> +
 /// <c>TenantSetting "LeadResponseSlaMinutes"</c> (rooftop row first, then tenant; default 15); for a lead released from Held (final review
 /// C2, ruling R13) at its release (<c>LeadRawPayload.ReleasedAt</c>, copied to <c>Lead.ReleasedAt</c>) + the SLA instead. Then the lead is enrolled in the matching
 /// sales process (<see cref="EnrollmentService.EnrollAsync"/>, Task 13); a duplicate never is.</item>
@@ -72,7 +74,14 @@ public sealed class LeadProcessor(
     /// stored the raw payload), else runs in its own with deadlock retries.
     /// </summary>
     /// <exception cref="InvalidOperationException">The raw payload does not exist (or is not this tenant's) or was rejected.</exception>
-    public async Task<ProcessResult> ProcessAsync(PlatformDbContext db, LeadReceived lead, CancellationToken ct)
+    public Task<ProcessResult> ProcessAsync(PlatformDbContext db, LeadReceived lead, CancellationToken ct) => ProcessAsync(db, lead, null, ct);
+
+    /// <summary>
+    /// As <see cref="ProcessAsync(PlatformDbContext, LeadReceived, CancellationToken)"/>, for a lead a person entered by hand
+    /// (<paramref name="enteredBy"/>, passed only by <c>LeadService.CreateManualAsync</c>): when routing assigns nobody, the lead goes to
+    /// that person (CRM daily work Task 6A, design 6.11). See <see cref="EnteredByAsync"/>.
+    /// </summary>
+    public async Task<ProcessResult> ProcessAsync(PlatformDbContext db, LeadReceived lead, Guid? enteredBy, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(lead);
@@ -82,14 +91,14 @@ public sealed class LeadProcessor(
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Lead processing needs a tenant context.");
 
         var sla = await SlaAsync(tenantId, lead.RooftopId, ct);
-        var result = await LeadTransaction.RunAsync(db, token => ProcessInTransactionAsync(db, tenantId, lead, sla, token), ct);
+        var result = await LeadTransaction.RunAsync(db, token => ProcessInTransactionAsync(db, tenantId, lead, sla, enteredBy, token), ct);
         logger.LogInformation("Lead {LeadId} from raw payload {RawPayloadId} at rooftop {RooftopId}: {Outcome}.",
             result.LeadId, lead.RawPayloadId, lead.RooftopId, result.Outcome);
         return result;
     }
 
     private async Task<ProcessResult> ProcessInTransactionAsync(
-        PlatformDbContext db, Guid tenantId, LeadReceived lead, TimeSpan sla, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, LeadReceived lead, TimeSpan sla, Guid? enteredBy, CancellationToken ct)
     {
         // 1. The raw payload row, locked until commit: a second delivery of this lead waits here, then sees Processed.
         var raw = (await db.Database.SqlQuery<RawState>($"""
@@ -220,6 +229,7 @@ public sealed class LeadProcessor(
             });
 
         RouteResult? route = null;
+        Guid? assignee = null;
         if (original is { } originalId)
         {
             db.Add(new Activity
@@ -238,9 +248,10 @@ public sealed class LeadProcessor(
             }
 
             route = await router.RouteAsync(db, lead.RooftopId, lead.Category, lead.Type, sourceId, ct);
-            row.AssignedUserId = route.AssignedUserId;
+            assignee = route.AssignedUserId ?? await EnteredByAsync(db, raw, lead.RooftopId, enteredBy, ct);
+            row.AssignedUserId = assignee;
             row.BdcUserId = route.BdcUserId;
-            opportunity?.SalespersonId = route.AssignedUserId;
+            opportunity?.SalespersonId = assignee;
             await Step("after-route", db, ct);
 
             // On this context's connection and transaction (SqlJobScheduler wraps exactly that), whoever owns the transaction.
@@ -265,15 +276,28 @@ public sealed class LeadProcessor(
         db.Outbox.Enqueue(CrmEvents.LeadCreated, new LeadCreatedEvent(row.Id, customerId, lead.RooftopId, lead.FormSubmissionId), lead.RooftopId);
         if (route is not null)
         {
-            if (route.AssignedUserId is { } assignee)
+            if (assignee is { } assignedTo)
                 db.Outbox.Enqueue(CrmEvents.LeadAssigned,
-                    new LeadAssignedEvent(row.Id, customerId, lead.RooftopId, assignee, route.BdcUserId), lead.RooftopId);
+                    new LeadAssignedEvent(row.Id, customerId, lead.RooftopId, assignedTo, route.BdcUserId, ActorUserId: enteredBy), lead.RooftopId);
             else
                 db.Outbox.Enqueue(CrmEvents.LeadUnassigned, new LeadUnassignedEvent(row.Id, lead.RooftopId), lead.RooftopId);
         }
 
         return new ProcessResult(row.Id, original is null ? LeadProcessingOutcome.Created : LeadProcessingOutcome.Duplicate);
     }
+
+    /// <summary>
+    /// CRM daily work Task 6A (design 6.11, the owner's decision): who gets a lead routing gave to nobody. The person who entered it, when
+    /// it was entered by hand (<paramref name="enteredBy"/> passed, and the raw payload is the <c>manual</c> format only manual entry
+    /// writes) and that person may hold leads at the store: <see cref="LeadRouter.IsEligibleAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/>,
+    /// the check <c>POST /api/leads/{id}/assign</c> applies (active, <c>lead.write</c> at the store, read from the tables). Otherwise
+    /// nobody, as before. Never a BDC user. One plain read of the platform user and role tables (the ones routing reads when a rule matches); no lock hint.
+    /// </summary>
+    private static async Task<Guid?> EnteredByAsync(PlatformDbContext db, RawState raw, Guid rooftopId, Guid? enteredBy, CancellationToken ct) =>
+        enteredBy is { } person && raw.Format == ManualFormat && await LeadRouter.IsEligibleAsync(db, person, rooftopId, ct) ? person : null;
+
+    /// <summary>The raw payload format of manual entry (<c>LeadService.CreateManualAsync</c>), the only one written by a person.</summary>
+    private const string ManualFormat = "manual";
 
     /// <summary>
     /// The live source with the lead's name (case per the column collation), created with the lead's category when there is none. The

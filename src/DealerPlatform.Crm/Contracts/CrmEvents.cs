@@ -169,7 +169,11 @@ public sealed record UsageThresholdEvent(Guid? RooftopId, string Channel, int Th
 /// <summary><c>crm.appointment.scheduled</c> / <c>crm.appointment.changed</c>: identifiers only (<see cref="UserId"/> is the assigned user, if any).</summary>
 public sealed record AppointmentEvent(Guid AppointmentId, Guid RooftopId, Guid? UserId);
 
-/// <summary><c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is the newest open lead's salesperson at the rooftop, else the customer's owner.</summary>
+/// <summary>
+/// <c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is whose reply it is (<c>ReplyWaiting.OwnerAsync</c>): the
+/// assignee of the newest open lead at the rooftop (null when that lead has none); with no open lead there, the person who last wrote to the
+/// customer from the rooftop; else null. A person who is not Active is never named.
+/// </summary>
 public sealed record MessageReceivedEvent(Guid MessageId, Guid CustomerId, Guid RooftopId, Guid? AssignedUserId);
 
 /// <summary><c>crm.revocation.escalated</c>: identifiers only.</summary>
@@ -201,8 +205,13 @@ public sealed record MessageQueuedEvent(Guid MessageId);
 /// <summary><c>crm.lead.created</c>: a lead row exists (also for a linked duplicate). Plan 4 links <c>FormSubmission.LeadId</c> from it.</summary>
 public sealed record LeadCreatedEvent(Guid LeadId, Guid CustomerId, Guid RooftopId, Guid? FormSubmissionId);
 
-/// <summary><c>crm.lead.assigned</c>: routing picked a salesperson (and possibly a BDC user). The realtime layer tells the assignee.</summary>
-public sealed record LeadAssignedEvent(Guid LeadId, Guid CustomerId, Guid RooftopId, Guid AssignedUserId, Guid? BdcUserId);
+/// <summary>
+/// <c>crm.lead.assigned</c>: routing picked a salesperson (and possibly a BDC user), or a person assigned the lead. The realtime layer
+/// tells the assignee. <see cref="ActorUserId"/> is the signed-in person who caused it: the one who entered the lead by hand (whoever
+/// routing then gave it to) or who assigned it; null when no person did (intake from a source, worker processing). The web app does not
+/// tell a person of an assignment they caused themselves as news. An id only, as every field here.
+/// </summary>
+public sealed record LeadAssignedEvent(Guid LeadId, Guid CustomerId, Guid RooftopId, Guid AssignedUserId, Guid? BdcUserId, Guid? ActorUserId);
 
 /// <summary><c>crm.lead.unassigned</c>: no routing rule had an eligible member; the lead waits for a manager.</summary>
 public sealed record LeadUnassignedEvent(Guid LeadId, Guid RooftopId);

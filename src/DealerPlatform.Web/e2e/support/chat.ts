@@ -99,15 +99,18 @@ export function hubSockets(page: Page, hubPath: string): { opened: number; open:
   return { opened: current.length, open: current.filter((s) => !s.socket.isClosed()).length };
 }
 
-/** Whether `payload` (one WebSocket frame: SignalR JSON messages, each ending in the record separator) holds a `chat(type, ...)` push. */
-function holdsChatPush(payload: string, type: string): boolean {
+/**
+ * Whether `payload` (one WebSocket frame: SignalR JSON messages, each ending in the record separator) holds a push to one of `targets`
+ * (`chat`; `notify` or `assigned` for the CRM) whose first argument is `type`.
+ */
+function holdsPush(payload: string, targets: readonly string[], type: string): boolean {
   return payload
     .split("\u001e")
     .filter((part) => part.trim() !== "")
     .some((part) => {
       try {
         const message = JSON.parse(part) as { target?: unknown; arguments?: unknown };
-        return message.target === "chat" && Array.isArray(message.arguments) && message.arguments[0] === type;
+        return typeof message.target === "string" && targets.includes(message.target) && Array.isArray(message.arguments) && message.arguments[0] === type;
       } catch {
         return false;
       }
@@ -126,12 +129,20 @@ export interface ChatPushWatch {
  * Watches the sockets already open (`watchSockets`) and any opened meanwhile. Never rejects by itself: `received()` reports a timeout.
  */
 export function watchChatPush(page: Page, hubPath: string, type: "message" | "support", timeout = 15_000): ChatPushWatch {
+  return watchHubPush(page, hubPath, ["chat"], type, timeout, "chat push");
+}
+
+/**
+ * Watches the hub at `hubPath` for the first push to one of `targets` whose type is `type` (for the CRM: `notify` or `assigned` with
+ * `crm.lead.assigned`, `crm.message.received` and so on), from now on, as `watchChatPush` does.
+ */
+export function watchHubPush(page: Page, hubPath: string, targets: readonly string[], type: string, timeout = 15_000, what = "push"): ChatPushWatch {
   const watched = new Set<PlaywrightSocket>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const outcome = new Promise<boolean>((resolve) => {
     const onFrame = (frame: { payload: string | Buffer }) => {
       const text = typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8");
-      if (!holdsChatPush(text, type)) return;
+      if (!holdsPush(text, targets, type)) return;
       cleanup();
       resolve(true);
     };
@@ -154,7 +165,7 @@ export function watchChatPush(page: Page, hubPath: string, type: "message" | "su
   });
   return {
     received: async () => {
-      expect(await outcome, `a "${type}" chat push on ${hubPath} within ${String(timeout)} ms`).toBe(true);
+      expect(await outcome, `a "${type}" ${what} on ${hubPath} within ${String(timeout)} ms`).toBe(true);
     },
   };
 }

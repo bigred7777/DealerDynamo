@@ -241,6 +241,45 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
 
     private static JsonElement Payload(OutboxMessage row) => JsonDocument.Parse(row.PayloadJson).RootElement.Clone();
 
+    /// <summary>The push's <c>assignedUserId</c>: null when absent or JSON null.</summary>
+    private static Guid? AssignedUserId(JsonElement payload) =>
+        payload.TryGetProperty("assignedUserId", out var v) && v.ValueKind == JsonValueKind.String ? v.GetGuid() : null;
+
+    private static Guid? AssignedUserId(OutboxMessage row) => AssignedUserId(Payload(row));
+
+    private async Task SetOwnerFieldAsync(Store s, Guid owner)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        await db.Set<Customer>().Where(c => c.Id == s.CustomerId).ExecuteUpdateAsync(u => u.SetProperty(c => c.OwnerUserId, owner));
+    }
+
+    /// <summary>A text the person sent the store's customer from store A (as <c>POST /api/messages</c> stores it, already delivered).</summary>
+    private async Task PersonWroteAsync(Store s, Guid person, DateTime at)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId, person);
+        var conversation = new Conversation { TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, RooftopId = s.A, LastMessageAt = at };
+        db.Add(conversation);
+        db.Add(new Message
+        {
+            TenantId = s.TenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = s.OurNumber, ToAddress = s.Phone,
+            Body = "Your car is ready.", DeliveryStatus = DeliveryStatus.Delivered, SentAt = at, Purpose = MessagePurpose.Conversational,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task LeadForAsync(Store s, Guid store, LeadStatus status, Guid? assignee, DateTime? receivedAt = null)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        var source = new LeadSource { TenantId = s.TenantId, Name = "Web " + Guid.NewGuid().ToString("N")[..6], Category = LeadSourceCategory.Internet };
+        db.Add(source);
+        db.Add(new Lead
+        {
+            TenantId = s.TenantId, RooftopId = store, CustomerId = s.CustomerId, LeadSourceId = source.Id, Type = LeadType.Sales, Status = status,
+            ReceivedAt = receivedAt ?? DateTime.UtcNow.AddDays(-1), AssignedUserId = assignee,
+        });
+        await db.SaveChangesAsync();
+    }
+
     private static async Task<JsonElement> JsonAsync(HttpResponseMessage response, HttpStatusCode status)
     {
         var body = await response.Content.ReadAsStringAsync();
@@ -479,6 +518,91 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(2, (await InboundAsync(s.TenantId)).Count);
         // No body or number in the logs.
         Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains("truck Saturday", StringComparison.Ordinal) || l.AllText.Contains(s.Phone, StringComparison.Ordinal));
+    }
+
+    // ---------------------------------------------------------------- whose reply it is (CRM daily work Task 5, design 6.7)
+
+    [Fact]
+    public async Task Inbound_push_goes_to_the_last_sender_when_there_is_no_open_lead()
+    {
+        var s = await StoreAsync();
+        var casey = await TestPeople.AddAsync(Sql, s.TenantId, TestSignIn.NewEmail(), "Casey Placeholder", UserStatus.Active);
+        await SetOwnerFieldAsync(s, casey); // set by nothing in the product, and ignored
+        await PersonWroteAsync(s, s.User.UserId, DateTime.UtcNow.AddHours(-2));
+        // A closed lead at the store and an open one at the other store do not decide.
+        await LeadForAsync(s, s.A, LeadStatus.Lost, casey);
+        await LeadForAsync(s, s.B, LeadStatus.Working, casey);
+
+        await AcceptedAsync(SmsAsync(s, "Sounds good, thanks"));
+
+        Assert.Equal(s.User.UserId, AssignedUserId(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived))));
+    }
+
+    [Fact]
+    public async Task Inbound_push_goes_to_nobody_when_nobody_wrote()
+    {
+        var s = await StoreAsync();
+        await SetOwnerFieldAsync(s, s.User.UserId);
+
+        await AcceptedAsync(SmsAsync(s, "Sounds good, thanks"));
+
+        var e = Payload(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived)));
+        Assert.Null(AssignedUserId(e));
+        Assert.Equal(s.CustomerId, e.GetProperty("customerId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Inbound_push_goes_to_nobody_when_the_open_lead_is_unassigned()
+    {
+        var s = await StoreAsync();
+        var casey = await TestPeople.AddAsync(Sql, s.TenantId, TestSignIn.NewEmail(), "Casey Placeholder", UserStatus.Active);
+        await SetOwnerFieldAsync(s, casey);
+        await LeadForAsync(s, s.A, LeadStatus.Working, casey, DateTime.UtcNow.AddDays(-3));
+        await LeadForAsync(s, s.A, LeadStatus.New, null, DateTime.UtcNow.AddDays(-1));
+        await PersonWroteAsync(s, s.User.UserId, DateTime.UtcNow.AddHours(-2));
+
+        await AcceptedAsync(SmsAsync(s, "Sounds good, thanks"));
+
+        Assert.Null(AssignedUserId(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived))));
+    }
+
+    [Fact]
+    public async Task Inbound_push_from_an_unknown_sender_with_no_routing_goes_to_nobody()
+    {
+        var s = await StoreAsync();
+
+        await AcceptedAsync(SmsAsync(s, "Is the blue sedan still available?", from: FictionalPhone()));
+
+        var lead = await ReadAsync(s.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync());
+        Assert.Null(lead.AssignedUserId);
+        var e = Payload(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived)));
+        Assert.Equal(lead.CustomerId, e.GetProperty("customerId").GetGuid());
+        Assert.Null(AssignedUserId(e));
+    }
+
+    [Fact]
+    public async Task Inbound_push_from_an_unknown_sender_goes_to_the_routed_assignee()
+    {
+        // Task 5 review m1: the owner is read after the new lead is routed, so the routed salesperson gets the push.
+        var s = await StoreAsync();
+        var casey = await TestPeople.AddAsync(Sql, s.TenantId, TestSignIn.NewEmail(), "Casey Placeholder", UserStatus.Active);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, casey, ["lead.read", "lead.write"], s.A);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var team = new Team { TenantId = s.TenantId, Name = "Floor " + Guid.NewGuid().ToString("N")[..8], RooftopId = s.A };
+            db.Add(team);
+            db.Add(new TeamMember { TenantId = s.TenantId, TeamId = team.Id, UserId = casey });
+            db.Add(new LeadRoutingRule { TenantId = s.TenantId, RooftopId = s.A, Priority = 1, TeamId = team.Id, IsActive = true });
+            await db.SaveChangesAsync();
+        }
+
+        await AcceptedAsync(SmsAsync(s, "Is the blue sedan still available?", from: FictionalPhone()));
+
+        var lead = await ReadAsync(s.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync());
+        Assert.Equal(casey, lead.AssignedUserId);
+        var e = Payload(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived)));
+        Assert.Equal(lead.CustomerId, e.GetProperty("customerId").GetGuid());
+        Assert.Equal(casey, AssignedUserId(e));
     }
 
     [Fact]

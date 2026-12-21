@@ -346,7 +346,8 @@ public sealed class SpaHostingTests(PlatformFixture platform) : IAsyncLifetime
     [Fact]
     public async Task Fallback_is_not_in_the_openapi_document()
     {
-        using var client = Client(SpaHost());
+        var host = SpaHost();
+        using var client = Client(host);
 
         using var response = await SendAsync(client, HttpMethod.Get, OpenApiSetup.DocumentPath);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -354,7 +355,14 @@ public sealed class SpaHostingTests(PlatformFixture platform) : IAsyncLifetime
         var root = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
         var paths = root.GetProperty("paths").EnumerateObject().Select(p => p.Name).ToList();
         Assert.NotEmpty(paths);
-        Assert.All(paths, p => Assert.True(OpenApiSetup.IsDocumented(p), $"{p} is documented but not allow-listed"));
+        // CRM daily work Task 1: a path is documented when it is allow-listed or its route is marked Documented() (the CRM operations).
+        var marked = host.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
+            .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
+            .Where(e => e.Metadata.GetMetadata<DocumentedOperationMetadata>() is not null)
+            .Select(e => "/" + System.Text.RegularExpressions.Regex.Replace(e.RoutePattern.RawText!.Trim('/'), @"\{([A-Za-z0-9_]+)(:[^}]*)?\}", "{$1}"))
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.NotEmpty(marked);
+        Assert.All(paths, p => Assert.True(OpenApiSetup.IsDocumented(p) || marked.Contains(p), $"{p} is documented but neither allow-listed nor marked"));
         Assert.DoesNotContain(paths, p => p.Contains('*', StringComparison.Ordinal) || p == "/" || p.Contains("index", StringComparison.OrdinalIgnoreCase));
     }
 }
