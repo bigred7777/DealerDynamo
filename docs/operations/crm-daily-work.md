@@ -54,8 +54,9 @@ Your start page: what needs you now at the chosen store. The line under the head
 "Harbor Motors, 18 Dec 2026".
 
 - **"New leads waiting for you"**: new leads assigned to you at this store that nobody has answered yet, oldest first, each with how
-  long it has waited ("Waiting 25 minutes"). A lead leaves this list as soon as someone answers it: a message sent to the customer, or a
-  call, note or visit logged.
+  long it has waited ("Waiting 25 minutes"). A lead leaves this list once it is answered: a message to the customer that was sent, or a
+  call you logged as "You called them". A note, a visit or a call they made to you does not answer a lead (it does answer a waiting
+  customer). Marking it as working also takes it off.
 - **"Customers waiting for your reply"**: customers who wrote to the store and are waiting for an answer from you (see below).
 - **"Your tasks due today or overdue"**: your open tasks at every store, due by the end of the store's day. An overdue task says so.
 - **"Your appointments today"**: your appointments today at this store. Cancelled ones are left out.
@@ -206,7 +207,7 @@ People who may read customers but not change them see the same page with no butt
 ## Writing to a customer
 
 On the History tab, "Write to the customer" sends from the chosen store ("Sending from Harbor Motors"); on a lead's page, from the lead's
-store, and the message is linked to the lead (which stops its response clock).
+store, and the message is linked to the lead (once it is sent, this is the lead's response; a message that is not sent is not).
 
 1. "Send a" Text or Email, and "To": one of the customer's own numbers or addresses. What the customer said about being contacted there
    is shown before you send.
@@ -228,7 +229,7 @@ and your store.
 | "This customer asked not to get texts at this number." | They opted out. Send stays off. | "Only the customer can start texts again, by texting START to the store." |
 | "This customer asked not to get email at this address." | They opted out. | "Only the customer can start email again." |
 | "Email to this address bounced, so it was not sent." | The address did not work. | "Check the address with the customer, then fix it or clear the bounce under Details." |
-| "Texts cannot be sent to this customer right now." | Quiet hours: texts are not sent late at night or early in the morning, on the store's clock and the customer's. Email has no quiet hours. | "You can send it from 19 Dec 2026, 8:00 AM (Eastern Time). Nothing was queued, so send it again then." Your message stays in the box. |
+| "Texts cannot be sent to this customer right now." | Quiet hours: texts are sent only between 8:00 AM and 9:00 PM (a store may have a shorter window, never a longer one), both on the store's clock and in every time zone of the customer's area code. Email has no quiet hours. | "You can send it from 19 Dec 2026, 8:00 AM (Eastern Time). Nothing was queued, so send it again then." Your message stays in the box. |
 | "Texts cannot reach this number at a time the store may send them." | The store's hours and the customer's never overlap. | "Send an email or call the customer instead." |
 | "Harbor Motors cannot send texts yet." (or email) | The store has no number or address to send from. | "Only DealerDynamo support can set this up: email support@dealerdynamo.com." |
 | "This message cannot be sent because of the customer's consent settings." | Another consent rule. | "Check the customer's consent under Details." |
@@ -253,8 +254,8 @@ On the History tab, "Log a call", "Add a note" and "Log a visit". A call says "W
 "Outcome" (for example "left a voicemail, booked a test drive"), its "Length in minutes" and notes. "When" is "Just now" or "Earlier"
 with a day and time on the store's clock (never in the future).
 
-The page says where it goes: "This goes on the customer's open lead at Harbor Motors." (which counts as the lead's response) or "This
-goes on the customer's record." Logging answers a waiting customer. If you may change customers but not work leads (for example a
+The page says where it goes: "This goes on the customer's open lead at Harbor Motors." (a call you made counts as the lead's response;
+a note or visit does not) or "This goes on the customer's record." Logging answers a waiting customer. If you may change customers but not work leads (for example a
 Service Advisor), you can still log on the customer's record.
 
 ---

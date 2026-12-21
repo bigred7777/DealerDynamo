@@ -1,6 +1,6 @@
 # CRM screens, project 1: a salesperson's daily work
 
-Date: 18 Dec 2026. Status: design, awaiting the owner's approval.
+Date: 18 Dec 2026. Status: built; see section 12.
 
 The owner asked for the CRM's user interfaces and said to go with the proposed order and the designer's own picks. Every choice below that
 the owner did not state himself is marked "my call".
@@ -266,8 +266,8 @@ list needs `lead.read` on the server today and that is not changed here.
 ## 12. As built (20 Dec 2026)
 
 Built by the plan `docs/superpowers/plans/2026-12-18-crm-daily-work.md` (Tasks 1 to 18 and 6A). The owner approved this design on 18 Dec
-2026 and the plan on 19 Dec 2026, with 6.11 added on his decision; the status line at the top was not updated, and earlier sections are
-left as they were written. The dealer guide is `docs/operations/crm-daily-work.md`. Where the build differs from sections 5 to 9, or
+2026 and the plan on 19 Dec 2026, with 6.11 added on his decision; the status line at the top now points here, and earlier sections
+are left as they were written. The dealer guide is `docs/operations/crm-daily-work.md`. Where the build differs from sections 5 to 9, or
 decides what they leave open:
 
 ### 12.1 Server (section 6)
@@ -281,7 +281,9 @@ decides what they leave open:
 - **6.7 and 10.2, changed: a 90-day window.** "Waiting for a reply" covers only conversations whose last message, and the reply itself, are
   within the last 90 days; an older unanswered reply is stale, not waiting. One additive index supports it, in its own migration:
   `crm.Conversation (TenantId, RooftopId, LastMessageAt) INCLUDE (CustomerId, Channel)`. The plan said no schema change; this is the
-  one exception, and the query is correct without the index (a production migrator may hold later migrations back).
+  one exception, and the query is correct without the index (a production migrator may hold later migrations back). The index is built
+  offline (a shared lock on `crm.Conversation` while it builds, so sends and inbound messages wait): apply this migration at a quiet hour
+  on a large database. It does not include `IsDeleted` (see 12.5).
 - **6.7 made exact.** What counts as an answer: a message a person sent (a failed one does not), or a call, email, text, note or visit a
   person logged at any store, or a lead status-change note; automated messages, task completions and system notes do not. Whose reply it
   is: an open lead decides (its assignee, or nobody while it is unassigned); the last person to send a message from the store only when
@@ -333,6 +335,14 @@ decides what they leave open:
 - **Optimistic concurrency.** "Someone else changed this record after you opened it" with Reload everywhere the server has a version;
   Reload rebuilds the baseline from the fresh row and sends only what the person changed. An appointment's start is one field: if a
   colleague moved it, the dialog resets the day and time and asks again.
+- **One silent resend of a lead write (a departure from "never sent again by itself").** The sending job stamps a lead's first response
+  a few seconds after the first message is sent, which changes the lead's version with no push, so the next lead change would be
+  refused as if a colleague had changed it. After a send the composer reads the acting lead again at 2 and 5 seconds (as well as with
+  the history at 10 and 60). And when a lead status change, close, "Mark as converted" or assignment is refused 412, the page reads the
+  lead once: if nothing but the first-response stamp and the version changed since the copy the change was made from (status, closed
+  state, salesperson, BDC agent, store and every other field the same), it sends the same change once more with the new version and
+  says nothing; otherwise, or if that resend is refused too, the usual "Someone else changed this record" banner shows. Never more than
+  one resend; an unclear answer to it is said as unclear. The resend still carries If-Match, so nothing anyone saved is overwritten.
 - **Time gates on screen only.** "Showed" is offered from the start of the appointment's store day and "No-show" from its start, and both
   are checked again inside an open dialog after every Reload or newer copy. The server has no time rule on either.
 - **Not offered though the server allows it:** booking an appointment whose start has passed; assigning a Converted, Bad or Lost lead;
@@ -352,8 +362,9 @@ decides what they leave open:
   values; History shows outbound email as plain text. Removing the escaping must go with a server fix.
 - **New lead** has no customer picker (`createLead` takes no customer id); a duplicate outcome opens the new duplicate's page; make and
   model are capped at 100 characters on screen.
-- **Lead page.** A Details tab; with `lead.read` but no `customer.read` it shows the lead's facts and controls but no workspace and no
-  Close. The assign dialog always sends both the salesperson and the BDC agent.
+- **Lead page.** A Details tab, its dates on the lead's store's clock like the rest of the page; with `lead.read` but no `customer.read`
+  it shows the lead's facts and controls but no workspace and no Close. The assign dialog always sends both the salesperson and the BDC
+  agent. Assigning a lead reads its opportunity again (the server moves it with the lead).
 - **Appointments.** Mine or Everyone for every `lead.read` holder (Everyone first for `lead.assign`); cancelled appointments listed,
   muted; past appointments in the workspace on request, the newest 100.
 - **Dashboard.** No time zone is decided from `/api/me` before any read; rates with nothing to divide are said in words; no totals row;
@@ -365,12 +376,16 @@ decides what they leave open:
 
 `e2e/crm-daily-work.spec.ts` (16 tests, serial, one test dealer) runs against the local stack: staff create the dealer and give its store
 an email and a text sender; its administrator invites a salesperson, a sales manager and an office person. The manager enters a lead,
-which comes to them (6.11) with no toast for them, and assigns it to the salesperson, whose open page gets the toast; the salesperson's
+which comes to them (6.11) with no toast for them (checked once the personal "lead assigned" push, the one the toast acts on, has reached
+them), and assigns it to the salesperson, whose open page gets the toast; the salesperson's
 text is refused for consent, then sent after recording agreement (or refused for quiet hours, by the store's clock), an email is queued,
 a signed inbound text raises "A customer replied", a call is logged, tasks are added and one completed, an appointment is booked,
 confirmed and marked showed; the manager reassigns, closes the lead and reads the dashboard; the office person sees Customers only.
-Axe runs at 1280 and 1024 px on every page state the journey visits. The production-build spec checks the CRM under the API's Content
-Security Policy. What it leaves out:
+Axe runs at 1280 and 1024 px on the main page states the journey visits, including the dialogs it fills, My day with each kind of row,
+the salesperson's two toasts and the pages they open, the customer page and History with messages not sent, the consent
+refusal, the manager's Leads, Tasks, closed lead and dashboard, and "Page not found". Not on every state: for example not on the
+dashboard after "Last 7 days", nor on the quiet-hours refusal, which has never run. The production-build spec checks the CRM under the
+API's Content Security Policy. What it leaves out:
 
 - No message reaches a provider, not even a stand-in: a test dealer's channels are never live, so the worker holds every send as "Not
   sent" with the store's line, and that is what the test asserts.
@@ -391,8 +406,14 @@ production key provider turns every outage into the "Name unavailable" path; mor
 native date and time inputs and the dashboard's progress bars); colour contrast in a real browser beyond the axe runs; the store selector
 end to end; a send reaching a provider; the quiet-hours and last-30-minutes branches of the end-to-end test; phones; browsers other than
 Chromium (Firefox, Safari and Edge not tried); Windows and macOS; ICU on the deployed runtime; My day on a daylight-saving change day end
-to end; the cost of My day's waiting query at a busy store; a row removed by a push while a dialog is open on it; focus after dialogs
-close in a real browser (tested in jsdom); the audit row naming the person for a self-entered lead.
+to end, and runs at a month's end; the cost of My day's waiting query at a busy store; a row removed by a push while a dialog is open on
+it; focus after dialogs close in a real browser (tested in jsdom); the audit row naming the person for a self-entered lead; how often
+the production-build test that moves through the customer page's tabs by keyboard fails by chance (it failed once on focus timing and
+was fixed; its rate over many runs is not known); the first-response stamp of a real send and how soon it lands (the one silent resend
+of 12.2 is tested against the fake server only).
+
+Checked since an earlier list: the personal "lead assigned" push for a lead a manager entered reaches them on the real stack (the
+end-to-end test waits for that frame before checking that no toast showed).
 
 ### 12.5 Known gaps left on the server
 
@@ -420,8 +441,8 @@ Stated on screen where a dealer meets them; none is promised.
 - **Names and people:** the same first-key race as above remains in `PeopleDirectory.FindByAddressAsync` (cannot happen while tenant
   creation makes the key first); a Workers stop in the middle of a transaction logs an Error-level EF entry, and work committed on the
   stopping token is redelivered; showroom board and campaign preview build customer names by their own rules; BDC, owner and timeline
-  activity person ids carry no name; a custom role with `lead.read` but no `customer.read` would see customer names on lead rows (dealers
-  cannot edit roles today); permissions are cached for 60 seconds, so a person whose `lead.write` was just removed can still enter a lead,
+  activity person ids carry no name; a custom role with `lead.read` but no `customer.read` would see customer names on lead, task and
+  appointment rows and in every My day list (dealers cannot edit roles today); permissions are cached for 60 seconds, so a person whose `lead.write` was just removed can still enter a lead,
   which then stays unassigned.
 - **Reply ownership:** an active person who lost `lead.write` at the store still owns replies; a BDC agent never owns one and gets no
   toast; a lead where a person is only the BDC agent is not on their My day; without read-committed snapshot, inbound messages at one
@@ -432,6 +453,10 @@ Stated on screen where a dealer meets them; none is promised.
   drops them; `/api` answers other than the customer page carry no `Cache-Control: no-store`.
 - **Customers:** duplicates can be created (the server flags a possible duplicate afterwards); businesses sort under their contact's last
   name; the search text travels in the API query string (the API logs route templates only).
+- **Data and server housekeeping:** the `crm.Conversation` index added for "waiting for a reply" does not include `IsDeleted`, so each
+  conversation in the 90-day window costs a lookup (the answer is right; a follow-up migration with the next server work can add it);
+  the new endpoints' problem texts say "rooftop" ("The rooftop was not found."), as every older CRM endpoint does (no screen shows the
+  server's own wording); some server tests take "now" from the real clock (offsets of hours or days, no assertion near a boundary).
 - **Contract:** list status filters are typed as plain strings in the OpenAPI document; lead sources past 500 and templates past 200 are
   cut off silently; names may read "Name unavailable" for up to 10 seconds after the key returns.
 
@@ -440,6 +465,50 @@ Stated on screen where a dealer meets them; none is promised.
 - **A spoken agreement recorded on New lead replaces a written one.** It is saved as a new verbal opt-in that becomes the number's latest
   consent, and automated and marketing texts need the latest to be written, so they stop until the customer agrees in writing again. The
   screen says so. Asked 20 Dec 2026; not answered yet.
-- Told to the owner during the build, with no decision recorded: duplicates can be created; no idempotency keys; typed email treated as
-  HTML; no per-store push group; the last four digits of the social security number in the customer page answer; no store-wide
-  `no-store`; Service leads are included in 6.11; managers are no longer told about a self-entered lead that routing gave to nobody.
+- Told to the owner during the build or in the final report, with no decision recorded (each is stated where the section named says):
+  - duplicates can be created (12.5 Customers), and a check before saving for an exact email or phone match is about half a day's work
+    if he wants it;
+  - no idempotency keys (12.5 Sending);
+  - typed email treated as HTML, escaped by the web (12.2, 12.5 Sending);
+  - no per-store push group: every user's browser gets the ids of CRM events at stores they cannot see (12.5 Privacy);
+  - the last four digits of the social security number in the customer page answer (12.1, 12.5 Privacy);
+  - no store-wide `no-store` on `/api` answers other than the customer page, recommended before dealers use the screens on shared
+    computers (12.5 Privacy);
+  - whether the plain-words list of known gaps in 12.5, privacy gaps included, belongs in this public repository;
+  - Service leads are included in 6.11, and managers are no longer told about a self-entered lead that routing gave to nobody (12.1);
+  - the 90-day window for "waiting for a reply", which changes 10.2 (12.1);
+  - the store choice in `sessionStorage`, the application's first use of browser storage (12.2);
+  - another opted-out number or address of the same channel is named, not blocked (12.2 Consent on screen);
+  - an appointment whose start has passed cannot be booked on screen, though the server allows it (12.2);
+  - closing a lead is two server writes, and assigning a Converted, Bad or Lost lead is not offered though the server allows it (12.2);
+  - a typo on New lead makes a second customer, flagged as a possible duplicate (12.5 Leads);
+  - no list of everyone's tasks, no task type or due-from filter, no appointment status filter (12.5 Tasks, Appointments);
+  - what each dashboard figure really counts, including a close rate that can exceed 100% (12.5 Dashboard);
+  - a BDC agent's My day is empty of leads where they are only the BDC agent (12.5 Reply ownership);
+  - one silent resend of a lead write when only the first-response stamp changed (12.2);
+  - read-committed snapshot to be confirmed on the production database before the first deployment, and the new index applied at a
+    quiet hour (12.1, 12.4).
+
+### 12.7 Known gaps left in the web app and its tests
+
+None of these sends or creates anything twice, shows one store's data in another, or gets round a consent rule.
+
+- **Access:** a person who loses CRM access during a visit is taken out of the area with no notice.
+- **Pickers:** a person picker whose default value differs from the listed id only in letter case selects nothing; while the people
+  list loads or fails, a person already on a task or appointment reads "(no longer available)" in Add task and Reschedule (Assign and
+  Reassign wait with a spinner instead).
+- **Workspace:** appointments at stores the person cannot read are left out of the customer's list with no word; the Log dialog is held
+  by the Log buttons, which would vanish with it if the acting lead closed while it was open and the person had no `customer.write` (no
+  built-in role is like that); with no recipient chosen by hand, the composer's recipient follows the customer's primary number or address
+  when a re-read changes it; text typed while a send is in flight is cleared when it succeeds; a send, a new lead or a new customer that
+  fails after the person left the page is said nowhere; an unclear-outcome line in a dialog (Log, Add task, Book) points at a list
+  behind the dialog.
+- **Area:** after a reconnect every CRM query on screen is read again, the dashboard included, so after a hub restart every open browser
+  reads its heaviest query within seconds; a failed re-check of `/api/me` replaces the whole area with the "unavailable" page (from a
+  dialog, what was typed is lost); there is no error boundary (none on main either), so a page that fails to render blanks the app.
+- **Build and look:** the main JavaScript chunk is over 500 kB; a stray border around the Type choice in the profile dialog.
+- **Tests:** the exact chat menu of a non-administrator is no longer asserted end to end (unit tests cover it); three `crmProblems`
+  cases only check that a message passes through unchanged; the fake server is more lenient than the server in places no test relies
+  on: no 403 for a person without `customer.read` or `customer.write` on the customer and timeline reads, no merge-field or template
+  store check on a send's subject, a booking or Showed does not move the opportunity, any 10 or 11 digit number is accepted, and paging
+  details (a page below 1, the template cap, the task sort's tie-break).

@@ -59,7 +59,8 @@ The CRM screens (from 20 Dec 2026, `screens/crm-daily-work.html`) are pictures o
 mockups: the production build is served as plain files, a Playwright script answers the API with made-up demo data and fixes the
 clock, and each state is captured at 1280 px wide, trimmed to its content. The same run saves the rendered page, with the app's own
 stylesheet, as the state's `.dc.html` artboard in `docs/design/crm/mockups/`, so the picture and the artboard match the screen as
-built.
+built. That capture script is not in this repository (it was kept outside it while the screens were built), so a CRM picture cannot
+be made again from the repository alone: a new capture needs a script written for it, as described here.
 
 ### Adding a screen
 
