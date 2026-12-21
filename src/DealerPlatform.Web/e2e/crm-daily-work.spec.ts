@@ -174,8 +174,9 @@ test("the manager enters a phone lead by hand: it is theirs, and their own actio
   await morganPage.getByLabel("Last name").fill(customer.last);
   await morganPage.getByLabel("Email address").fill(customer.email);
   await morganPage.getByLabel("Phone number").fill(customer.phone);
-  // The toast (and its own-action rule) acts on crm.lead.assigned, which the server sends after crm.lead.created: wait for that one.
-  const ownPush = watchHubPush(morganPage, hub, ["assigned", "notify"], "crm.lead.assigned");
+  // The toast (and its own-action rule) acts on crm.lead.assigned, which the server sends after crm.lead.created, and only on its
+  // personal copy (the "assigned" frame; the tenant-wide "notify" copy arrives first and can never raise the toast): wait for that one.
+  const ownPush = watchHubPush(morganPage, hub, ["assigned"], "crm.lead.assigned");
   const rileyHeard = watchHubPush(rileyPage, hub, ["notify", "assigned"], "crm.lead.created");
   leadDay = storeClock().day;
   await morganPage.getByRole("button", { name: "Create the lead" }).click();
@@ -196,7 +197,6 @@ test("the manager enters a phone lead by hand: it is theirs, and their own actio
 });
 
 test("the manager assigns the lead to the salesperson, whose open page gets the toast and opens the lead", async () => {
-  const assigned = watchHubPush(rileyPage, hub, ["assigned", "notify"], "crm.lead.assigned");
   await morganPage.getByRole("button", { name: /^(Reassign|Assign)$/ }).click();
   await expect(dialog(morganPage)).toHaveAccessibleName("Assign this lead");
   await expectAccessibleAtBothWidths(morganPage, "the assign dialog");
@@ -205,6 +205,8 @@ test("the manager assigns the lead to the salesperson, whose open page gets the 
   await salesperson.focus();
   await morganPage.keyboard.type("Ri");
   await expect(salesperson.locator("option:checked")).toHaveText(riley.name);
+  // Watched from just before Save (the axe runs above take time), on the salesperson's personal copy, the one the toast acts on.
+  const assigned = watchHubPush(rileyPage, hub, ["assigned"], "crm.lead.assigned");
   await dialog(morganPage).getByRole("button", { name: "Save" }).click();
   await expect(dialog(morganPage)).toBeHidden();
   await expect(toast(morganPage, `Lead assigned to ${riley.name}.`)).toBeVisible();
@@ -213,12 +215,17 @@ test("the manager assigns the lead to the salesperson, whose open page gets the 
   await assigned.received();
   const news = toast(rileyPage, "New lead assigned to you");
   await expect(news).toBeVisible(live);
+  // Focus holds the toast open (as hovering does, whatever the window's width) while axe runs at both widths.
+  await news.getByRole("link", { name: "Open the lead" }).focus();
+  await expectAccessibleAtBothWidths(rileyPage, "the salesperson's page with the new lead toast");
+  await expect(news).toBeVisible();
   // Held under the pointer, it stays while it is read.
   await news.hover();
   await news.getByRole("link", { name: "Open the lead" }).click();
   await expect(rileyPage).toHaveURL(new RegExp(`/crm/leads/${leadId}$`, "i"));
   await expect(heading(rileyPage, customer.name)).toBeVisible();
   await expect(leadFact(rileyPage, "Assigned to")).toHaveText(riley.name);
+  await expectAccessibleAtBothWidths(rileyPage, "the lead page the toast opened");
 
   await gotoWithHub(rileyPage, "/crm", hub);
   await expect(myDaySection(rileyPage, "New leads waiting for you").getByRole("listitem").filter({ hasText: customer.name })).toContainText("Waiting");
@@ -433,6 +440,7 @@ test("the manager reads the salesperson's tasks, takes the lead back and closes 
   await menu(morganPage).getByRole("link", { name: "Leads" }).click();
   await expect(heading(morganPage, "Leads")).toBeVisible();
   await expect(morganPage.getByRole("row").filter({ hasText: customer.name })).toContainText(riley.name);
+  await expectAccessibleAtBothWidths(morganPage, "the manager's Leads");
 
   await menu(morganPage).getByRole("link", { name: "Tasks" }).click();
   await expect(heading(morganPage, "Tasks")).toBeVisible();
@@ -440,6 +448,8 @@ test("the manager reads the salesperson's tasks, takes the lead back and closes 
   await morganPage.getByRole("button", { name: "Show tasks" }).click();
   await expect(morganPage.getByText(`${riley.name}'s tasks at ${dealer?.storeName ?? ""}, and their tasks linked only to a customer.`)).toBeVisible();
   const row = morganPage.getByRole("listitem").filter({ has: morganPage.getByRole("heading", { level: 3, name: secondTask }) });
+  await expect(row).toBeVisible();
+  await expectAccessibleAtBothWidths(morganPage, "the manager's Tasks with the salesperson's tasks");
   await row.getByRole("button", { name: "Reassign" }).click();
   await expect(dialog(morganPage)).toHaveAccessibleName("Reassign task");
   await expectAccessibleAtBothWidths(morganPage, "the reassign task dialog");
