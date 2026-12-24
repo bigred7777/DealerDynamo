@@ -62,6 +62,8 @@ describe("AdminShell", () => {
     expect(frame).not.toHaveClass(shellStyles.layoutWithBanner ?? "");
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(await axe(document.body)).toHaveNoViolations();
+    // The presence update sent on arrival must not reach the next test, which may allow no chat request.
+    await appSettled();
   });
 
   it("shows the entries at once with a neutral name line while the overview loads", async () => {
@@ -77,6 +79,8 @@ describe("AdminShell", () => {
     held.release();
     expect(await within(await sidebarOf()).findByText(dealerName)).toBeInTheDocument();
     expect(screen.queryByText("Your dealership")).not.toBeInTheDocument();
+    // The presence update sent on arrival must not reach the next test, which may allow no chat request.
+    await appSettled();
   });
 
   it("Page_change_moves_focus_to_the_heading", async () => {
@@ -102,6 +106,8 @@ describe("AdminShell", () => {
       expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     }
     expect(await axe(document.body)).toHaveNoViolations();
+    // The presence update sent on arrival must not reach the next test, which may allow no chat request.
+    await appSettled();
   });
 
   it("shows the area's not-found page for an address under it that is no page", async () => {
@@ -111,6 +117,8 @@ describe("AdminShell", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("navigation", { name: "Main menu" })).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
+    // The presence update sent on arrival must not reach the next test, which may allow no chat request.
+    await appSettled();
   });
 
   it("Renders_for_staff_viewing_as_the_dealer", async () => {

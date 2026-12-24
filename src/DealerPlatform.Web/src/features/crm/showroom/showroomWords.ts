@@ -44,7 +44,7 @@ export const showroomWords = {
     changedNotRead: "The queue changed, and it could not be read again.",
     unclear: "We could not tell whether the queue was changed.",
     unclearNext: "The queue was read again. Check it before you try again.",
-    unclearNotRead: "The queue could not be read again.",
+    unclearNotRead: "We could not read the queue again. Check your connection, then reload the page.",
     notChanged: "The queue was not changed.",
     names: "Names cannot be read right now. Try again in a few minutes.",
   },

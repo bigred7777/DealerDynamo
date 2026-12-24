@@ -4,8 +4,8 @@ import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage } from "../crmProblems";
 import type { UpQueueEntry } from "../crmTypes";
 import { focusTarget, placeOf, type QueuePlace } from "./queueFocus";
-import type { QueueChange, QueueChanges } from "./queueWrites";
-import { isNamesOutage, useUpQueue } from "./showroomQueries";
+import type { QueueChange, QueueChanges, QueueRefusal } from "./queueWrites";
+import { isNamesOutage, type UpQueueQuery } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import styles from "./ShowroomPage.module.css";
 
@@ -13,11 +13,12 @@ const words = showroomWords.queue;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const statusTone: Record<UpQueueEntry["status"], Tone> = { Available: "good", WithCustomer: "info", Away: "neutral" };
 
-/** What the panel says about the last change: a plain line, or a refusal. */
-export type QueueNotice = { kind: "done"; text: string } | { kind: "refused"; title: string; line?: string | undefined; notRead?: boolean | undefined };
+/** What the panel says about the last change: a plain line about the queue it answered, or a refusal. */
+export type QueueNotice = { kind: "done"; text: string; queue: UpQueueEntry[] } | QueueRefusal;
 
 export interface UpQueuePanelProps {
   storeId: string;
+  query: UpQueueQuery;
   changes: QueueChanges;
   notice: QueueNotice | undefined;
   onChange: (change: QueueChange) => void;
@@ -35,13 +36,11 @@ export interface UpQueuePanelProps {
  * Focus is never left on the body: when the focused button goes (a move to an end, a row that left, a permission lost), the button that
  * took its place gets it (`queueFocus.ts`), and only if focus was there. One status region, always present, says what a change did.
  */
-export function UpQueuePanel({ storeId, changes, notice, onChange, onRemove, panelRef }: UpQueuePanelProps) {
+export function UpQueuePanel({ storeId, query, changes, notice, onChange, onRemove, panelRef }: UpQueuePanelProps) {
   const { me, can } = useCrmArea();
-  const query = useUpQueue(storeId);
   const headingId = useId();
   const focused = useRef<QueuePlace | undefined>(undefined);
-  const { running } = changes;
-  const busy = running !== undefined;
+  const { running, busy } = changes;
 
   // After every change on screen: focus that fell to the body because its button went is handed on.
   useLayoutEffect(() => {
@@ -178,8 +177,9 @@ export function UpQueuePanel({ storeId, changes, notice, onChange, onRemove, pan
     );
   }
 
-  // A line saying the queue could not be read again is true only until it is.
-  const said = notice?.kind === "refused" && notice.notRead === true && !query.isError ? undefined : notice;
+  // A line about a change holds for the queue it answered; one saying the queue was not read again, only until a read has answered.
+  const outdated = notice?.kind === "done" ? notice.queue !== queue : notice?.notRead !== undefined && query.dataUpdatedAt > notice.notRead.since;
+  const said = outdated ? undefined : notice;
   return (
     // Not a control: the handlers only note where focus is, for handing it on.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions

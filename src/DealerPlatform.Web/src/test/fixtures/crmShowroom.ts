@@ -30,6 +30,7 @@ export interface ShowroomFailure {
   method: string;
   /** The end of the path, for example "/up-queue/move". */
   path: string;
+  /** 0: no answer at all (the connection dropped). */
   status: number;
   slug: string;
   title?: string;
@@ -149,7 +150,7 @@ export function showroomHandlers(
     await options.hold(request);
     const failure = state.failing.find((f) => f.times > 0 && f.method === request.method && path.endsWith(f.path));
     if (failure !== undefined) failure.times -= 1;
-    const failed = () => problemResponse(failure?.status ?? 500, failure?.slug ?? "server-error", failure?.title ?? "Refused.");
+    const failed = () => failure?.status === 0 ? HttpResponse.error() : problemResponse(failure?.status ?? 500, failure?.slug ?? "server-error", failure?.title ?? "Refused.");
     if (failure !== undefined && failure.afterCommit !== true) return failed();
     if (!options.stores().some((s) => s.permissions.includes(permission))) return problemResponse(403, "forbidden", "Access denied.");
     const store = options.stores().find((s) => same(s.rooftopId, storeId));

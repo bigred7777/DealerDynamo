@@ -47,3 +47,5 @@ export function useUpQueue(storeId: string) {
 
   return query;
 }
+
+export type UpQueueQuery = ReturnType<typeof useUpQueue>;

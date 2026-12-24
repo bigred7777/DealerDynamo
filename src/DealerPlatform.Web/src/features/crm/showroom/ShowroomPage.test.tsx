@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -40,7 +40,7 @@ const button = (name: string) => screen.getByRole("button", { name });
 const status = () => screen.getByTestId("queue-status");
 const heading = () => screen.getByRole("heading", { level: 2, name: "Up queue" });
 const writes = (app: App) => app.crm.showroomRequests.filter((r) => r.method !== "GET");
-const reads = (app: App) => app.crm.showroomRequests.filter((r) => r.method === "GET");
+const reads = (app: App) => app.crm.showroomRequests.filter((r) => r.method === "GET" && r.path.endsWith("/up-queue"));
 const meReads = (app: App) => app.account.requests.filter((r) => r.path === "/api/me").length;
 const cannot = (app: App, ...ids: string[]) => {
   for (const id of ids) {
@@ -628,6 +628,170 @@ describe("Showroom: a manager's changes", () => {
   });
 });
 
+describe("Showroom: what is said stays true", () => {
+  const notRead = "We could not read the queue again. Check your connection, then reload the page.";
+  const unclear = "We could not tell whether the queue was changed.";
+  const lost = (method: string, path: string) => failure(method, path, 0, "", { afterCommit: true });
+
+  it("A_change_whose_answer_never_came_is_unclear", async () => {
+    const user = userEvent.setup();
+    const app = openShowroom(queueOf(p.riley), { failing: [lost("POST", "/join")] });
+    await list();
+    await user.click(button("Join the queue"));
+    expect(await within(status()).findByText(unclear)).toBeInTheDocument();
+    expect(status()).toHaveTextContent("The queue was read again. Check it before you try again.");
+    expect(names()).toEqual(["Riley Example", "Dana Example"]);
+    expect(writes(app)).toHaveLength(1);
+  });
+
+  it("Offline_it_does_not_claim_the_queue_was_read_again_and_the_line_goes_once_it_was", async () => {
+    const user = userEvent.setup();
+    const app = openAsManager(queueOf(p.riley, p.morgan, p.avery), { failing: [lost("POST", "/move")] });
+    await list();
+    try {
+      onlineManager.setOnline(false);
+      await user.click(button("Move up: Avery Fictional"));
+      expect(await within(status()).findByText(unclear)).toBeInTheDocument();
+      expect(status()).toHaveTextContent(notRead);
+      expect(screen.queryByText(/was read again/)).not.toBeInTheDocument();
+      expect(reads(app)).toHaveLength(1);
+      await noAxeViolations();
+      act(() => {
+        onlineManager.setOnline(true);
+      });
+      await waitFor(() => {
+        expect(names()).toEqual(["Riley Example", "Avery Fictional", "Morgan Example"]);
+      });
+      expect(status()).toBeEmptyDOMElement();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("A_connection_lost_during_the_re_read_does_not_leave_the_change_running", async () => {
+    const user = userEvent.setup();
+    const app = openAsManager(queueOf(p.riley, p.morgan), { failing: [lost("POST", "/move")] });
+    await list();
+    const held = app.crm.hold("GET", queuePath);
+    try {
+      await user.click(button("Move up: Morgan Example"));
+      await held.arrived;
+      app.crm.state.showroom.failing = [failure("GET", "/up-queue", 0, "")];
+      onlineManager.setOnline(false);
+      held.release();
+      expect(await within(status()).findByText(notRead)).toBeInTheDocument();
+      expect(button("Join the queue")).not.toHaveAttribute("aria-disabled");
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    await waitFor(() => {
+      expect(names()).toEqual(["Morgan Example", "Riley Example"]);
+    });
+  });
+
+  it("In_the_Remove_dialog_too", async () => {
+    const user = userEvent.setup();
+    openAsManager(queueOf(p.riley, p.morgan), { failing: [lost("DELETE", p.morgan)] });
+    await list();
+    await user.click(button("Remove: Morgan Example"));
+    const dialog = screen.getByRole("dialog");
+    try {
+      onlineManager.setOnline(false);
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+      expect(await within(dialog).findByText(notRead)).toBeInTheDocument();
+      act(() => {
+        onlineManager.setOnline(true);
+      });
+      // Read now, and they are gone: only Close is left.
+      expect(await within(dialog).findByText("The queue was read again. Check it before you try again.")).toBeInTheDocument();
+      expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("A_line_about_a_place_goes_when_a_later_read_changes_the_queue", async () => {
+    const user = userEvent.setup();
+    const app = openAsManager(queueOf(p.riley, p.morgan, p.avery));
+    await list();
+    await user.click(button("Move up: Avery Fictional"));
+    const line = "Avery Fictional is now number 2 in the queue.";
+    expect(await within(status()).findByText(line)).toBeInTheDocument();
+    try {
+      returnToWindow();
+      await waitFor(() => {
+        expect(reads(app)).toHaveLength(2);
+      });
+      await appSettled();
+      // The same queue: still true.
+      expect(within(status()).getByText(line)).toBeInTheDocument();
+      app.crm.state.showroom.queues[storeId] = queueOf(p.riley, p.morgan, p.avery);
+      returnToWindow();
+      await waitFor(() => {
+        expect(names()).toEqual(["Riley Example", "Morgan Example", "Avery Fictional"]);
+      });
+      expect(status()).toBeEmptyDOMElement();
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("A_read_begun_during_a_change_never_replaces_its_answer", async () => {
+    const user = userEvent.setup();
+    const app = openAsManager(queueOf(p.riley, p.morgan));
+    await list();
+    const move = app.crm.hold("POST", `${queuePath}/move`);
+    await user.click(button("Move up: Morgan Example"));
+    await move.arrived;
+    const read = app.crm.hold("GET", queuePath);
+    try {
+      returnToWindow();
+      await read.arrived;
+      move.release();
+      await waitFor(() => {
+        expect(names()).toEqual(["Morgan Example", "Riley Example"]);
+      });
+      app.crm.state.showroom.queues[storeId] = queueOf(p.riley, p.morgan);
+      read.release();
+      await appSettled();
+      expect(names()).toEqual(["Morgan Example", "Riley Example"]);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("After_a_failed_first_read_there_is_no_minute_read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const app = openShowroom(queueOf(p.riley), { failing: [failure("GET", "/up-queue", 503, "service-unavailable")] });
+      await screen.findByRole("heading", { name: "The names in the up queue cannot be read right now." });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180_000);
+      });
+      expect(reads(app)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Who_I_am_is_read_once_however_long_the_reads_are_refused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const app = openShowroom(queueOf(p.riley));
+      await list();
+      const before = meReads(app);
+      app.crm.state.showroom.failing = [failure("GET", "/up-queue", 403, "forbidden", { times: 100 })];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(240_000);
+      });
+      expect(reads(app).length).toBeGreaterThanOrEqual(4);
+      expect(meReads(app)).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("Showroom: Remove", () => {
   const dialog = () => screen.getByRole("dialog", { name: "Remove Morgan Example from the queue?" });
   const press = (name: string) => within(dialog()).getByRole("button", { name });
@@ -724,6 +888,39 @@ describe("Showroom: Remove", () => {
   });
 });
 
+describe("Showroom: Remove without the right to", () => {
+  const forbidden = "You no longer have access to this.";
+  const elsewhere = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: managerCodes });
+
+  it.each<[string, (app: App) => void]>([
+    // Refused 403: `/api/me` still says yes, so only the answer tells.
+    ["the_answer_is_403", (app) => { app.crm.state.showroom.failing = [failure("DELETE", p.morgan, 403, "forbidden")]; }],
+    // A manager still at another store: the server answers 404.
+    ["it_went_at_this_store_only", (app) => { app.setStores([exampleStore, elsewhere]); }],
+  ])("Only_Close_is_left_when_%s", async (_why, change) => {
+    const user = userEvent.setup();
+    const app = openAsManager(queueOf(p.riley, p.morgan), { stores: [manager, elsewhere] });
+    // Bay Motors comes first by name.
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Store" }), exampleStore.name);
+    await list();
+    await user.click(button("Remove: Morgan Example"));
+    change(app);
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(await within(dialog).findByText(forbidden)).toBeInTheDocument();
+    expect(within(dialog).queryByText(changed)).not.toBeInTheDocument();
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await noAxeViolations();
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(document.body).not.toHaveFocus();
+    expect(writes(app)).toHaveLength(1);
+  });
+});
+
 describe("Showroom: another store", () => {
   const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors", permissions: managerCodes });
   const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: managerCodes });
@@ -789,5 +986,37 @@ describe("Showroom: another store", () => {
     expect(names()).toEqual(["Morgan Example", "Riley Example"]);
     read.release();
     await appSettled();
+  });
+
+  it("Going_away_and_back_during_a_change_does_not_allow_a_second_one", async () => {
+    const user = userEvent.setup();
+    const app = open();
+    await list();
+    const held = app.crm.hold("POST", `/api/showroom/${crmStoreIds.bay}/up-queue/move`);
+    await user.click(button("Move up: Morgan Example"));
+    await held.arrived;
+    await choose(user, "Harbor Motors");
+    await waitFor(() => {
+      expect(names()).toEqual(["Avery Fictional"]);
+    });
+    // One store's change does not hold up the other's.
+    expect(button("Join the queue")).not.toHaveAttribute("aria-disabled");
+    await choose(user, "Bay Motors");
+    await list();
+    expect(button("Join the queue")).toHaveAttribute("aria-disabled", "true");
+    await user.click(button("Join the queue"));
+    expect(writes(app)).toHaveLength(1);
+    held.release();
+    await waitFor(() => {
+      expect(names()).toEqual(["Morgan Example", "Riley Example"]);
+    });
+    await waitFor(() => {
+      expect(button("Join the queue")).not.toHaveAttribute("aria-disabled");
+    });
+    await user.click(button("Join the queue"));
+    await waitFor(() => {
+      expect(names()).toEqual(["Morgan Example", "Riley Example", "Dana Example"]);
+    });
+    expect(writes(app)).toHaveLength(2);
   });
 });

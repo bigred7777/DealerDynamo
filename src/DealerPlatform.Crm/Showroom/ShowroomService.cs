@@ -230,7 +230,8 @@ public sealed class ShowroomService(
     /// The newest open visits, newest first, one past the cap (that one only says there are more, so nothing is counted). Two things keep it a
     /// seek on <c>IX_ShowroomVisit_Open</c> instead of a read of all the visits there ever were: the predicate implies that index's filter
     /// (<c>DepartedAt IS NULL</c> here, <c>IsDeleted = 0</c> from the soft-delete filter), and the dealership is named (row-level security
-    /// checks it anyway, but in the plans checked for this query, SQL Server 2022 with a few thousand rows, it scanned the table without this term).
+    /// checks it anyway, but in the plans checked for this query, SQL Server 2022 with a few thousand rows, it read all of the
+    /// dealership's visits without this term).
     /// </summary>
     internal static IQueryable<ShowroomVisit> OpenVisitsQuery(PlatformDbContext db, Guid rooftopId)
     {

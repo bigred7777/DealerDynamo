@@ -7,6 +7,7 @@ import { crmWords } from "../crmWords";
 import { focusTarget, type QueuePlace } from "./queueFocus";
 import { useQueueChange, type QueueChange } from "./queueWrites";
 import { RemoveFromQueueDialog } from "./RemoveFromQueueDialog";
+import { useUpQueue } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { UpQueuePanel, type QueueNotice } from "./UpQueuePanel";
 import styles from "./ShowroomPage.module.css";
@@ -38,6 +39,7 @@ function doneWords(change: QueueChange, queue: UpQueueEntry[], myId: string): st
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
 function Floor({ storeId }: { storeId: string }) {
   const { me } = useCrmArea();
+  const queue = useUpQueue(storeId);
   const changes = useQueueChange(storeId);
   const [notice, setNotice] = useState<QueueNotice | undefined>(undefined);
   const [removing, setRemoving] = useState<{ member: UpQueueEntry; place: QueuePlace } | undefined>(undefined);
@@ -51,7 +53,7 @@ function Floor({ storeId }: { storeId: string }) {
     if (outcome.kind === "refused") setNotice(outcome);
     if (outcome.kind === "saved") {
       const text = doneWords(next, outcome.queue, me.userId);
-      if (text !== undefined) setNotice({ kind: "done", text });
+      if (text !== undefined) setNotice({ kind: "done", text, queue: outcome.queue });
     }
   };
 
@@ -59,6 +61,7 @@ function Floor({ storeId }: { storeId: string }) {
     <div className={styles.floor}>
       <UpQueuePanel
         storeId={storeId}
+        query={queue}
         changes={changes}
         notice={notice}
         onChange={(next) => void change(next)}
@@ -76,7 +79,9 @@ function Floor({ storeId }: { storeId: string }) {
       </section>
       {removing !== undefined && (
         <RemoveFromQueueDialog
+          storeId={storeId}
           member={removing.member}
+          query={queue}
           changes={changes}
           onClose={() => {
             setRemoving(undefined);
