@@ -512,6 +512,31 @@ describe("Toast", () => {
       await user.click(save);
       expect(messages()).toEqual(["Come here.", "Come here.", "Saved."]);
     });
+
+    it("keeps its place among several shown at once", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      function Burst() {
+        const toast = useToast();
+        return (
+          <Button
+            variant="primary"
+            onClick={() => {
+              toast.show("Come here.", { stays: true });
+              for (let i = 1; i <= 4; i += 1) toast.show(`Saved ${String(i)}.`);
+            }}
+          >
+            Burst
+          </Button>
+        );
+      }
+      render(
+        <ToastProvider>
+          <Burst />
+        </ToastProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: "Burst" }));
+      expect(messages()).toEqual(["Come here.", "Saved 3.", "Saved 4."]);
+    });
   });
 
   it("shows at most three toasts: a fourth closes the oldest", async () => {
