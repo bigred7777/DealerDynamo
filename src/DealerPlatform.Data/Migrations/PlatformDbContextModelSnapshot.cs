@@ -3769,6 +3769,9 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "RooftopId", "ArrivedAt");
 
+                    b.HasIndex(new[] { "TenantId", "RooftopId", "ArrivedAt" }, "IX_ShowroomVisit_Open")
+                        .HasFilter("[DepartedAt] IS NULL AND [IsDeleted] = 0");
+
                     b.ToTable("ShowroomVisit", "crm", t =>
                         {
                             t.HasCheckConstraint("CK_ShowroomVisit_Times", "[DepartedAt] IS NULL OR [DepartedAt] >= [ArrivedAt]");
