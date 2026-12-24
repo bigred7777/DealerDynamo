@@ -1188,31 +1188,65 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     /// <summary>
-    /// SQL Server answers the open-visits query with a seek on IX_ShowroomVisit_Open: the plan it chooses, unhinted, for the very SQL EF sends, at a
-    /// store with a history of ended visits. It needs both halves: a predicate that implies the index's filter, and the dealership named in
-    /// the query (without it, SQL Server 2022 at this size scanned the table).
+    /// SQL Server answers the open-visits query with a seek on IX_ShowroomVisit_Open: the plan it really runs, unhinted, for the command EF sends,
+    /// with its values as parameters (Task 3 review: values it does not know are estimated from the whole table's averages, so from other tests'
+    /// rows). The store has a history of ended visits, and another dealership has 2,000 visits nobody ended.
     /// </summary>
     [Fact]
     public async Task Open_visits_query_seeks_the_open_visit_index()
     {
-        var (_, tenantId, a, _) = await SetupAsync();
-        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Morgan", "Example");
-        var now = _api.Time.GetUtcNow().UtcDateTime;
-        await SeedVisitsAsync(tenantId, a, customer, null, [.. Enumerable.Range(1, 2000).Select(i => now.AddHours(-i))]);
+        var (_, tenantId, a, _) = await SeedHistoryAsync();
         await using var db = TenantScope.Create(Sql, tenantId);
-        await db.Set<ShowroomVisit>().Where(v => v.ArrivedAt < now.AddHours(-5)).ExecuteUpdateAsync(u => u.SetProperty(v => v.DepartedAt, now));
+        await using var command = Showroom.ShowroomService.OpenVisitsQuery(db, a).CreateDbCommand();
 
-        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId); // the app login may not ask for a plan
-        await Db.ExecAsync(admin, "UPDATE STATISTICS crm.ShowroomVisit WITH FULLSCAN");
-        await Db.ExecAsync(admin, "SET SHOWPLAN_XML ON");
-        var plan = System.Xml.Linq.XDocument.Parse(
-            (string)(await Db.QueryAsync(admin, Showroom.ShowroomService.OpenVisitsQuery(db, a).ToQueryString())).Last()[0]!);
+        var plan = await PlanAsync(tenantId, command.CommandText, command.Parameters);
 
         var operators = plan.Descendants().Where(e => e.Name.LocalName == "RelOp").Select(e => (string)e.Attribute("PhysicalOp")!).ToList();
         var seek = Assert.Single(plan.Descendants(), e => e.Name.LocalName == "RelOp" && (string)e.Attribute("PhysicalOp")! == "Index Seek");
         Assert.Contains(seek.Descendants(), e => e.Name.LocalName == "Object" && (string)e.Attribute("Index")! == "[IX_ShowroomVisit_Open]");
         Assert.DoesNotContain(operators, o => o.Contains("Scan", StringComparison.Ordinal) && o != "Constant Scan");
         Assert.DoesNotContain("Sort", operators);
+    }
+
+    /// <summary>A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open ones; the statistics are fresh.</summary>
+    private async Task<(SignedInUser User, Guid TenantId, Guid A, Guid B)> SeedHistoryAsync()
+    {
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        DateTime[] hourly = [.. Enumerable.Range(1, 2000).Select(i => now.AddHours(-i))];
+        var (_, otherTenant, otherStore, _) = await SetupAsync();
+        await SeedVisitsAsync(otherTenant, otherStore, await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample"), null, hourly);
+        var store = await SetupAsync();
+        await SeedVisitsAsync(store.TenantId, store.A, await CrmTestData.CustomerAsync(Sql, store.TenantId, "Morgan", "Example"), null, hourly);
+        await using var db = TenantScope.Create(Sql, store.TenantId);
+        await db.Set<ShowroomVisit>().Where(v => v.ArrivedAt < now.AddHours(-5)).ExecuteUpdateAsync(u => u.SetProperty(v => v.DepartedAt, now));
+        await Db.ExecAsync(Sql.AdminConnectionString, "UPDATE STATISTICS crm.ShowroomVisit WITH FULLSCAN");
+        return store;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="sql"/> with its parameters, as the app sends it (sp_executesql), and returns the plan it ran with. The text is made
+    /// unique, so a plan kept from another run of it is not reused.
+    /// </summary>
+    private async Task<System.Xml.Linq.XDocument> PlanAsync(Guid tenantId, string sql, System.Data.Common.DbParameterCollection parameters)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId); // the app login may not ask for a plan
+        await Db.ExecAsync(admin, "SET STATISTICS XML ON");
+        await using var command = admin.CreateCommand();
+        command.CommandText = $"{sql}\n-- {Guid.NewGuid():N}";
+        foreach (ICloneable p in parameters)
+            command.Parameters.Add(p.Clone());
+        await using var reader = await command.ExecuteReaderAsync();
+        System.Xml.Linq.XDocument? plan = null;
+        do
+        {
+            while (await reader.ReadAsync())
+            {
+                if (reader.GetName(0).Contains("XML Showplan", StringComparison.Ordinal))
+                    plan = System.Xml.Linq.XDocument.Parse(reader.GetString(0));
+            }
+        }
+        while (await reader.NextResultAsync());
+        return plan ?? throw new InvalidOperationException("SQL Server sent no plan.");
     }
 
     [Fact]
