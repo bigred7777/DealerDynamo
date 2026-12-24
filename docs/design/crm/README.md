@@ -1,7 +1,8 @@
 # CRM mockups
 
-Mockups for the CRM area of the dealership app (`/crm`), added screen by screen as the CRM daily work project builds them. Design:
-[`docs/superpowers/specs/2026-12-18-crm-daily-work-design.md`](../../superpowers/specs/2026-12-18-crm-daily-work-design.md).
+Mockups for the CRM area of the dealership app (`/crm`), added screen by screen as the CRM projects build them. Designs:
+[`docs/superpowers/specs/2026-12-18-crm-daily-work-design.md`](../../superpowers/specs/2026-12-18-crm-daily-work-design.md) and, for the
+showroom, [`docs/superpowers/specs/2026-12-23-crm-showroom-design.md`](../../superpowers/specs/2026-12-23-crm-showroom-design.md).
 
 | File | Screen |
 |---|---|
@@ -52,6 +53,9 @@ Mockups for the CRM area of the dealership app (`/crm`), added screen by screen 
 | `mockups/DashboardEmpty.dc.html` | The dashboard for a day with no leads: every rate said in words ("No leads in these days", "No appointments set", "No responses yet"), never 0%, and both tables saying they are empty |
 | `mockups/DashboardNoTimeZone.dc.html` | A store with no time zone: the dashboard says it cannot work out its days and that DealerDynamo sets the time zone, and asks the server nothing |
 | `mockups/DashboardBusy.dc.html` | The key that protects people's names cannot be reached (503): "The dashboard cannot be shown right now. Try again in a few minutes." with Try again |
+| `mockups/Showroom.dc.html` | Showroom for a salesperson: the store's up queue in order with each person's status in words (Away, Available, With a customer, and one who cannot take customers here), who is next up, and Leave the queue and Step away for their own place. Who is in the showroom comes with the next task |
+| `mockups/ShowroomManager.dc.html` | The same page for a sales manager who is not in the queue: Move up and Move down (not past an end) and Remove on each person, and Join the queue |
+| `mockups/ShowroomQueueEmpty.dc.html` | Nobody in the up queue: said so, with the line that a walk-in then needs a named salesperson, and Join the queue |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
