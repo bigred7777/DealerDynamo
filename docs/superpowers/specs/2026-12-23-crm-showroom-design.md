@@ -103,8 +103,9 @@ Within A, two further choices (both my call):
   constraint 2. The day's board then only supplies the visits that have left. The alternative, widening the board's answer, would change
   an existing contract and still fail without a time zone.
 - **Reordering by buttons, not by dragging, through a new "move one person" operation.** Move up and Move down on each row each ask the
-  server to move that person one place against the queue as it is **now**, so a press made from an out-of-date screen can never undo
-  someone else's change (constraint 6); the answer is the fresh queue. The existing whole-order operation stays as it is and is not used
+  server to move that person past the neighbour the screen showed; when the queue has changed so that they are no longer neighbours
+  the server refuses and the screen reloads, so a press made from an out-of-date screen can never undo someone else's change
+  (constraint 6). The existing whole-order operation stays as it is and is not used
   by the screens. Dragging needs a second, keyboard-accessible way anyway, and a queue of a dozen people does not need it.
 
 ## 5. What gets built
@@ -140,7 +141,7 @@ Showroom   Harbor Motors, Wed 23 Dec 2026                      [Log a walk-in]
 - For a manager (`lead.assign`): **Move up** and **Move down** on each row (not shown at the ends) and **Remove** with a confirmation
   that names the person. After a move, focus stays on the same person's button in the new place and the change is announced.
 - Empty: "Nobody is in the up queue." with Join when the person may.
-- A change that is refused because the queue moved meanwhile (409 already in or not in the queue, 404 on move or remove) shows "The queue
+- A change that is refused because the queue moved meanwhile (409 already in or not in the queue or on a move, 404 on move or remove) shows "The queue
   changed. It has been reloaded." and the fresh queue; nothing is resent by itself.
 
 **In the showroom now.** Every open visit at the store, oldest first (the person waiting longest on top): customer name (a link to the
@@ -228,8 +229,11 @@ All additive; no rule of the queue or the visit log changes.
 4. **Who logged it, and telling the salesperson**: `ShowroomVisitStartedEvent` gains the acting user's id (null when no person acted),
    set from the signed-in person, exactly as `LeadAssignedEvent` did in project 1; old messages without the field still read. The
    realtime handler also sends the visit's salesperson a personal push (ids only: visit, store, actor), as it does for an assigned lead.
-5. **Move one person**: `POST /api/showroom/{store}/up-queue/move {userId, direction: "up" | "down"}` (`lead.assign`; 404 for a
-   non-member; a move past either end changes nothing and answers the queue). Same locking, event and answer as the other queue changes.
+5. **Move one person**: `POST /api/showroom/{store}/up-queue/move {userId, direction: "up" | "down", passingUserId}` (`lead.assign`; 404
+   for a non-member). `passingUserId` is the neighbour the screen showed in that direction: the move happens only when that person is
+   still the member's neighbour there now; otherwise nothing changes and the answer is 409 `conflict` ("The queue changed."), so a press
+   made from an out-of-date screen can neither undo a walk-in nor jump someone unseen (found in the Task 1 review, 24 Dec). Same
+   locking, event and answer as the other queue changes.
 6. **Who is next**: each queue entry gains `canTakeCustomers` (active and holding `lead.write` at the store, the rule the walk-in uses),
    so the screen names the same person the server would pick. Additive.
 7. **New or existing customer**: the walk-in answer gains `customerCreated` (false when a typed customer matched an existing one).
