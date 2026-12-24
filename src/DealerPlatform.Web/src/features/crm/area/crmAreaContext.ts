@@ -17,7 +17,7 @@ export interface CrmAreaValue {
   store: MeRooftop;
   /** The stores the person may choose from (`lead.read` or `customer.read` there), by name. One store: no selector. */
   stores: MeRooftop[];
-  /** Chooses the store (kept for the session); an id that is not one of `stores` is ignored. */
+  /** Chooses the store (kept for the session). An id that is not one of `stores` gives the default store, so check it first. */
   setStore: (id: string) => void;
   /** Whether the person holds `code` at `rooftopId` (default: the selected store). Controls are shown only when this says yes. */
   can: (code: string, rooftopId?: string) => boolean;

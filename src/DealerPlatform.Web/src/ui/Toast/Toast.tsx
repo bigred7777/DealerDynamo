@@ -9,7 +9,7 @@ import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
 export const toastDuration = 6000;
-/** The most toasts shown at once: a new one closes the oldest, so the stack never hides much of the page. */
+/** The most toasts shown at once, so the stack never hides much of the page: a new one closes the oldest that does not stay, else the oldest. */
 export const maxVisibleToasts = 3;
 
 interface ToastEntry {
@@ -17,12 +17,25 @@ interface ToastEntry {
   message: string;
   tone: Tone;
   link?: ToastLink | undefined;
+  stays: boolean;
 }
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
 
 /** Marks each visible toast with its number, so `dismiss(id)` can tell whether focus is inside it. */
 const toastIdAttribute = "data-toast-id";
+/** Marks a visible toast that stays until it is closed. */
+const toastStaysAttribute = "data-toast-stays";
+
+/** `toasts` without the ones that must go for the newest: the oldest that does not stay, else the oldest. */
+function withRoom(toasts: ToastEntry[]): ToastEntry[] {
+  let left = toasts;
+  while (left.length > maxVisibleToasts) {
+    const goes = left.slice(0, -1).find((toast) => !toast.stays) ?? left[0];
+    left = left.filter((toast) => toast !== goes);
+  }
+  return left;
+}
 
 function MessageText({ toast }: { toast: ToastEntry }) {
   const prefix = prefixes[toast.tone];
@@ -46,7 +59,8 @@ function ToastLinkView({ link, describedBy, onFollow }: { link: ToastLink; descr
       to={link.to}
       className={styles.link}
       aria-describedby={describedBy}
-      onClick={() => {
+      onClick={(event) => {
+        if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) link.onFollow?.();
         onFollow(`${location.pathname}${location.search}` === link.to);
       }}
     >
@@ -73,12 +87,12 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
   }, [onDismiss, toast.id]);
 
   useEffect(() => {
-    if (paused || hovered) return undefined;
+    if (toast.stays || paused || hovered) return undefined;
     const timer = setTimeout(dismiss, toastDuration);
     return () => {
       clearTimeout(timer);
     };
-  }, [paused, hovered, dismiss]);
+  }, [toast.stays, paused, hovered, dismiss]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLLIElement>) {
     if (event.key === "Escape") {
@@ -95,7 +109,7 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
       ref={itemRef}
       className={cx(styles.toast, styles[toast.tone], toast.link !== undefined && styles.withLink)}
       data-tone={toast.tone}
-      {...{ [toastIdAttribute]: String(toast.id) }}
+      {...{ [toastIdAttribute]: String(toast.id), ...(toast.stays ? { [toastStaysAttribute]: "" } : {}) }}
       onMouseEnter={() => {
         setHovered(true);
       }}
@@ -152,7 +166,8 @@ function focusFallback() {
  *   new toast is announced once and earlier ones are not re-read;
  * - the visible list, with each toast's Close button, sits in a separate region labelled "Notifications" that is not live and is
  *   rendered only while there are toasts.
- * Each toast dismisses itself after `toastDuration`, paused while hovered or focused; Close or Escape closes it. When a focused
+ * Each toast dismisses itself after `toastDuration`, paused while hovered or focused (one that `stays` does not); Close or Escape
+ * closes it. When a focused
  * toast closes, focus returns to the element it came from (or <main>).
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -174,11 +189,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       show(message: string, options?: ToastOptions) {
         const id = nextId.current++;
-        // At the cap, the oldest shown closes first (focus inside it goes back as on Close).
-        const shown = document.querySelectorAll(`[${toastIdAttribute}]`);
-        const oldest = shown.length >= maxVisibleToasts ? shown[0] : undefined;
+        // At the cap, the one that must go closes first (`withRoom`'s rule; focus inside it goes back as on Close).
+        const shown = [...document.querySelectorAll(`[${toastIdAttribute}]`)];
+        const oldest = shown.length >= maxVisibleToasts ? (shown.find((item) => !item.hasAttribute(toastStaysAttribute)) ?? shown[0]) : undefined;
         if (oldest !== undefined) dismiss(Number(oldest.getAttribute(toastIdAttribute)), oldest.contains(document.activeElement));
-        setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link }].slice(-maxVisibleToasts));
+        setToasts((current) => withRoom([...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link, stays: options?.stays ?? false }]));
         return id;
       },
       dismiss(id: number) {

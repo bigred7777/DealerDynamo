@@ -5,6 +5,8 @@ import type { Tone } from "../palette";
 export interface ToastLink {
   label: string;
   to: string;
+  /** Called when the link is followed here, just before the page changes; not when it is opened in another tab. */
+  onFollow?: (() => void) | undefined;
 }
 
 export interface ToastOptions {
@@ -15,11 +17,16 @@ export interface ToastOptions {
    * What a toast says or links to must also be on a page: a toast goes by itself.
    */
   link?: ToastLink | undefined;
+  /**
+   * It stays until the person closes or follows it, or the caller dismisses it. Only for something they must not miss while they look
+   * away; the caller must dismiss it once it is no longer true.
+   */
+  stays?: boolean | undefined;
 }
 
 export interface ToastApi {
   /**
-   * Shows a short message that dismisses itself. Never the only place an error is shown: put errors on the page too.
+   * Shows a short message that dismisses itself (unless it `stays`). Never the only place an error is shown: put errors on the page too.
    * Inside an open Dialog, show errors in the dialog (a Banner) and toast only after it closes: while a modal dialog is open the
    * toast's Close button is outside its focus trap, and screen readers hear only the announcement.
    */

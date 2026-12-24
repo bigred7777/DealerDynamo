@@ -10,8 +10,9 @@ import { mayBeAccessChange } from "../crmProblems";
 import type { AppointmentItem, BoardVisit, OpenVisits, UpQueueEntry } from "../crmTypes";
 
 /**
- * How often a list on screen is read again. Nothing is pushed when a person is disabled or loses a role, so who can take customers is
- * only as fresh as the last read; the server itself keeps permissions for a minute.
+ * How often a list on screen is read again when nothing else read it (each read starts the minute again). Pushes (`useCrmLive`) bring
+ * changes sooner, but none is sent when a person is disabled or loses a role, so who can take customers is only as fresh as the last
+ * read (the server itself keeps permissions for a minute); a push can be lost; and a change under way cancels a read that a push began.
  */
 export const showroomPollMs = 60_000;
 

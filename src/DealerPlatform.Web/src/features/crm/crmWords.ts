@@ -29,12 +29,14 @@ export const crmWords = {
     lost: "You no longer have access to the store you were working in.",
     nowShowing: (store: string) => `Showing ${store}.`,
   },
-  /** Live updates (design 5.4): the two toasts. Never a customer's name, number or message text. */
+  /** Live updates (design 5.4; showroom design 5.6): the three toasts. Never a customer's name, number or message text. */
   live: {
     leadAssigned: "New lead assigned to you",
     openLead: "Open the lead",
     customerReplied: "A customer replied",
     openCustomer: "Open the customer",
+    youAreUp: "You're up: a customer is waiting in the showroom.",
+    openShowroom: "Open the showroom",
   },
   problems: {
     forbidden: "You no longer have access to this.",
