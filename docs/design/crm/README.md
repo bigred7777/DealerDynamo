@@ -53,13 +53,18 @@ showroom, [`docs/superpowers/specs/2026-12-23-crm-showroom-design.md`](../../sup
 | `mockups/DashboardEmpty.dc.html` | The dashboard for a day with no leads: every rate said in words ("No leads in these days", "No appointments set", "No responses yet"), never 0%, and both tables saying they are empty |
 | `mockups/DashboardNoTimeZone.dc.html` | A store with no time zone: the dashboard says it cannot work out its days and that DealerDynamo sets the time zone, and asks the server nothing |
 | `mockups/DashboardBusy.dc.html` | The key that protects people's names cannot be reached (503): "The dashboard cannot be shown right now. Try again in a few minutes." with Try again |
-| `mockups/Showroom.dc.html` | Showroom for a salesperson, a full floor: the up queue in order with each person's status in words, who is next up, and Leave the queue and Step away; who is in the showroom now, longest first, each with why they came, with whom, since when, how long, and End visit; and today's ended visits with their times and outcome |
+| `mockups/Showroom.dc.html` | Showroom for a salesperson, a full floor: the up queue in order with each person's status in words, who is next up, and Leave the queue and Step away; who is in the showroom now, longest first, each with why they came, with whom, since when, how long, and End visit; today's ended visits with their times and outcome; and Log a walk-in |
 | `mockups/ShowroomManager.dc.html` | The same floor for a sales manager who is not in the queue: Move up and Move down (not past an end) and Remove on each person, and Join the queue |
 | `mockups/ShowroomQueueEmpty.dc.html` | An empty floor: nobody in the up queue (with the line that a walk-in then needs a named salesperson, and Join the queue), nobody in the showroom, and no ended visits from today |
 | `mockups/ShowroomOvernight.dc.html` | A visit nobody ended yesterday: first in the list, with its date and "since yesterday" |
 | `mockups/ShowroomNoTimeZone.dc.html` | A store with no time zone: the queue and who is in the showroom work, on the viewer's clock, and Earlier visits says why it has no list and whom to contact |
 | `mockups/ShowroomEndVisit.dc.html` | Ending a visit: who it is, the quick choices with one taken, the outcome it filled in and its count |
 | `mockups/ShowroomEarlierDay.dc.html` | The visits of the day before, one of which ended after midnight and so shows the later date |
+| `mockups/ShowroomWalkInFind.dc.html` | Log a walk-in, finding the customer: the search with three matches to choose from, why they are here with Fresh chosen, and the salesperson who is next up |
+| `mockups/ShowroomWalkInNew.dc.html` | Log a walk-in for a new customer: name, phone and email, and the line that the visit is logged for an existing customer when they are one already |
+| `mockups/ShowroomWalkInAppointment.dc.html` | The chosen customer has a Sales appointment today: it says when and with whom, and Appointment and that salesperson are chosen; both can be changed |
+| `mockups/ShowroomWalkInNobody.dc.html` | Nobody in the queue is available: Next up cannot be chosen, with the reason, and Someone else is, with a salesperson named |
+| `mockups/ShowroomWalkInAlreadyHere.dc.html` | The chosen customer is in the showroom already: with whom and since when, Show the visit, and no way to log them again |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
