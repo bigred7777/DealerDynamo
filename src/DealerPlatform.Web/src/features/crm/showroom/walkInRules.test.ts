@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { appointment } from "../../../test/fixtures/crm";
 import { visitOf } from "../../../test/fixtures/crmShowroom";
 import type { UpQueueEntry } from "../crmTypes";
-import { afterShown, attemptOf, begunSince, concerns, doubtedBy, nextUp, openVisitOf, sameName, todaysAppointment } from "./walkInRules";
+import { afterShown, attemptOf, begunSince, concerns, doubtedBy, nextUp, openVisitOf, sameName, settledBy, todaysAppointment } from "./walkInRules";
 
 const member = (userId: string, status: UpQueueEntry["status"], canTakeCustomers = true): UpQueueEntry => ({ userId, displayName: userId, position: 1, status, canTakeCustomers });
 
@@ -63,6 +63,16 @@ describe("walkInRules", () => {
     if (left === undefined) throw new Error("The try went.");
     expect([concerns(typed, "Alex"), concerns(left, "Alex"), concerns(left, "pat sample")]).toEqual([true, false, true]);
     expect(doubtedBy({ visits: [visitOf(2)], more: false }, left)).toEqual([]);
+  });
+
+  it("A_visit_told_apart_is_known_to_the_other_tries_but_not_to_its_own_name_s", () => {
+    const pat = visitOf(1, { customerName: "Pat Sample" });
+    const other = visitOf(2);
+    const open = { visits: [pat, other], more: false };
+    const typed = (firstName: string, lastName: string) => attemptOf({ visits: [], more: false }, { customerId: null, newCustomer: { firstName, lastName, phone: null, email: null }, upType: "Fresh", salespersonId: null });
+    const saved = { visitId: "x", customerId: "y", name: "Patricia Sample", apart: [pat, other] };
+    const left = settledBy([typed("Pat", "Sample"), typed("Alex", "Fictional")], saved);
+    expect(left.map((attempt) => doubtedBy(open, attempt))).toEqual([[pat], []]);
   });
 
   it("Names_are_the_same_whatever_the_case_and_spaces", () => {

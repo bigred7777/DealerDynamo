@@ -514,6 +514,10 @@ describe("Log a walk-in: someone of that name is here", () => {
     act(() => {
       app.queryClient.setQueryData(crmKeys.openVisits(storeId), { visits: [visitOfJordan()], more: false });
     });
+    // On the page behind it the visit is listed already.
+    await waitFor(() => {
+      expect(document.querySelector("[data-row]")).toHaveTextContent("Jordan Sample");
+    });
     expect(dialog()).toBeInTheDocument();
     expect(inside().queryByText(line)).not.toBeInTheDocument();
     queue.release();
@@ -716,6 +720,29 @@ describe("Log a walk-in: an unclear outcome", () => {
     await typeNew({ "First name": "Patricia" });
     expect(inside().getByText("Pat Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
     expect(inside().queryByText(/^Other Example, with/)).not.toBeInTheDocument();
+  });
+
+  it("A_try_whose_visit_was_never_shown_is_still_asked_about", async () => {
+    const outage = failure("GET", "/open-visits", 503, "service-unavailable");
+    const app = await openDialog();
+    await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    const sent = app.crm.hold("POST", start);
+    await save();
+    await sent.arrived;
+    app.crm.state.showroom.failing = [lost(), outage];
+    sent.release();
+    expect(await inside().findByText(notRead)).toBeInTheDocument();
+    await user().click(press("Cancel"));
+    await closed();
+    await returnToWindow();
+    // Looked at and closed again: nothing was asked, so nothing was answered.
+    await user().click(opener());
+    await user().click(press("Cancel"));
+    await closed();
+    await user().click(opener());
+    await typeNew({ "First name": "Patricia" });
+    expect(tick()).toBeInTheDocument();
+    expect(inside().getByText("Pat Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
   });
 
   it("A_visit_told_apart_and_saved_past_is_not_asked_about_again", async () => {
@@ -965,8 +992,14 @@ describe("Log a walk-in: an unclear outcome", () => {
     await inside().findByText(unclear);
     await u.click(press("Cancel"));
     if (where === "another_store") {
+      app.crm.state.showroom.visits[harbor.rooftopId] = [visitOf(20)];
       await u.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Harbor Motors");
       await floorShown();
+      // It says nothing about this store's visits.
+      await u.click(opener());
+      await typeNew({ "First name": "J" });
+      expect(inside().queryByText(earlier)).not.toBeInTheDocument();
+      await u.click(press("Cancel"));
       await u.selectOptions(screen.getByRole("combobox", { name: "Store" }), "Bay Motors");
     } else {
       const menu = within(screen.getByRole("navigation", { name: "Main menu" }));
