@@ -65,6 +65,7 @@ showroom, [`docs/superpowers/specs/2026-12-23-crm-showroom-design.md`](../../sup
 | `mockups/ShowroomWalkInAppointment.dc.html` | The chosen customer has a Sales appointment today: it says when and with whom, and Appointment and that salesperson are chosen; both can be changed |
 | `mockups/ShowroomWalkInNobody.dc.html` | Nobody in the queue is available: Next up cannot be chosen, with the reason, and Someone else is, with a salesperson named |
 | `mockups/ShowroomWalkInAlreadyHere.dc.html` | The chosen customer is in the showroom already: with whom and since when, Show the visit, and no way to log them again |
+| `mockups/ShowroomYoureUp.dc.html` | My day for a salesperson when somebody else logs a walk-in for them: the "You're up" toast, which names no customer, with its link to the showroom; it stays until it is closed or followed, or the visit ends |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |
 
 Unlike the earlier mockups, these are taken from the app as built: each artboard is the rendered page (the app's own markup and
