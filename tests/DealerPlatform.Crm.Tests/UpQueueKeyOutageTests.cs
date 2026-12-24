@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using DealerPlatform.Crm.Tests.Infrastructure;
+using DealerPlatform.Crm.Time;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
@@ -128,6 +130,48 @@ public sealed class UpQueueKeyOutageTests : IAsyncLifetime
         await ReencryptUnderAFreshKeyAsync(tenantId, user.UserId, user.Email, "Sal Seller");
         _kek.Unavailable = true;
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await user.Client.GetAsync($"/api/showroom/{a}/up-queue")).StatusCode);
+    }
+
+    /// <summary>
+    /// CRM showroom, Task 2 review m2: the open visits and the board name salespeople, so both answer 503 (not rows without names) while the
+    /// key cannot be reached, and the names once it is back.
+    /// </summary>
+    [Theory]
+    [InlineData("open-visits")]
+    [InlineData("board")]
+    public async Task Showroom_visits_answer_503_during_a_key_encryption_key_outage(string route)
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "VisitsKek");
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new TenantSetting { TenantId = tenantId, Key = RooftopClock.SettingKey, Value = "Eastern Standard Time" });
+            await db.SaveChangesAsync();
+        }
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time, displayName: "Sal Seller");
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Sales, a);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Morgan", "Example");
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new ShowroomVisit
+            {
+                TenantId = tenantId, RooftopId = a, CustomerId = customer, SalespersonId = user.UserId, UpType = UpType.Fresh,
+                ArrivedAt = _api.Time.GetUtcNow().UtcDateTime,
+            });
+            await db.SaveChangesAsync();
+        }
+        await ReencryptUnderAFreshKeyAsync(tenantId, user.UserId, user.Email, "Sal Seller");
+        _kek.Unavailable = true;
+
+        var refused = await user.Client.GetAsync($"/api/showroom/{a}/{route}");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        var problem = await refused.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("https://dealer-platform/errors/service-unavailable", problem.GetProperty("type").GetString());
+
+        _kek.Unavailable = false;
+        _api.Time.Advance(DataKeyStore.UnavailableWindow);
+        var answered = await user.Client.GetAsync($"/api/showroom/{a}/{route}");
+        Assert.Equal(HttpStatusCode.OK, answered.StatusCode);
+        Assert.Contains("Sal Seller", await answered.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
     /// <summary>

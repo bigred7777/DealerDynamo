@@ -1190,7 +1190,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     /// <summary>
     /// SQL Server answers the open-visits query with a seek on IX_ShowroomVisit_Open: the plan it chooses, unhinted, for the very SQL EF sends, at a
     /// store with a history of ended visits. It needs both halves: a predicate that implies the index's filter, and the dealership named in
-    /// the query (row-level security's own check of it is not used as a seek).
+    /// the query (without it, SQL Server 2022 at this size scanned the table).
     /// </summary>
     [Fact]
     public async Task Open_visits_query_seeks_the_open_visit_index()

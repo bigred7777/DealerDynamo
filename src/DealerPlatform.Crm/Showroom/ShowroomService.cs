@@ -230,7 +230,7 @@ public sealed class ShowroomService(
     /// The newest open visits, newest first, one past the cap (that one only says there are more, so nothing is counted). Two things keep it a
     /// seek on <c>IX_ShowroomVisit_Open</c> instead of a read of all the visits there ever were: the predicate implies that index's filter
     /// (<c>DepartedAt IS NULL</c> here, <c>IsDeleted = 0</c> from the soft-delete filter), and the dealership is named (row-level security
-    /// checks it anyway, but SQL Server does not choose a seek on that check).
+    /// checks it anyway, but in the plans checked for this query, SQL Server 2022 with a few thousand rows, it scanned the table without this term).
     /// </summary>
     internal static IQueryable<ShowroomVisit> OpenVisitsQuery(PlatformDbContext db, Guid rooftopId)
     {
@@ -254,8 +254,9 @@ public sealed class ShowroomService(
         var day = date ?? DateOnly.FromDateTime(RooftopClock.ToLocal(zone, time.GetUtcNow().UtcDateTime));
         var (from, to) = RooftopClock.DayRange(zone, day, day);
 
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Showroom visits need a tenant context.");
         var visits = await db.Set<ShowroomVisit>().AsNoTracking()
-            .Where(v => v.RooftopId == rooftopId && v.ArrivedAt >= from && v.ArrivedAt < to)
+            .Where(v => v.TenantId == tenantId && v.RooftopId == rooftopId && v.ArrivedAt >= from && v.ArrivedAt < to)
             .OrderByDescending(v => v.ArrivedAt).ThenByDescending(v => v.Id).ToListAsync(ct);
         return await RowsAsync(visits, ct);
     }

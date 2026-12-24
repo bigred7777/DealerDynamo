@@ -8,8 +8,8 @@ namespace DealerPlatform.Api.Realtime;
 
 /// <summary>
 /// Real-time notifications for signed-in tenant users, at <c>/hubs/notifications</c> (WebSockets only). Clients call nothing; the
-/// server sends <c>notify(type, payload)</c> to the tenant group and <c>assigned(type, payload)</c> to the assignee's user group
-/// (the Workers process sends through the Redis backplane), and the API sends <c>chat(type, payload)</c> (chat plan Task 5,
+/// server sends <c>notify(type, payload)</c> to the tenant group and <c>assigned(type, payload)</c> to the user group of the person the
+/// event is for (the Workers process sends through the Redis backplane), and the API sends <c>chat(type, payload)</c> (chat plan Task 5,
 /// <see cref="ChatNudges"/>): <c>message</c> <c>{ threadId, seq }</c> to the two members' user groups or to the support group,
 /// <c>presence</c> <c>{ userId }</c> to the tenant group. Identifiers only.
 /// <para>
