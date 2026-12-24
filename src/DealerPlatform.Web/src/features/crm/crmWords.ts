@@ -16,6 +16,7 @@ export const crmWords = {
     customers: "Customers",
     tasks: "Tasks",
     appointments: "Appointments",
+    showroom: "Showroom",
     dashboard: "Dashboard",
     administration: "Administration",
     crmEntry: "CRM",

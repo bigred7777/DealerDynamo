@@ -253,7 +253,7 @@ test("the invitation is in the mail folder, Send again voids the first link", as
 test("the colleague signs in and lands on My day; the administrator sees them Active", async () => {
   await signIn(rileyPage, riley.account);
   await expect(rileyPage).toHaveURL(/\/crm$/);
-  await expect(rileyPage.getByRole("navigation", { name: "Main menu" }).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat"]);
+  await expect(rileyPage.getByRole("navigation", { name: "Main menu" }).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Chat"]);
   await expectAccessibleAtBothWidths(rileyPage, "the colleague's My day");
   await rileyPage.getByRole("navigation", { name: "Main menu" }).getByRole("link", { name: "Chat" }).click();
   await expect(rileyPage.getByRole("heading", { level: 1, name: "Colleagues" })).toBeVisible();

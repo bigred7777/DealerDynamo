@@ -5,7 +5,7 @@ export type CrmPageRule = (area: CrmAreaValue) => boolean;
 
 /**
  * Who may use each CRM page (design 5.1, 5.2, 7). One set of rules for the menu (`CrmShell`) and for the pages' routes (`CrmPageGuard`),
- * so a page is offered exactly when it may be opened. My day, Leads and Appointments need `lead.read` at the selected store; Tasks
+ * so a page is offered exactly when it may be opened. My day, Leads, Appointments and Showroom need `lead.read` at the selected store; Tasks
  * `lead.read` at any store (tasks ignore the store); Customers `customer.read` at any store (the list is dealership-wide); the
  * Dashboard `lead.read` and `report.read` at the selected store.
  *
@@ -20,6 +20,7 @@ export const crmPageRules = {
   customers: (a) => a.canAnywhere("customer.read"),
   tasks: (a) => a.canAnywhere("lead.read"),
   appointments: (a) => a.can("lead.read"),
+  showroom: (a) => a.can("lead.read"),
   dashboard: (a) => a.can("lead.read") && a.can("report.read"),
   lead: (a) => a.canAnywhere("lead.read"),
   newLead: (a) => a.canAnywhere("lead.write"),

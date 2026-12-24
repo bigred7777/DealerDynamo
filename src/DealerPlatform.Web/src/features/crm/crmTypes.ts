@@ -28,6 +28,7 @@ export type AssignablePerson = Schemas["AssignablePerson"];
 export type LeadSourceOption = Schemas["LeadSourceOption"];
 export type SendingTemplate = Schemas["SendingTemplate"];
 export type OpportunityDetail = Schemas["OpportunityDetail"];
+export type UpQueueEntry = Schemas["UpQueueEntry"];
 export type CrmDashboard = Schemas["CrmDashboard"];
 
 /** The 200 answer of a GET path, for the pages that read lists. */

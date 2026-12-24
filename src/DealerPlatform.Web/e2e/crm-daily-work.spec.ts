@@ -130,7 +130,7 @@ test("an administrator lands on administration, whose menu leads to the CRM area
   await menu(adminPage).getByRole("link", { name: "CRM" }).click();
   await expect(adminPage).toHaveURL(/\/crm$/);
   await expect(heading(adminPage, "My day")).toBeVisible();
-  await expect(menu(adminPage).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Dashboard", "Chat", "Administration"]);
+  await expect(menu(adminPage).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Dashboard", "Chat", "Administration"]);
   // One store: no store selector.
   await expect(adminPage.getByRole("combobox", { name: "Store" })).toHaveCount(0);
   await expect(myDaySection(adminPage, "New leads waiting for you")).toContainText("No new leads waiting.");
@@ -141,7 +141,7 @@ test("an administrator lands on administration, whose menu leads to the CRM area
 test("a salesperson lands on My day, with the store's time zone named and the store kept for the session", async () => {
   await signIn(rileyPage, accountOf(riley));
   await expect(rileyPage).toHaveURL(/\/crm$/);
-  await expect(menu(rileyPage).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat"]);
+  await expect(menu(rileyPage).getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Chat"]);
   // The salesperson's browser is in Pacific time; the store's times are Eastern and say so.
   await expect(rileyPage.getByText("Times are in Eastern Time, the store's time zone.")).toBeVisible();
   const kept = await keptStoreKeys(rileyPage);

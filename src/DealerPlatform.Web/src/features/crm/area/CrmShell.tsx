@@ -36,6 +36,7 @@ const crmMenu: readonly Entry[] = [
   { label: crmWords.menu.customers, to: paths.crm.customers, shown: crmPageRules.customers },
   { label: crmWords.menu.tasks, to: paths.crm.tasks, shown: crmPageRules.tasks },
   { label: crmWords.menu.appointments, to: paths.crm.appointments, shown: crmPageRules.appointments },
+  { label: crmWords.menu.showroom, to: paths.crm.showroom, shown: crmPageRules.showroom },
   { label: crmWords.menu.dashboard, to: paths.crm.dashboard, shown: crmPageRules.dashboard },
 ];
 

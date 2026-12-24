@@ -56,7 +56,7 @@ describe("CrmShell", () => {
   it("Salesperson_menu_has_no_dashboard", async () => {
     renderCrmArea("/crm");
     await myDayHeading();
-    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat"]);
+    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Chat"]);
     expect(within(menu()).getByRole("link", { name: "My day" })).toHaveAttribute("aria-current", "page");
     expect(within(menu()).getByRole("link", { name: "Leads" })).toHaveAttribute("href", "/crm/leads");
     expect(screen.getByText(fakeEmail.dealerUser)).toBeInTheDocument();
@@ -76,7 +76,7 @@ describe("CrmShell", () => {
   it("Manager_menu_has_dashboard", async () => {
     renderCrmArea("/crm", { stores: [crmStore({ ...exampleStore, permissions: managerCodes })] });
     await myDayHeading();
-    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Dashboard", "Chat"]);
+    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Dashboard", "Chat"]);
     await appSettled();
     expect(await axe(document.body)).toHaveNoViolations();
   });
@@ -103,7 +103,7 @@ describe("CrmShell", () => {
   it("Administrator_sees_administration", async () => {
     renderCrmArea("/crm", { admin: true });
     await myDayHeading();
-    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat", "Administration"]);
+    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Chat", "Administration"]);
     expect(within(menu()).getByRole("link", { name: "Administration" })).toHaveAttribute("href", "/admin");
     await appSettled();
     expect(await axe(document.body)).toHaveNoViolations();

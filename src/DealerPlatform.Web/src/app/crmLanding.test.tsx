@@ -86,7 +86,7 @@ describe("CRM landing", () => {
     // And into the CRM, with Administration at the end of its menu.
     await user.click(screen.getByRole("link", { name: "CRM" }));
     expect(await screen.findByRole("heading", { level: 1, name: "My day" })).toBeInTheDocument();
-    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Dashboard", "Chat", "Administration"]);
+    expect(menuLinks()).toEqual(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Dashboard", "Chat", "Administration"]);
   });
 
   it("Staff_land_on_dealers_and_are_sent_there_from_the_CRM", async () => {

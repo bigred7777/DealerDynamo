@@ -100,6 +100,7 @@ export const routePatterns = {
   crmCustomer: "customers/:customerId",
   crmTasks: "tasks",
   crmAppointments: "appointments",
+  crmShowroom: "showroom",
   crmDashboard: "dashboard",
 } as const;
 
@@ -190,6 +191,7 @@ export const paths = {
     customer: (customerId: string) => `/crm/customers/${encodeURIComponent(customerId)}`,
     tasks: "/crm/tasks",
     appointments: "/crm/appointments",
+    showroom: "/crm/showroom",
     dashboard: "/crm/dashboard",
   },
 } as const;

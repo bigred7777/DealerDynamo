@@ -35,6 +35,7 @@ import { NewCustomerPage } from "../features/crm/customers/NewCustomerPage";
 import { LeadPage } from "../features/crm/leads/LeadPage";
 import { LeadsPage } from "../features/crm/leads/LeadsPage";
 import { NewLeadPage } from "../features/crm/leads/NewLeadPage";
+import { ShowroomPage } from "../features/crm/showroom/ShowroomPage";
 import { TasksPage } from "../features/crm/tasks/TasksPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
@@ -158,6 +159,7 @@ export const crmAreaRoutes: RouteObject[] = crmAreaRoutesWith({
   lead: [{ path: routePatterns.crmLead, element: <LeadPage /> }],
   tasks: [{ path: routePatterns.crmTasks, element: <TasksPage /> }],
   appointments: [{ path: routePatterns.crmAppointments, element: <AppointmentsPage /> }],
+  showroom: [{ path: routePatterns.crmShowroom, element: <ShowroomPage /> }],
   dashboard: [{ path: routePatterns.crmDashboard, element: <DashboardPage /> }],
 });
 

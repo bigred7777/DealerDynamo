@@ -20,6 +20,10 @@ export const crmKeys = {
   sources: () => [...root, "sources"] as const,
   templates: (storeId: string, channel: string) => [...root, "templates", id(storeId), channel] as const,
   opportunity: (opportunityId: string) => [...root, "opportunity", id(opportunityId)] as const,
+  /** The showroom (CRM showroom design 5.2): a store's up queue, its visits that have not ended, and the visits of one store day ("yyyy-MM-dd"). */
+  upQueue: (storeId: string) => [...root, "upQueue", id(storeId)] as const,
+  openVisits: (storeId: string) => [...root, "openVisits", id(storeId)] as const,
+  showroomBoard: (storeId: string, day: string) => [...root, "showroomBoard", id(storeId), day] as const,
   dashboard: (storeId: string, from: string, to: string) => [...root, "dashboard", id(storeId), from, to] as const,
   /** Prefixes, for re-reading every query of a kind (live updates, `useCrmLive`): a store's lead lists, every lead, task and appointment list. */
   leadLists: (storeId: string) => [...root, "leads", id(storeId)] as const,
