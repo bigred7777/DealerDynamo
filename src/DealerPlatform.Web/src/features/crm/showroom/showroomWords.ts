@@ -121,6 +121,11 @@ export const showroomWords = {
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
     notEnded: "The visit was not ended.",
   },
+  /** On a customer's page and a lead's page: starting a visit, or going to the one they are in. */
+  fromCustomer: {
+    log: "Log a showroom visit",
+    here: "In the showroom now",
+  },
   walkIn: {
     title: "Log a walk-in",
     cancel: "Cancel",
@@ -132,6 +137,8 @@ export const showroomWords = {
     another: "Choose another customer",
     customerMissing: "Choose a customer, or choose New customer.",
     customerGone: "This customer is no longer in DealerDynamo. Choose another.",
+    /** The same for a customer the dialog was opened for: there is nobody else to choose. */
+    givenGone: "This customer is no longer in DealerDynamo.",
     firstName: "First name",
     lastName: "Last name",
     phone: "Phone",

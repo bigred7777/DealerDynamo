@@ -7,6 +7,7 @@ import { Banner, Button, Pill } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
+import { CustomerVisitAction } from "../showroom/CustomerVisitAction";
 import { etagOf, type CustomerRead } from "./customerQueries";
 import { customerDisplayName, customerWords } from "./customerWords";
 import { useUpdateCustomer } from "./customerWrites";
@@ -26,10 +27,11 @@ interface Refusal {
  * way to reach them, the primary store, and the "Possible duplicate" mark. A person with `customer.write` at some store can clear the
  * mark ("Not a duplicate", a profile change with If-Match); someone else's change since the page was read is said, with Reload, and
  * nothing is sent again by itself. An answer that leaves it unknown whether the mark was cleared says so and reads the customer again.
+ * Whoever works leads at the selected store can log a showroom visit for the customer (`CustomerVisitAction`).
  * After Reload focus goes to the page's h1 (the Reload button goes with its banner).
  */
 export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReload: () => void }) {
-  const { me, canAnywhere } = useCrmArea();
+  const { me, canAnywhere, store: selected } = useCrmArea();
   const auth = useAuth();
   const runOnce = useSingleFlight();
   const update = useUpdateCustomer();
@@ -74,11 +76,15 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
         documentTitle={customerWords.page.documentTitle}
         className={styles.header}
         actions={
-          customer.possibleDuplicate && canAnywhere("customer.write") ? (
-            <Button variant="secondary" busy={update.isPending} onClick={() => void notDuplicate()}>
-              {words.notDuplicate}
-            </Button>
-          ) : undefined
+          <>
+            {customer.possibleDuplicate && canAnywhere("customer.write") && (
+              <Button variant="secondary" busy={update.isPending} onClick={() => void notDuplicate()}>
+                {words.notDuplicate}
+              </Button>
+            )}
+            {/* The page acts for the selected store, as its composer does. */}
+            <CustomerVisitAction store={selected} customer={{ id: customer.id, name: customerDisplayName(customer) }} />
+          </>
         }
       >
         <p className={styles.headerLine}>

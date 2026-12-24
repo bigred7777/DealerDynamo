@@ -34,9 +34,12 @@ export function WalkInCustomer({ fixed, canFind, mode, onMode, chosen, onChosen,
   const name = useId();
   if (fixed) {
     return (
-      <p className={styles.chosenName} dir="auto">
-        {chosen?.name}
-      </p>
+      <div className={styles.choices}>
+        <p className={styles.choicesLegend}>{words.customer}</p>
+        <p className={styles.chosenName} dir="auto">
+          {chosen?.name}
+        </p>
+      </div>
     );
   }
   return (

@@ -107,9 +107,12 @@ export function openVisitsRead(storeId: string) {
   };
 }
 
-/** Every visit at the store that has not ended (`getOpenShowroomVisits`, `lead.read` there), whatever day it began, oldest first. Needs no time zone. */
-export function useOpenVisits(storeId: string, onRead?: OnRead) {
-  const query = useQuery({ ...openVisitsRead(storeId), ...kept<OpenVisits>() });
+/**
+ * Every visit at the store that has not ended (`getOpenShowroomVisits`, `lead.read` there), whatever day it began, oldest first. Needs no time zone.
+ * `polled` false: not read by the minute, for pages that only ask whether one customer is among them.
+ */
+export function useOpenVisits(storeId: string, onRead?: OnRead, polled = true) {
+  const query = useQuery({ ...openVisitsRead(storeId), ...kept<OpenVisits>(polled) });
   useReadReport("open", query, onRead);
   return query;
 }

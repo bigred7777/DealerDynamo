@@ -36,7 +36,8 @@ export interface LogWalkInDialogProps {
   tries: WalkInTries;
   /** Called once it is logged, just before the dialog closes. */
   onLogged?: (() => void) | undefined;
-  onClose: () => void;
+  /** The dialog closes, and why: a page without the list of visits goes to it when one was to be shown. */
+  onClose: (how: WalkInClosing) => void;
   returnFocusTo: (how: WalkInClosing) => HTMLElement | null | undefined;
 }
 
@@ -169,7 +170,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   const close = (how: WalkInClosing) => {
     closing.current = how;
     if (wasShown.current) tries.shown(starting.openNow());
-    onClose();
+    onClose(how);
   };
   const choose = (next: ChosenCustomer | undefined) => {
     setChosen(next);
@@ -221,7 +222,10 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     let why: string | undefined;
     if (outcome?.kind === "nobodyAvailable") why = showroomWords.queue.nobodyAvailable;
     else if (outcome?.kind === "lostAccess") why = crmWords.problems.forbidden;
-    else if (outcome?.kind === "badFields") why = Object.values(walkInProblems(outcome.errors, person).fields)[0] ?? crmWords.problems.unknown;
+    else if (outcome?.kind === "badFields") {
+      const { fields } = walkInProblems(outcome.errors, person);
+      why = (fields.customer !== undefined && customer !== undefined ? words.givenGone : Object.values(fields)[0]) ?? crmWords.problems.unknown;
+    }
     else why = outcome?.line;
     toast.show(words.elsewhere(store.name, why === undefined ? words.notLogged : `${words.notLogged} ${why}`), { tone: "bad" });
   };
@@ -271,6 +275,8 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     }
   };
 
+  // The customer the dialog was opened for is gone: sending it again can only be refused again.
+  const givenGone = customer !== undefined && refused.customer !== undefined;
   const sinceOf = (visit: BoardVisit) => whenArrived(visit.arrivedAt, now, zone);
   let said: { title: string; line?: string | undefined } | undefined;
   if (lost) said = { title: crmWords.problems.forbidden };
@@ -279,8 +285,8 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     said = { title: words.unclear, line: unread ? words.unclearNotRead : !showing && !saving ? words.unclearNotThere : undefined };
   } else if (refusal?.kind === "notLogged") said = { title: words.notLogged, line: refusal.line };
   else if (refusal?.kind === "nobodyAvailable") said = { title: words.notLogged, line: showroomWords.queue.nobodyAvailable };
-  else if (refusal?.kind === "badFields" && (walkInProblems(refusal.errors, person).other || (customer !== undefined && refused.customer !== undefined))) {
-    said = { title: words.notLogged, line: refused.customer ?? crmWords.problems.unknown };
+  else if (refusal?.kind === "badFields" && (walkInProblems(refusal.errors, person).other || givenGone)) {
+    said = { title: words.notLogged, line: givenGone ? words.givenGone : crmWords.problems.unknown };
   } else if (doubts.length > 0) said = { title: words.earlierUnclear };
 
   /** Visits the person must tell apart before a save, with the one tick for them. */
@@ -338,7 +344,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
             >
               {words.cancel}
             </Button>
-            {here === undefined && (
+            {here === undefined && !givenGone && (
               <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={checking ? true : undefined}>
                 {words.save}
               </Button>
