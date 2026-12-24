@@ -69,6 +69,12 @@ describe("Left on a day", () => {
     await floorShown();
     expect(screen.queryByText("Choose a day up to today.")).not.toBeInTheDocument();
     expect(days(app)).toEqual(["2026-12-19", "2026-12-18"]);
+    // From an earlier day too the list stays where it is.
+    type("2027-01-02");
+    await appSettled();
+    expect(screen.getByText("Choose a day up to today.")).toBeInTheDocument();
+    expect(left("18 Dec 2026")).toBeInTheDocument();
+    expect(days(app)).toHaveLength(2);
   });
 
   it("Typing_a_year_requests_nothing_before_it_is_whole", async () => {

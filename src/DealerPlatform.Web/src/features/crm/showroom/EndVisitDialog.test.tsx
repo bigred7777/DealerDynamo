@@ -97,6 +97,17 @@ describe("End visit", () => {
     await noAxeViolations();
   });
 
+  it("After_saving_focus_is_on_the_heading_also_with_others_still_here", async () => {
+    const u = user();
+    await openDialog();
+    await u.click(press("Sold"));
+    await u.click(press("End visit"));
+    await waitFor(() => {
+      expect(hereHeading()).toHaveFocus();
+    });
+    expect(visitors(here())).toEqual(["Taylor Mock"]);
+  });
+
   it("Ending_a_visit_of_another_day_says_which_day_lists_it", async () => {
     const u = user();
     await openDialog([visitOf(3, { arrivedAt: "2026-12-17T19:10:00Z" })], {}, "Drew Sample");
@@ -164,7 +175,11 @@ describe("End visit", () => {
     const app = await openDialog([jordan]);
     await u.click(press("Sold"));
     const held = app.crm.hold("POST", paths.end(jordan));
-    await u.click(press("End visit"));
+    // Twice before the screen has changed: the second press must not end the wait for the first.
+    act(() => {
+      press("End visit").click();
+      press("End visit").click();
+    });
     await held.arrived;
     // The server has done it, a read says so first, and only then the answer comes.
     app.crm.state.showroom.visits[storeId] = [ended(jordan)];

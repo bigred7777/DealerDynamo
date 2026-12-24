@@ -48,6 +48,7 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
   const formId = useId();
   const outcomeRef = useRef<HTMLInputElement>(null);
   const saved = useRef(false);
+  const underWay = useRef(false);
   const [outcome, setOutcome] = useState("");
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const [refusal, setRefusal] = useState<EndVisitOutcome | undefined>(undefined);
@@ -64,7 +65,8 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
   const check = (text: string) => (text === "" ? words.outcomeMissing : text.length > maxOutcome ? words.outcomeTooLong : undefined);
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy || final) return;
+    // A second press can come before the busy state is on screen.
+    if (underWay.current || busy || final) return;
     const text = outcome.trim();
     const found = check(text);
     setProblem(found);
@@ -74,7 +76,9 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
     }
     setRefusal(undefined);
     setSaving(true);
+    underWay.current = true;
     const result = await ending.end(visit.id, text);
+    underWay.current = false;
     if (result.kind === "saved") {
       saved.current = true;
       onClose();
