@@ -139,6 +139,7 @@ export const showroomWords = {
     matched: "If this person is already a customer (same email, or same phone and last name), the visit is logged for them.",
     already: (name: string, person: string | undefined, since: string) => `${name} is already in the showroom${person === undefined ? "" : ` with ${person}`} since ${since}.`,
     show: "Show the visit",
+    sameName: (name: string) => `Someone named ${name} is in the showroom already. Check before you log this walk-in.`,
     checkedNewest: "Only the 200 most recent open visits were checked.",
     // 2. Why they are here.
     why: "Why they are here",
@@ -165,6 +166,7 @@ export const showroomWords = {
     twoVisits: "They already had an open visit: end one of the two.",
     notLogged: "The walk-in was not logged.",
     unclear: "We could not tell whether the walk-in was logged.",
+    earlierUnclear: "We could not tell whether an earlier walk-in was logged.",
     unclearNotThere: "The list was read again and does not show this walk-in.",
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
     maybe: (n: number) => (n === 1 ? "It may be this visit:" : "It may be one of these visits:"),

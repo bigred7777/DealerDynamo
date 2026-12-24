@@ -19,6 +19,7 @@ import { UpQueuePanel, type QueueNotice } from "./UpQueuePanel";
 import { useTickingNow } from "./useTickingNow";
 import { visitTarget } from "./visitFocus";
 import { useEndVisit } from "./visitWrites";
+import { useWalkInTries } from "./walkInTries";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords;
@@ -62,6 +63,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
   const queue = useUpQueue(storeId, onRead);
   const open = useOpenVisits(storeId, onRead);
   const changes = useQueueChange(storeId);
+  const tries = useWalkInTries();
   const [notice, setNotice] = useState<QueueNotice | undefined>(undefined);
   const [removing, setRemoving] = useState<{ member: UpQueueEntry; place: QueuePlace } | undefined>(undefined);
   const panelRef = useRef<HTMLElement>(null);
@@ -131,6 +133,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
       {logging && (
         <LogWalkInDialog
           store={store}
+          tries={tries}
           onClose={onLoggingDone}
           returnFocusTo={(how) => {
             if (openRef.current === null) return null;

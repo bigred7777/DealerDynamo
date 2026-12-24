@@ -38,6 +38,14 @@ describe("walkInRules", () => {
     expect(begunSince({ visits: [{ ...fresh, upType: "BeBack" }], more: false }, attempt)).toEqual([]);
     const named = attemptOf({ visits: [], more: false }, { customerId: null, upType: "Fresh", salespersonId: "someone" });
     expect(begunSince({ visits: [fresh], more: false }, named)).toEqual([]);
+    // A new one is new whatever its time says: two servers' clocks can differ.
+    const earlier = visitOf(4, { arrivedAt: "2026-12-18T14:39:58Z" });
+    const all = attemptOf({ visits: [before], more: false }, { customerId: null, upType: "Fresh", salespersonId: null });
+    expect(begunSince({ visits: [earlier, before], more: false }, all)).toEqual([earlier]);
+    // Cut off, only what is older than the oldest one listed may have been there.
+    const cut = attemptOf({ visits: [before, fresh], more: true }, { customerId: null, upType: "Fresh", salespersonId: null });
+    const between = visitOf(5, { arrivedAt: "2026-12-18T14:45:00Z" });
+    expect(begunSince({ visits: [old, before, between, fresh], more: true }, cut)).toEqual([between]);
     // With no list before the try, any visit like it may be it.
     expect(begunSince({ visits: [old, fresh], more: false }, attemptOf(undefined, { customerId: null, upType: "Fresh", salespersonId: null }))).toEqual([old, fresh]);
   });

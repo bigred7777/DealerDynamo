@@ -21,35 +21,52 @@ export function openVisitOf(open: OpenVisits | undefined, customerId: string): B
   return open?.visits.find((v) => same(v.customerId, customerId));
 }
 
-/** One try to log a walk-in: what was sent, and the open visits as they were just before it. */
+/** One try to log a walk-in whose outcome nobody could tell: what was sent, and the open visits as they were just before it. */
 export interface Attempt {
   /** Set when an existing customer was sent: only a visit of theirs can be this try's. */
   customerId: string | null;
+  /** The name that was typed; empty when an existing customer was sent. */
+  name: string;
   upType: StartVisitRequest["upType"];
   salespersonId: string | null;
-  /** undefined: the open visits had not been read. */
-  before: { ids: ReadonlySet<string>; newest: number } | undefined;
+  /** The visits that cannot be this try's (lower-cased ids): those listed before it, and those known to be another walk-in's. */
+  known: ReadonlySet<string>;
+  /** When the list before it left visits out (all older than its oldest one): the time of that one. */
+  cutAt: number | undefined;
 }
 
-export function attemptOf(open: OpenVisits | undefined, sent: Pick<StartVisitRequest, "customerId" | "upType" | "salespersonId">): Attempt {
+type Sent = Pick<StartVisitRequest, "customerId" | "upType" | "salespersonId"> & Partial<Pick<StartVisitRequest, "newCustomer">>;
+
+/** `open` undefined: the open visits had not been read, so any visit may be this try's. */
+export function attemptOf(open: OpenVisits | undefined, sent: Sent): Attempt {
   return {
     customerId: sent.customerId ?? null,
+    name: `${sent.newCustomer?.firstName ?? ""} ${sent.newCustomer?.lastName ?? ""}`,
     upType: sent.upType ?? null,
     salespersonId: sent.salespersonId ?? null,
-    before: open && { ids: new Set(open.visits.map((v) => v.id.toLowerCase())), newest: Math.max(...open.visits.map((v) => Date.parse(v.arrivedAt)), Number.NEGATIVE_INFINITY) },
+    known: new Set(open?.visits.map((v) => v.id.toLowerCase())),
+    cutAt: open?.more === true ? Math.min(...open.visits.map((v) => Date.parse(v.arrivedAt))) : undefined,
   };
 }
 
+/** The tries left once a walk-in went through: none for that customer or typed name, and its visit is not taken for another one's. */
+export function settledBy(attempts: readonly Attempt[], saved: { visitId: string; customerId: string; name: string }): Attempt[] {
+  return attempts
+    .filter((a) => !same(a.customerId, saved.customerId) && !sameName(a.name, saved.name))
+    .map((a) => ({ ...a, known: new Set([...a.known, saved.visitId.toLowerCase()]) }));
+}
+
 /**
- * The open visits that may be the one `attempt` logged: begun since it, for the reason and with the salesperson it sent. Only the server's
- * own times are compared, never this computer's clock. A visit that was cut off by the 200 and came back is older than the newest one
- * seen, so it is not taken for a new one.
+ * The open visits that may be the one `attempt` logged: not there before it, for the reason and with the salesperson it sent. A visit's
+ * time is asked only when the list before was cut off at 200: one older than all of those may have been there. (Not otherwise: two
+ * servers' clocks can differ, so a new visit can say it began before one already listed.) This computer's clock is never used.
  */
 export function begunSince(open: OpenVisits | undefined, attempt: Attempt): BoardVisit[] {
-  const { before, customerId, salespersonId, upType } = attempt;
+  const { known, cutAt, customerId, salespersonId, upType } = attempt;
   return (open?.visits ?? []).filter(
     (v) =>
-      (before === undefined || (!before.ids.has(v.id.toLowerCase()) && Date.parse(v.arrivedAt) >= before.newest)) &&
+      !known.has(v.id.toLowerCase()) &&
+      (cutAt === undefined || Date.parse(v.arrivedAt) >= cutAt) &&
       v.upType === upType &&
       (salespersonId === null || same(v.salespersonId, salespersonId)) &&
       (customerId === null || same(v.customerId, customerId)),
