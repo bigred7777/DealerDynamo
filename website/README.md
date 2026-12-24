@@ -38,8 +38,8 @@ group's `id`:
 | `screens/people.html` | People | 33 |
 | `screens/chat.html` | Chat | 34 |
 | `screens/crm-daily-work.html` | CRM: daily work | 47 |
-| `screens/crm-showroom.html` | CRM: showroom | 3 |
-| | In all | 170 |
+| `screens/crm-showroom.html` | CRM: showroom | 7 |
+| | In all | 174 |
 
 A group page has a breadcrumb back to the overview, the group's title and introduction, a heading with its number of screens, the
 screens themselves (each an `<article class="screen">` with an `id`), and links to the previous and next group at the bottom. The
@@ -85,8 +85,8 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-`images/mockups/` is 13.27 MB with 170 screens: 8.45 MB of full-size pictures at quality 30 and 4.82 MB of thumbnails at
-quality 75 (the fifty CRM screens take 4.64 MB). That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
+`images/mockups/` is 13.66 MB with 174 screens: 8.70 MB of full-size pictures at quality 30 and 4.97 MB of thumbnails at
+quality 75 (the 54 CRM screens take 5.04 MB). That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
 quality 85, where small text stays clean, the first 167 screens came to 14.9 MB. Before adding pictures, trim empty space below a
 screen, and keep the folder from growing more than the new screens need.
 
