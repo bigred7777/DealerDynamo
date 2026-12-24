@@ -277,7 +277,7 @@ describe("MyDayPage", () => {
     const links = screen
       .getAllByRole("link")
       .map((link) => link.getAttribute("href") ?? "")
-      .filter((href) => href.startsWith("/crm/") && !["/crm/leads", "/crm/customers", "/crm/tasks", "/crm/appointments", "/crm/dashboard"].includes(href));
+      .filter((href) => href.startsWith("/crm/") && !["/crm/leads", "/crm/customers", "/crm/tasks", "/crm/appointments", "/crm/showroom", "/crm/dashboard"].includes(href));
     expect(links.length).toBeGreaterThan(5);
     for (const href of links) {
       expect(href).toMatch(uuidPath);
