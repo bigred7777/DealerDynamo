@@ -12,11 +12,13 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <c>/api/showroom</c> (Plan 3 Task 14): the salesperson up queue and the walk-in log. Rooftop-owned: a rooftop (or a visit's rooftop)
 /// outside the caller's rooftops for the route's permission is 404. Request and response bodies never reach the logs (PII).
 /// <list type="bullet">
-/// <item><c>GET /api/showroom/{rooftopId}/up-queue</c> (<c>lead.read</c>) → <c>[{userId, displayName, position, status}]</c>.</item>
+/// <item><c>GET /api/showroom/{rooftopId}/up-queue</c> (<c>lead.read</c>) → <c>[{userId, displayName, position, status,
+/// canTakeCustomers}]</c>; <c>canTakeCustomers</c>: active and holding <c>lead.write</c> there, the rule a walk-in uses.</item>
 /// <item><c>POST …/up-queue/join|leave|away|back</c> (<c>lead.write</c> at the rooftop) act on the caller; <c>POST …/up-queue/reorder
 /// {userIds}</c> (<c>lead.assign</c>) must list exactly the current members (400 otherwise). Each answers 200 with the queue; 409 for a
 /// join by a member or a leave/away/back by a non-member. <c>DELETE …/up-queue/{userId}</c> (<c>lead.assign</c>): a manager removes a
-/// member (404 for a non-member).</item>
+/// member (404 for a non-member). <c>POST …/up-queue/move {userId, direction: "up" | "down"}</c> (<c>lead.assign</c>) swaps a member with
+/// the neighbour in the queue as it is now; past either end nothing changes; 200 with the queue, 404 for a non-member.</item>
 /// <item><c>POST /api/showroom/visits {rooftopId, customerId?|newCustomer{firstName,lastName,phone?,email?}, upType, salespersonId?,
 /// opportunityId?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId}</c>; 409
 /// <c>no-salesperson-available</c>. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
@@ -45,6 +47,8 @@ public static class ShowroomEndpoints
 
     public sealed record ReorderRequest(IReadOnlyList<Guid>? UserIds);
 
+    public sealed record MoveRequest(Guid? UserId, string? Direction);
+
     public static IEndpointRouteBuilder MapShowroomEndpoints(this IEndpointRouteBuilder app)
     {
         var showroom = app.MapGroup("/api/showroom");
@@ -58,6 +62,7 @@ public static class ShowroomEndpoints
         showroom.MapPost("/{rooftop:guid}/up-queue/back", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
             SelfAsync(rooftop, q, db, s, (user, token) => q.BackAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
         showroom.MapPost("/{rooftop:guid}/up-queue/reorder", ReorderAsync).RequirePermission("lead.assign");
+        showroom.MapPost("/{rooftop:guid}/up-queue/move", MoveAsync).RequirePermission("lead.assign");
         showroom.MapDelete("/{rooftop:guid}/up-queue/{userId:guid}", RemoveAsync).RequirePermission("lead.assign");
         showroom.MapPost("/visits", StartAsync).RequirePermission("lead.write");
         showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write");
@@ -91,16 +96,40 @@ public static class ShowroomEndpoints
         return await AnswerQueueAsync(await queue.ReorderAsync(rooftop, userIds, ct), queue, rooftop, ct);
     }
 
+    /// <summary>A manager moves a member one place; a non-member is 404. The direction is exactly <c>up</c> or <c>down</c>.</summary>
+    private static async Task<IResult> MoveAsync(Guid rooftop, MoveRequest body, UpQueueService queue, IRooftopScope scope, CancellationToken ct)
+    {
+        if (!scope.AllowedRooftops("lead.assign").Contains(rooftop))
+            return PipelineHttp.NotFound("The rooftop was not found.");
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (body.UserId is null)
+            errors["userId"] = "Required.";
+        MoveDirection? direction = body.Direction switch
+        {
+            "up" => MoveDirection.Up,
+            "down" => MoveDirection.Down,
+            _ => null,
+        };
+        if (direction is null)
+            errors["direction"] = "Must be up or down.";
+        if (errors.Count > 0)
+            return PipelineHttp.Invalid(errors);
+        return await AnswerMemberAsync(await queue.MoveAsync(rooftop, body.UserId!.Value, direction!.Value, ct), queue, rooftop, ct);
+    }
+
     /// <summary>A manager removes a member (for example one disabled or no longer holding lead.write); a non-member is 404.</summary>
     private static async Task<IResult> RemoveAsync(Guid rooftop, Guid userId, UpQueueService queue, IRooftopScope scope, CancellationToken ct)
     {
         if (!scope.AllowedRooftops("lead.assign").Contains(rooftop))
             return PipelineHttp.NotFound("The rooftop was not found.");
-        var result = await queue.RemoveAsync(rooftop, userId, ct);
-        return result.Outcome == ShowroomOutcome.NotInQueue
-            ? PipelineHttp.NotFound("No such member of the up queue.")
-            : await AnswerQueueAsync(result, queue, rooftop, ct);
+        return await AnswerMemberAsync(await queue.RemoveAsync(rooftop, userId, ct), queue, rooftop, ct);
     }
+
+    /// <summary>The answer to a manager's change of someone else's row: a non-member is 404 (409 is for the caller's own row).</summary>
+    private static async Task<IResult> AnswerMemberAsync(ShowroomResult result, UpQueueService queue, Guid rooftopId, CancellationToken ct) =>
+        result.Outcome == ShowroomOutcome.NotInQueue
+            ? PipelineHttp.NotFound("No such member of the up queue.")
+            : await AnswerQueueAsync(result, queue, rooftopId, ct);
 
     private static async Task<IResult> AnswerQueueAsync(ShowroomResult result, UpQueueService queue, Guid rooftopId, CancellationToken ct) =>
         result.Outcome == ShowroomOutcome.Ok ? TypedResults.Ok(await queue.ListAsync(rooftopId, ct)) : Problem(result);

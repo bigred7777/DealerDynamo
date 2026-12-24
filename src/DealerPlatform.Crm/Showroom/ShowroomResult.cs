@@ -14,7 +14,7 @@ public enum ShowroomOutcome
     VisitAlreadyEnded,
     /// <summary>Join by someone already in the rooftop's queue (409).</summary>
     AlreadyInQueue,
-    /// <summary>Leave, away or back by someone not in the rooftop's queue (409).</summary>
+    /// <summary>Leave, away or back by someone not in the rooftop's queue (409), or a manager moving or removing a non-member (404).</summary>
     NotInQueue,
 }
 

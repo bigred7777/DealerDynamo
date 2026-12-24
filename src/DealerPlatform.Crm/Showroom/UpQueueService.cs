@@ -9,7 +9,19 @@ using Microsoft.EntityFrameworkCore;
 namespace DealerPlatform.Crm.Showroom;
 
 /// <summary>One member of a rooftop's up queue as the API shows it.</summary>
-public sealed record UpQueueEntry(Guid UserId, string DisplayName, int Position, string Status);
+/// <param name="CanTakeCustomers">
+/// Whether a walk-in may go to this member: <see cref="LeadRouter.IsEligibleAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/> (active,
+/// holding <c>lead.write</c> at the rooftop). Says nothing about <c>Status</c>: an unnamed walk-in goes to the first member who is
+/// <c>Available</c> and can take customers.
+/// </param>
+public sealed record UpQueueEntry(Guid UserId, string DisplayName, int Position, string Status, bool CanTakeCustomers);
+
+/// <summary>Which way <see cref="UpQueueService.MoveAsync"/> moves a member: <see cref="Up"/> is towards the front (position 1).</summary>
+public enum MoveDirection
+{
+    Up,
+    Down,
+}
 
 /// <summary>
 /// The salesperson up queue of a rooftop (Plan 3 Task 14). Scoped: works on the request's <see cref="PlatformDbContext"/>; callers
@@ -33,6 +45,8 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
     /// the key cache) this answers 503 through the global handler. A change reads its members' names before it opens its transaction (final re-review
     /// N4: no key-vault round trip under the queue lock) and checks them again, from the cache, before it commits (final review C M4), so the
     /// answer after a change comes from the context's cache and a key outage refuses the change instead of answering 503 after it.
+    /// Who can take customers is one more read for the whole queue (<see cref="LeadRouter.EligibleUsersAsync"/>, the predicate the walk-in uses).
+    /// It is for display only: a walk-in checks again for itself, under the queue lock.
     /// </summary>
     public async Task<IReadOnlyList<UpQueueEntry>> ListAsync(Guid rooftopId, CancellationToken ct)
     {
@@ -41,8 +55,10 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
         if (rows.Count == 0)
             return [];
         var names = await people.NamesOfAsync(db, [.. rows.Select(r => r.UserId).Distinct()], ct);
+        var eligible = (await LeadRouter.EligibleUsersAsync(db, rooftopId, ct)).ToHashSet();
         // A member who is not a person of the dealership is left out, as the former join to platform.User did.
-        return [.. rows.Where(r => names.ContainsKey(r.UserId)).Select(r => new UpQueueEntry(r.UserId, names[r.UserId], r.Position, r.Status.ToString()))];
+        return [.. rows.Where(r => names.ContainsKey(r.UserId))
+            .Select(r => new UpQueueEntry(r.UserId, names[r.UserId], r.Position, r.Status.ToString(), eligible.Contains(r.UserId)))];
     }
 
     /// <summary>
@@ -105,6 +121,24 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
                 throw new ShowroomAbort(ShowroomResult.Invalid("userIds", "Must list exactly the current members of the up queue, each once."));
             var order = userIds.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
             queue.Sort((x, y) => order[x.UserId].CompareTo(order[y.UserId]));
+            Renumber(queue);
+            return Task.CompletedTask;
+        }, ct);
+
+    /// <summary>
+    /// Swaps <paramref name="userId"/> with the neighbour in <paramref name="direction"/> (whatever the neighbour's status), against the
+    /// queue as it is under the lock, not as the caller last saw it. A move past either end changes nothing (no event).
+    /// <see cref="ShowroomOutcome.NotInQueue"/> for a non-member.
+    /// </summary>
+    public Task<ShowroomResult> MoveAsync(Guid rooftopId, Guid userId, MoveDirection direction, CancellationToken ct) =>
+        ChangeAsync(rooftopId, queue =>
+        {
+            var from = queue.IndexOf(Member(queue, userId));
+            var to = direction == MoveDirection.Up ? from - 1 : from + 1;
+            // Before Renumber: a move that does nothing must not write positions (and so must not enqueue the event).
+            if (to < 0 || to >= queue.Count)
+                return Task.CompletedTask;
+            (queue[from], queue[to]) = (queue[to], queue[from]);
             Renumber(queue);
             return Task.CompletedTask;
         }, ct);

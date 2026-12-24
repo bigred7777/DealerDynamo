@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
@@ -11,6 +12,7 @@ using DealerPlatform.Identity;
 using DealerPlatform.Testing.Api;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Crm.Tests;
@@ -757,6 +759,9 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await JsonAsync(await op.SendAsync(As(HttpMethod.Get, $"/api/showroom/{a}/up-queue")), HttpStatusCode.OK);
         foreach (var action in new[] { "join", "leave", "away", "back" })
             Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/{action}"))).StatusCode);
+        var move = As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/move");
+        move.Content = JsonContent.Create(new { userId = Guid.NewGuid(), direction = "up" });
+        Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(move)).StatusCode);
         Assert.Empty(await QueueAsync(tenantId, a));
     }
 
@@ -776,6 +781,211 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await TestSignIn.VerifyAuthenticatorAsync(client, Totp.Code(key, _api.Time.GetUtcNow()));
         await TestSignIn.RefreshAntiforgeryAsync(client);
         return client;
+    }
+
+    // ---------------------------------------------------------------- CRM showroom Task 1: move one person, who can take customers
+
+    private static Task<HttpResponseMessage> MoveAsync(SignedInUser user, Guid rooftopId, Guid userId, string direction) =>
+        user.Client.PostAsJsonAsync($"/api/showroom/{rooftopId}/up-queue/move", new { userId, direction });
+
+    private static List<(Guid UserId, bool CanTakeCustomers)> Takers(JsonElement queue) =>
+        [.. queue.EnumerateArray().Select(i => (i.GetProperty("userId").GetGuid(), i.GetProperty("canTakeCustomers").GetBoolean()))];
+
+    [Fact]
+    public async Task Move_up_swaps_with_the_member_above_and_enqueues_changed()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        var z = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Away), (z, UpQueueStatus.WithCustomer));
+
+        // The neighbour is the next row whatever its status; statuses are kept.
+        var answer = await JsonAsync(await MoveAsync(user, a, z, "up"), HttpStatusCode.OK);
+        Assert.Equal([x, z, y], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal([1, 2, 3], answer.EnumerateArray().Select(i => i.GetProperty("position").GetInt32()));
+        Assert.Equal([(x, 1, UpQueueStatus.Available), (z, 2, UpQueueStatus.WithCustomer), (y, 3, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
+        var changed = Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+        Assert.Equal(["rooftopId"], changed.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(a, changed.GetProperty("rooftopId").GetGuid());
+
+        // Down swaps with the member below.
+        await JsonAsync(await MoveAsync(user, a, x, "down"), HttpStatusCode.OK);
+        Assert.Equal([(z, 1, UpQueueStatus.WithCustomer), (x, 2, UpQueueStatus.Available), (y, 3, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
+        Assert.Equal(2, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
+    }
+
+    [Fact]
+    public async Task Move_down_from_the_bottom_changes_nothing_and_enqueues_nothing() => await MovePastTheEndAsync("down");
+
+    [Fact]
+    public async Task Move_up_from_the_top_changes_nothing_and_enqueues_nothing() => await MovePastTheEndAsync("up");
+
+    private async Task MovePastTheEndAsync(string direction)
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Available));
+        // A gap in the positions, so that renumbering on a move that does nothing would show as a change.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<UpQueue>().Where(q => q.UserId == y).ExecuteUpdateAsync(u => u.SetProperty(q => q.Position, 5));
+
+        var answer = await JsonAsync(await MoveAsync(user, a, direction == "up" ? x : y, direction), HttpStatusCode.OK);
+
+        Assert.Equal([x, y], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal([(x, 1, UpQueueStatus.Available), (y, 5, UpQueueStatus.Available)], await QueueAsync(tenantId, a));
+        Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+    }
+
+    /// <summary>Review Focus 1: a move from a screen a walk-in has overtaken applies to the queue as it is, and never undoes the walk-in.</summary>
+    [Fact]
+    public async Task Move_applies_to_the_queue_as_it_is_now()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var first = await RepAsync(tenantId, Sales, a);
+        var second = await RepAsync(tenantId, Sales, a);
+        var third = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (first, UpQueueStatus.Available), (second, UpQueueStatus.Available), (third, UpQueueStatus.Available));
+        Assert.Equal(first, (await WalkInOkAsync(user, a)).SalespersonId); // now second, third, first
+
+        var answer = await JsonAsync(await MoveAsync(user, a, third, "up"), HttpStatusCode.OK);
+
+        Assert.Equal([third, second, first], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal(
+            [(third, 1, UpQueueStatus.Available), (second, 2, UpQueueStatus.Available), (first, 3, UpQueueStatus.WithCustomer)],
+            await QueueAsync(tenantId, a));
+    }
+
+    [Fact]
+    public async Task Move_of_a_non_member_is_NotInQueue()
+    {
+        var (_, tenantId, a, b) = await SetupAsync();
+        var member = await RepAsync(tenantId, Sales, a);
+        var elsewhere = await RepAsync(tenantId, Sales, a, b);
+        await SeedQueueAsync(tenantId, a, (member, UpQueueStatus.Available));
+        await SeedQueueAsync(tenantId, b, (elsewhere, UpQueueStatus.Available)); // in another store's queue only
+
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var service = new Showroom.UpQueueService(db, TestPeople.Directory(Sql));
+            var result = await service.MoveAsync(a, elsewhere, Showroom.MoveDirection.Up, CancellationToken.None);
+            Assert.Equal(Showroom.ShowroomOutcome.NotInQueue, result.Outcome);
+        }
+
+        Assert.Equal([(member, 1, UpQueueStatus.Available)], await QueueAsync(tenantId, a));
+        Assert.Equal([(elsewhere, 1, UpQueueStatus.Available)], await QueueAsync(tenantId, b));
+        Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+    }
+
+    [Fact]
+    public async Task List_marks_a_disabled_member_and_one_without_lead_write_as_unable_to_take_customers()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var able = await RepAsync(tenantId, Sales, a);
+        var disabled = await RepAsync(tenantId, Sales, a);
+        var revoked = await RepAsync(tenantId, ReadOnly, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        await SeedQueueAsync(tenantId, a, (disabled, UpQueueStatus.Available), (revoked, UpQueueStatus.Available), (able, UpQueueStatus.Available));
+
+        var queue = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
+        Assert.Equal([(disabled, false), (revoked, false), (able, true)], Takers(queue));
+        Assert.Equal(["canTakeCustomers", "displayName", "position", "status", "userId"],
+            queue[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+
+        // The answer to a change carries it too, and a manager can remove such a member.
+        Assert.Equal([(revoked, false), (disabled, false), (able, true)],
+            Takers(await JsonAsync(await MoveAsync(user, a, disabled, "down"), HttpStatusCode.OK)));
+        Assert.Equal([(revoked, false), (able, true)],
+            Takers(await JsonAsync(await user.Client.DeleteAsync($"/api/showroom/{a}/up-queue/{disabled}"), HttpStatusCode.OK)));
+    }
+
+    /// <summary>Review Focus 4: the first entry that is Available and can take customers is the person an unnamed walk-in goes to.</summary>
+    [Fact]
+    public async Task CanTakeCustomers_matches_who_an_unnamed_walk_in_goes_to()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var disabled = await RepAsync(tenantId, Sales, a);
+        var revoked = await RepAsync(tenantId, ReadOnly, a);
+        var away = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        var last = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        await SeedQueueAsync(tenantId, a, (disabled, UpQueueStatus.Available), (revoked, UpQueueStatus.Available), (away, UpQueueStatus.Away),
+            (next, UpQueueStatus.Available), (last, UpQueueStatus.Available));
+
+        foreach (var expected in new[] { next, last })
+        {
+            var queue = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
+            var named = queue.EnumerateArray().First(i => i.GetProperty("status").GetString() == "Available" && i.GetProperty("canTakeCustomers").GetBoolean());
+            Assert.Equal(expected, named.GetProperty("userId").GetGuid());
+            Assert.Equal(expected, (await WalkInOkAsync(user, a)).SalespersonId);
+        }
+
+        // Nobody is left by the flag, and the walk-in agrees.
+        var after = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
+        Assert.DoesNotContain(after.EnumerateArray(), i => i.GetProperty("status").GetString() == "Available" && i.GetProperty("canTakeCustomers").GetBoolean());
+        await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+    }
+
+    [Fact]
+    public async Task CanTakeCustomers_equals_the_single_eligibility_check_for_every_member()
+    {
+        var (_, tenantId, a, b) = await SetupAsync();
+        var writer = await RepAsync(tenantId, Sales, a);
+        var twoRoles = await RepAsync(tenantId, Sales, a);
+        await CrmTestData.GrantAsync(Sql, tenantId, twoRoles, Desk, a);
+        var disabled = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        var invited = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, invited, UserStatus.Invited);
+        var reader = await RepAsync(tenantId, ReadOnly, a);
+        var otherStore = await RepAsync(tenantId, Sales, b);
+        var noRole = await RepAsync(tenantId, Sales);
+        Guid[] members = [writer, twoRoles, disabled, invited, reader, otherStore, noRole];
+        await SeedQueueAsync(tenantId, a, [.. members.Select(m => (m, UpQueueStatus.Available))]);
+
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var queue = await new Showroom.UpQueueService(db, TestPeople.Directory(Sql)).ListAsync(a, CancellationToken.None);
+
+        Assert.Equal(members, queue.Select(q => q.UserId));
+        foreach (var entry in queue)
+            Assert.Equal(await LeadRouter.IsEligibleAsync(db, entry.UserId, a, CancellationToken.None), entry.CanTakeCustomers);
+        Assert.Equal([writer, twoRoles], queue.Where(q => q.CanTakeCustomers).Select(q => q.UserId));
+    }
+
+    /// <summary>A queue read is three statements (rows, names, who can take customers) however many members it has.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(6)]
+    public async Task List_reads_three_statements_whatever_the_queue_length(int members)
+    {
+        var (_, tenantId, a, _) = await SetupAsync();
+        var reps = new List<Guid>();
+        for (var i = 0; i < members; i++)
+            reps.Add(await RepAsync(tenantId, Sales, a));
+        await SeedQueueAsync(tenantId, a, [.. reps.Select(r => (r, UpQueueStatus.Available))]);
+
+        var statements = new List<string>();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString)
+            .LogTo((id, _) => id == RelationalEventId.CommandExecuting, e => statements.Add(e.ToString())).Options;
+        await using var db = new PlatformDbContext(options, new TenantOnly(tenantId));
+        var queue = await new Showroom.UpQueueService(db, TestPeople.Directory(Sql)).ListAsync(a, CancellationToken.None);
+
+        Assert.Equal(members, queue.Count);
+        Assert.All(queue, q => Assert.True(q.CanTakeCustomers));
+        Assert.True(statements.Count == 3, string.Join("\n---\n", statements));
+    }
+
+    private sealed record TenantOnly(Guid? TenantId) : DealerPlatform.Data.Tenancy.ITenantContext
+    {
+        public Guid? UserId => null;
+    }
+
+    private async Task SetStatusAsync(Guid tenantId, Guid userId, UserStatus status)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await db.Set<User>().Where(u => u.Id == userId).ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status));
     }
 
     // ---------------------------------------------------------------- people data encryption, Task 5
