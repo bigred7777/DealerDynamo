@@ -198,3 +198,110 @@
   border-color: var(--color-text);
   font-weight: var(--font-weight-bold);
 }
+
+/* Log a walk-in. */
+.walkIn,
+.walkInForm {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.notices {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* Empty, it takes no gap; it stays in the accessibility tree, so filling it is announced. */
+.notices:empty,
+.hint:empty {
+  position: absolute;
+}
+
+.maybe {
+  margin: 0;
+  padding-left: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.choices {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choicesLegend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-min-height);
+  font-size: var(--font-size-md);
+  cursor: pointer;
+}
+
+.radio input {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+.radio input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.radio:has(input[aria-disabled="true"]) {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.hint,
+.help {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.help {
+  grid-column: 1 / -1;
+  color: var(--color-text-muted);
+}
+
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.chosenName {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.newPerson {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-3) var(--space-4);
+  align-items: start;
+}

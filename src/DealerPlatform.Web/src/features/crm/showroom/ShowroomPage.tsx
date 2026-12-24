@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { Button } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
 import { formatDay, storeDayAndTime, storeToday } from "../crmTime";
-import type { BoardVisit, UpQueueEntry } from "../crmTypes";
+import type { BoardVisit, MeRooftop, UpQueueEntry } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { EndVisitDialog } from "./EndVisitDialog";
 import { LeftOnDay } from "./LeftOnDay";
+import { LogWalkInDialog } from "./LogWalkInDialog";
 import { OpenVisits } from "./OpenVisits";
 import { focusTarget, type QueuePlace } from "./queueFocus";
 import { useQueueChange, type QueueChange } from "./queueWrites";
@@ -43,8 +45,18 @@ function doneWords(change: QueueChange, queue: UpQueueEntry[], myId: string): st
   }
 }
 
+interface FloorProps {
+  store: MeRooftop;
+  now: Date;
+  /** The Log a walk-in dialog is open (its button is in the page's header). */
+  logging: boolean;
+  onLoggingDone: () => void;
+  logButton: RefObject<HTMLButtonElement | null>;
+}
+
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
-function Floor({ storeId, now }: { storeId: string; now: Date }) {
+function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
+  const storeId = store.rooftopId;
   const { me, storeZone, storeHasZone, showroomDay } = useCrmArea();
   const onRead = useAccessCheck();
   const queue = useUpQueue(storeId, onRead);
@@ -116,6 +128,18 @@ function Floor({ storeId, now }: { storeId: string; now: Date }) {
           }}
         />
       </div>
+      {logging && (
+        <LogWalkInDialog
+          store={store}
+          onClose={onLoggingDone}
+          returnFocusTo={(how) => {
+            if (openRef.current === null) return null;
+            if (how.kind === "shown") return visitTarget(openRef.current, { row: { id: how.visitId, index: 0 }, control: "end" });
+            // The button goes with the right to log one.
+            return (how.kind === "cancelled" ? logButton.current : null) ?? visitTarget(openRef.current, { row: undefined, control: undefined });
+          }}
+        />
+      )}
       {endingVisit !== undefined && (
         <EndVisitDialog
           storeId={storeId}
@@ -155,14 +179,43 @@ function Floor({ storeId, now }: { storeId: string; now: Date }) {
  * no day. The whole page goes by one reading of the clock, which moves on while it is open.
  */
 export function ShowroomPage() {
-  const { store, storeZone, storeHasZone, now: clock } = useCrmArea();
+  const { store, storeZone, storeHasZone, now: clock, can } = useCrmArea();
   const now = useTickingNow(clock);
+  const key = store.rooftopId.toLowerCase();
+  // The store the Log a walk-in dialog is open for: another store closes it, and coming back does not open it again.
+  const [loggingAt, setLoggingAt] = useState<string | undefined>(undefined);
+  if (loggingAt !== undefined && loggingAt !== key) setLoggingAt(undefined);
+  const logButton = useRef<HTMLButtonElement>(null);
   return (
     <div className={styles.page}>
-      <CrmPageHeader title={words.title}>
+      <CrmPageHeader
+        title={words.title}
+        actions={
+          can("lead.write") ? (
+            <Button
+              variant="primary"
+              ref={logButton}
+              onClick={() => {
+                setLoggingAt(key);
+              }}
+            >
+              {words.walkIn.title}
+            </Button>
+          ) : undefined
+        }
+      >
         <p className={styles.subline}>{storeHasZone ? crmWords.myDay.storeAndDay(store.name, formatDay(storeToday(now, storeZone))) : store.name}</p>
       </CrmPageHeader>
-      <Floor key={store.rooftopId.toLowerCase()} storeId={store.rooftopId} now={now} />
+      <Floor
+        key={key}
+        store={store}
+        now={now}
+        logging={loggingAt === key}
+        onLoggingDone={() => {
+          setLoggingAt(undefined);
+        }}
+        logButton={logButton}
+      />
     </div>
   );
 }

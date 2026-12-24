@@ -5,8 +5,9 @@ import { ApiError, problemType, toApiError } from "../../../api/problem";
 import { shouldRetryQuery } from "../../../api/queryClient";
 import { useAuth } from "../../../app/useAuth";
 import { crmKeys } from "../crmKeys";
+import { storeDayRange } from "../crmTime";
 import { mayBeAccessChange } from "../crmProblems";
-import type { BoardVisit, OpenVisits, UpQueueEntry } from "../crmTypes";
+import type { AppointmentItem, BoardVisit, OpenVisits, UpQueueEntry } from "../crmTypes";
 
 /**
  * How often a list on screen is read again. Nothing is pushed when a person is disabled or loses a role, so who can take customers is
@@ -125,4 +126,24 @@ export function useShowroomBoard(storeId: string, day: string | undefined, today
   });
   useReadReport("day", query, onRead);
   return query;
+}
+
+/**
+ * One customer's appointments at a store on its day `today` (`listAppointments`, `lead.read` there), of every type and status, for the
+ * walk-in dialog's hint. Read once a customer is chosen, never while someone types. `zone` undefined (a store with no time zone, whose
+ * today nobody knows) reads nothing. Tried twice at most: the dialog waits for it.
+ */
+export function useTodaysAppointments(storeId: string, customerId: string | undefined, zone: string | undefined, today: string) {
+  const range = zone === undefined ? undefined : storeDayRange(today, zone);
+  const query = { rooftopId: storeId, customerId: customerId ?? "", from: range?.from ?? "", to: range?.to ?? "", page: 1, pageSize: 100 };
+  return useQuery({
+    queryKey: crmKeys.appointments({ list: "walkIn", ...query }),
+    queryFn: async ({ signal }): Promise<AppointmentItem[]> => {
+      const { data, error, response } = await readApi.GET("/api/appointments", { params: { query }, signal });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data.items;
+    },
+    enabled: customerId !== undefined && range !== undefined,
+    retry: (failures, error) => failures < 1 && shouldRetryQuery(failures, error),
+  });
 }

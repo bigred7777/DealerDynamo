@@ -321,7 +321,7 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       hold: heldIfAsked,
     }),
     ...dashboardHandlers(state.dashboard, requests, { stores: () => state.stores, hold: heldIfAsked }),
-    ...showroomHandlers(state.showroom, showroomRequests, { stores: () => state.stores, userId: () => options.userId ?? fakeMe.userId, hold: heldIfAsked }),
+    ...showroomHandlers(state.showroom, showroomRequests, { stores: () => state.stores, userId: () => options.userId ?? fakeMe.userId, customers: state.customers, hold: heldIfAsked }),
   );
 
   return {

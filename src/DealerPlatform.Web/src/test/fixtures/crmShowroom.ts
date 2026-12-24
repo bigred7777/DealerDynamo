@@ -2,6 +2,7 @@ import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
 import { fakeMe } from "../fakeAccount";
 import { problemResponse } from "../handlers";
+import { customer360, emailPoint, normalizeEmail, normalizePhone, phonePoint, type Customer360, type CustomersState } from "./crmCustomers";
 
 /**
  * The showroom's up queue for the CRM fake (CRM showroom Task 4), typed from the generated schema and answering as `ShowroomEndpoints`
@@ -14,6 +15,10 @@ import { problemResponse } from "../handlers";
  * store day's board by ARRIVAL, ended or not, newest first, 409 at a store with no time zone; ending a visit once, which frees its
  * salesperson only while they are with a customer and have no other open visit there. The store's day is worked out here with `Intl`, not
  * with the app's own `crmTime.ts`.
+ *
+ * And logging a walk-in (Task 6), as `ShowroomEndpoints.StartAsync`, `StartVisitAsync` and `CustomerMatcher` do: the checks in their order
+ * and under their keys, the matching rule, who takes the customer and what happens to the queue. A second open visit for the same customer
+ * is accepted, as there. Not modelled: the opportunity's stage, the Visit activity, and phone rules beyond ten digits.
  */
 type Schemas = components["schemas"];
 type MeRooftop = Schemas["MeRooftop"];
@@ -144,6 +149,31 @@ export function queueAnswer(state: ShowroomState, storeId: string): UpQueueEntry
   });
 }
 
+/** Who takes a walk-in with nobody named: the first member who is Available and can take customers. */
+const takerOf = (state: ShowroomState, queue: QueueMember[]) =>
+  queue.find((m) => m.status === "Available" && state.people[m.userId.toLowerCase()]?.canTakeCustomers === true);
+
+/** The queue after `taker` took a customer: they are with a customer, at the bottom. */
+const afterTaking = (queue: QueueMember[], taker: QueueMember): QueueMember[] => [...queue.filter((m) => m !== taker), { userId: taker.userId, status: "WithCustomer" }];
+
+/** The existing customer a typed one is (`CustomerMatcher.MatchAsync`): undefined for none; `ambiguous` when a rule found several. */
+export function matchCustomer(all: readonly Customer360[], person: { email: string | null; phone: string | null; lastName: string | null }): { found?: Customer360; ambiguous: boolean } {
+  const { email, phone, lastName } = person;
+  const byEmail = email === null ? [] : all.filter((c) => c.emails.some((e) => e.address === email));
+  if (byEmail.length === 1 && byEmail[0] !== undefined) return { found: byEmail[0], ambiguous: false };
+  const several = byEmail.length > 1;
+  if (phone === null || lastName === null) return { ambiguous: several };
+  const byPhone = (several ? byEmail : all).filter((c) => c.phones.some((p) => p.number === phone) && c.lastName?.toUpperCase() === lastName.toUpperCase());
+  if (byPhone.length === 1 && byPhone[0] !== undefined) return { found: byPhone[0], ambiguous: false };
+  return { ambiguous: several || byPhone.length > 1 };
+}
+
+/** A customer's name on a visit (`ShowroomService.RowsAsync`): the person, else the company. */
+const nameOnVisit = (c: Customer360) => {
+  const person = [c.firstName, c.lastName].filter((part) => part !== null && part.trim() !== "").join(" ");
+  return person === "" ? c.companyName : person;
+};
+
 /**
  * Someone logs a walk-in with nobody named, as `StartVisitAsync` does to the queue: the first member who is Available and can take
  * customers is with a customer, at the bottom. Returns who took it (undefined: nobody could, and nothing changed).
@@ -151,9 +181,9 @@ export function queueAnswer(state: ShowroomState, storeId: string): UpQueueEntry
 export function walkIn(state: ShowroomState, storeId: string, at = "2026-12-18T15:00:00Z"): string | undefined {
   const key = storeId.toLowerCase();
   const queue = state.queues[key] ?? [];
-  const taker = queue.find((m) => m.status === "Available" && state.people[m.userId.toLowerCase()]?.canTakeCustomers === true);
+  const taker = takerOf(state, queue);
   if (taker === undefined) return undefined;
-  state.queues[key] = [...queue.filter((m) => m !== taker), { userId: taker.userId, status: "WithCustomer" }];
+  state.queues[key] = afterTaking(queue, taker);
   const visits = state.visits[key] ?? [];
   const n = visits.length + 1;
   state.visits[key] = [
@@ -180,7 +210,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function showroomHandlers(
   state: ShowroomState,
   requests: ShowroomRequest[],
-  options: { stores: () => MeRooftop[]; userId: () => string; hold: (request: Request) => Promise<void> },
+  options: { stores: () => MeRooftop[]; userId: () => string; customers: CustomersState; hold: (request: Request) => Promise<void> },
 ): HttpHandler[] {
   const base = "/api/showroom/:rooftop/up-queue";
 
@@ -296,6 +326,80 @@ export function showroomHandlers(
         if (today === undefined) return problemResponse(409, "no-time-zone", "The store has no time zone.");
         const visits = (state.visits[store.rooftopId.toLowerCase()] ?? []).filter((v) => dayIn(store.timeZone, v.arrivedAt) === (asked ?? today));
         return HttpResponse.json(visits.sort(newestFirst));
+      }),
+    ),
+    http.post("/api/showroom/visits", (info) =>
+      handle(info.request, "lead.write", (body) => {
+        const storeId = text(body["rooftopId"]);
+        if (storeId === undefined) return invalid({ rooftopId: ["Required."] });
+        if (storeWith(storeId, "lead.write") === undefined) return noStore();
+        const key = storeId.toLowerCase();
+        const errors: Record<string, string[]> = {};
+        const upType = (["Fresh", "BeBack", "Appointment"] as const).find((t) => t.toLowerCase() === text(body["upType"])?.trim().toLowerCase());
+        if (upType === undefined) errors["upType"] = ["Must be one of Fresh, BeBack, Appointment."];
+        const given = text(body["customerId"]);
+        const typed = typeof body["newCustomer"] === "object" && body["newCustomer"] !== null ? (body["newCustomer"] as Record<string, unknown>) : undefined;
+        const clean = (name: string) => {
+          const value = text(typed?.[name])?.trim() ?? "";
+          return value === "" ? null : value;
+        };
+        const [firstName, lastName, rawPhone, rawEmail] = [clean("firstName"), clean("lastName"), clean("phone"), clean("email")];
+        const phone = rawPhone === null ? null : normalizePhone(rawPhone);
+        const email = rawEmail === null ? null : normalizeEmail(rawEmail);
+        if ((given === undefined) === (typed === undefined)) errors["customerId"] = ["Give either customerId or newCustomer."];
+        else if (typed !== undefined) {
+          if (firstName === null && lastName === null) errors["newCustomer.lastName"] = ["A first or last name is required."];
+          if ((firstName?.length ?? 0) > 100) errors["newCustomer.firstName"] = ["At most 100 characters."];
+          if ((lastName?.length ?? 0) > 100) errors["newCustomer.lastName"] = ["At most 100 characters."];
+          if (rawPhone !== null && phone === null) errors["newCustomer.phone"] = ["Not a valid phone number."];
+          if (rawEmail !== null && email === null) errors["newCustomer.email"] = ["Not a valid email address."];
+        }
+        const opportunity = text(body["opportunityId"]);
+        if (typed !== undefined && opportunity !== undefined) errors["opportunityId"] = ["A new customer has no opportunity yet."];
+        if (upType === undefined || Object.keys(errors).length > 0) return invalid(errors);
+
+        // Everything that can refuse the walk-in, before anything is written.
+        const { customers } = options.customers;
+        const named = text(body["salespersonId"]);
+        if (named !== undefined && state.people[named.toLowerCase()]?.canTakeCustomers !== true) {
+          errors["salespersonId"] = ["The salesperson must be an active user holding lead.write at the rooftop."];
+        }
+        let customer = given === undefined ? undefined : customers.find((c) => same(c.id, given));
+        if (given !== undefined && customer === undefined) errors["customerId"] = ["No such customer."];
+        if (Object.keys(errors).length > 0) return invalid(errors);
+        const queue = state.queues[key] ?? [];
+        const taker = named === undefined ? takerOf(state, queue) : queue.find((m) => same(m.userId, named));
+        const salespersonId = named ?? taker?.userId;
+        if (salespersonId === undefined) return problemResponse(409, "no-salesperson-available", "No salesperson is available.");
+
+        const n = 700 + Object.values(state.visits).flat().length;
+        let created = false;
+        if (customer === undefined) {
+          const match = matchCustomer(customers, { email, phone, lastName });
+          created = match.found === undefined;
+          customer =
+            match.found ??
+            customer360(1, { id: id("c", n), firstName, lastName, source: "Showroom", possibleDuplicate: match.ambiguous, primaryRooftopId: storeId, ssnLast4: null, sensitiveRowVersion: null, emails: [], phones: [] });
+          if (created) customers.push(customer);
+          // A match gets the points it did not have; a primary stays the primary.
+          if (email !== null && !customer.emails.some((e) => e.address === email)) customer.emails.push(emailPoint(n, { address: email, label: "Other", isPrimary: created }));
+          if (phone !== null && !customer.phones.some((p) => p.number === phone)) customer.phones.push(phonePoint(n, { number: phone, label: "Mobile", isPrimary: created }));
+        }
+        if (taker !== undefined) state.queues[key] = afterTaking(queue, taker);
+        const visit: BoardVisit = {
+          id: id("f7", n),
+          customerId: customer.id,
+          customerName: nameOnVisit(customer),
+          opportunityId: opportunity ?? id("0", n),
+          salespersonId,
+          salespersonName: state.people[salespersonId.toLowerCase()]?.displayName ?? null,
+          upType,
+          arrivedAt: state.clock,
+          departedAt: null,
+          outcome: null,
+        };
+        state.visits[key] = [...(state.visits[key] ?? []), visit];
+        return HttpResponse.json({ visitId: visit.id, customerId: customer.id, opportunityId: visit.opportunityId, salespersonId, customerCreated: created }, { status: 201 });
       }),
     ),
     http.post("/api/showroom/visits/:visitId/depart", (info) =>

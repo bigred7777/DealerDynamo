@@ -7,6 +7,7 @@ import { focusTarget, placeOf, type QueuePlace } from "./queueFocus";
 import type { QueueChange, QueueChanges, QueueRefusal } from "./queueWrites";
 import { isNamesOutage, type UpQueueQuery } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
+import { nextUp } from "./walkInRules";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords.queue;
@@ -64,7 +65,7 @@ export function UpQueuePanel({ storeId, query, changes, notice, onChange, onRemo
 
   const queue = query.data;
   const mine = queue?.find((m) => same(m.userId, me.userId));
-  const next = queue?.find((m) => m.status === "Available" && m.canTakeCustomers);
+  const next = queue && nextUp(queue);
   const works = can("lead.write", storeId);
   const manages = can("lead.assign", storeId);
 

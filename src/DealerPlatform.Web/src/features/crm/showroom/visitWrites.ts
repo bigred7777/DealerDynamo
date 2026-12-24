@@ -7,7 +7,7 @@ import { useAuth } from "../../../app/useAuth";
 import { useSingleFlight } from "../../../app/useSingleFlight";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
-import type { OpenVisits } from "../crmTypes";
+import type { BoardVisit, OpenVisits, StartVisitRequest, StartVisitResponse } from "../crmTypes";
 import { readAgain } from "./readAgain";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -106,3 +106,108 @@ export function useEndVisit(storeId: string) {
 }
 
 export type EndVisits = ReturnType<typeof useEndVisit>;
+
+/** How logging a walk-in went. `ignored`: another one was running, or the session ended; nothing is said. */
+export type StartVisitOutcome =
+  /** `visit` as the list read after it shows it (undefined: the list could not be read), and whether the customer has another open one. */
+  | { kind: "saved"; answer: StartVisitResponse; visit: BoardVisit | undefined; another: boolean }
+  | { kind: "ignored" }
+  /** Nobody was named and nobody can take the customer; the queue was asked for again. */
+  | { kind: "nobodyAvailable" }
+  /** Nobody can say whether it was logged. `readSince`: the open visits were not read again; the time of the read on screen. */
+  | { kind: "unclear"; readSince: number | undefined }
+  /** The person may no longer do this here. */
+  | { kind: "lostAccess" }
+  /** The server refused these fields (its keys). */
+  | { kind: "badFields"; errors: Record<string, string[]> }
+  | { kind: "notLogged"; line: string };
+
+/**
+ * Logs walk-ins at one store (`startShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back. Once logged,
+ * the open visits are read again, for the store it was sent for, before it says so; the up queue, the days' lists and what the CRM shows
+ * of the customer are marked to be read again. Nothing is sent again by itself: after an unclear outcome only the open visits can tell.
+ */
+export function useStartVisit(storeId: string) {
+  const queryClient = useQueryClient();
+  const auth = useAuth();
+  const runOnce = useSingleFlight();
+  const [running, setRunning] = useState(false);
+  const mutationKey = [...crmKeys.openVisits(storeId), "start"];
+  const busy = useIsMutating({ mutationKey }) > 0 || running;
+  const openKey = crmKeys.openVisits(storeId);
+
+  const readTheRest = () => {
+    void queryClient.invalidateQueries({ queryKey: crmKeys.showroomBoards(storeId) });
+    void queryClient.invalidateQueries({ queryKey: crmKeys.upQueue(storeId) });
+  };
+
+  const mutation = useAppMutation({
+    mutationKey,
+    gcTime: 0,
+    mutationFn: async (body: StartVisitRequest, { api }) => {
+      const { data, error, response } = await api.POST("/api/showroom/visits", { body });
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
+    },
+    onSuccess: ({ customerId, customerCreated }) => {
+      readTheRest();
+      // The visit joined or opened an opportunity (which can move its lead), is in the history, and may have given them a new number.
+      const stale = [crmKeys.customer(customerId), crmKeys.timeline(customerId), crmKeys.opportunityRecords(), crmKeys.leadRecords()];
+      for (const queryKey of customerCreated ? [...stale, crmKeys.customerLists()] : stale) void queryClient.invalidateQueries({ queryKey });
+    },
+  });
+
+  const refusalOf = async (error: unknown): Promise<StartVisitOutcome> => {
+    if (mayBeAccessChange(error)) {
+      void auth.refresh();
+      return { kind: "lostAccess" };
+    }
+    if (error instanceof ApiError && error.status === 409 && error.type === problemType("no-salesperson-available")) {
+      await readAgain(queryClient, crmKeys.upQueue(storeId));
+      return { kind: "nobodyAvailable" };
+    }
+    if (isUnclearOutcome(error)) {
+      const since = queryClient.getQueryState(openKey)?.dataUpdatedAt ?? 0;
+      readTheRest();
+      return { kind: "unclear", readSince: (await readAgain(queryClient, openKey)) ? undefined : since };
+    }
+    if (error instanceof ApiError && error.status === 400 && error.fieldErrors !== undefined) {
+      if ("salespersonId" in error.fieldErrors) {
+        void queryClient.invalidateQueries({ queryKey: crmKeys.people(storeId) });
+        void queryClient.invalidateQueries({ queryKey: crmKeys.upQueue(storeId) });
+      }
+      return { kind: "badFields", errors: error.fieldErrors };
+    }
+    return { kind: "notLogged", line: crmErrorMessage(error) };
+  };
+
+  /** Reads the open visits now; whether an answer came. What they say is then in `openNow`. */
+  const readOpen = () => readAgain(queryClient, openKey);
+  const openNow = () => queryClient.getQueryData<OpenVisits>(openKey);
+
+  const start = async (body: StartVisitRequest): Promise<StartVisitOutcome> => {
+    let result: StartVisitOutcome = { kind: "ignored" };
+    await runOnce(async () => {
+      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      setRunning(true);
+      try {
+        const answer = await mutation.mutateAsync(body);
+        const visits = (await readOpen()) ? (openNow()?.visits ?? []) : [];
+        result = {
+          kind: "saved",
+          answer,
+          visit: visits.find((v) => same(v.id, answer.visitId)),
+          another: visits.some((v) => same(v.customerId, answer.customerId) && !same(v.id, answer.visitId)),
+        };
+      } catch (error) {
+        if (!isSessionEnded(error)) result = await refusalOf(error);
+      } finally {
+        mutation.reset();
+        setRunning(false);
+      }
+    });
+    return result;
+  };
+
+  return { start, busy, readOpen, openNow };
+}

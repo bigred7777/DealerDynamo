@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { api, readApi } from "../../api/client";
+import type { components } from "../../api/schema";
 import { server } from "../server";
 import { crmStore, crmStoreIds, fakeCrmServer, managerCodes, salespersonCodes, type FakeCrmOptions } from "./crm";
+import { customer360, emailPoint } from "./crmCustomers";
 import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, walkIn } from "./crmShowroom";
 
 /** The up queue's fake answers as the server does (`ShowroomEndpoints`, `UpQueueService`), asked through the app's own client. */
@@ -216,5 +218,91 @@ describe("the showroom fixture", () => {
     expect(refusal(await end(two.id, "Sold"))).toEqual([404, "not-found"]);
     fake.state.stores = [{ ...manager, permissions: ["customer.read"] }];
     for (const answer of [await open(), await board(), await end(two.id, "Sold")]) expect(refusal(answer)).toEqual([403, "forbidden"]);
+  });
+});
+
+describe("the showroom fixture: logging a walk-in", () => {
+  type Start = components["schemas"]["ShowroomStartVisitRequest"];
+  type Typed = components["schemas"]["ShowroomNewCustomerRequest"];
+  const log = (body: Partial<Start>) => api.POST("/api/showroom/visits", { body: { rooftopId: harbor, upType: "Fresh", newCustomer: null, ...body } });
+  const typed = (over: Typed = {}) => ({ newCustomer: { firstName: "Alex", lastName: "Fictional", phone: null, email: null, ...over } });
+  const jordan = customer360(1); // customer1@example.com, +15550100001
+  const casey = customer360(2);
+  const errors = ({ error }: { error?: unknown }) => Object.keys((error as { errors?: object } | undefined)?.errors ?? {});
+  const startWith = (options: FakeCrmOptions = {}) => start({ customers: [jordan, casey], ...options, showroom: { queues: { [harbor]: queueOf([p.riley, "Away"], p.morgan, p.me) }, ...options.showroom } });
+  const queue = (fake: ReturnType<typeof start>) => fake.state.showroom.queues[harbor]?.map((m) => [m.userId, m.status]);
+
+  it("Nobody_named_the_first_who_can_take_customers_goes_to_the_bottom", async () => {
+    const fake = startWith();
+    const answer = await log({ customerId: jordan.id });
+    expect(answer.response.status).toBe(201);
+    expect(answer.data).toMatchObject({ customerId: jordan.id, salespersonId: p.morgan, customerCreated: false });
+    expect(queue(fake)).toEqual([[p.riley, "Away"], [p.me, "Available"], [p.morgan, "WithCustomer"]]);
+    expect(fake.state.showroom.visits[harbor]).toMatchObject([{ id: answer.data?.visitId, customerName: "Jordan Sample", salespersonName: "Morgan Example", departedAt: null }]);
+    // A second open visit for the same customer is accepted, as on the server.
+    expect((await log({ customerId: jordan.id })).response.status).toBe(201);
+    // Now nobody: refused, and nothing is written.
+    const before = structuredClone(fake.state.showroom);
+    const customers = fake.state.customers.customers.length;
+    expect(refusal(await log(typed()))).toEqual([409, "no-salesperson-available"]);
+    expect(fake.state.showroom).toEqual(before);
+    expect(fake.state.customers.customers).toHaveLength(customers);
+  });
+
+  it("A_named_person_need_not_be_in_the_queue_but_must_be_able_to_take_customers", async () => {
+    const fake = startWith();
+    expect((await log({ customerId: jordan.id, salespersonId: p.avery })).data?.salespersonId).toBe(p.avery);
+    expect(queue(fake)).toEqual([[p.riley, "Away"], [p.morgan, "Available"], [p.me, "Available"]]);
+    // In the queue, whatever their status: with a customer, at the bottom.
+    await log({ customerId: casey.id, salespersonId: p.riley });
+    expect(queue(fake)).toEqual([[p.morgan, "Available"], [p.me, "Available"], [p.riley, "WithCustomer"]]);
+    const avery = fake.state.showroom.people[p.avery];
+    if (avery !== undefined) avery.canTakeCustomers = false;
+    const refused = await log({ customerId: "00000000-0000-4000-8000-00000000dead", salespersonId: p.avery });
+    expect(refusal(refused)).toEqual([400, "validation-failed"]);
+    expect(errors(refused)).toEqual(["salespersonId", "customerId"]);
+  });
+
+  it("Shapes_are_checked_first_and_together", async () => {
+    startWith();
+    expect(errors(await log({ rooftopId: null, upType: null }))).toEqual(["rooftopId"]);
+    expect(errors(await log({ upType: null }))).toEqual(["upType", "customerId"]);
+    expect(errors(await log({ customerId: jordan.id, ...typed() }))).toEqual(["customerId"]);
+    expect(errors(await log(typed({ firstName: " ", lastName: null, phone: "12", email: "nobody" })))).toEqual(["newCustomer.lastName", "newCustomer.phone", "newCustomer.email"]);
+    expect(errors(await log(typed({ firstName: "x".repeat(101), lastName: "x".repeat(101) })))).toEqual(["newCustomer.firstName", "newCustomer.lastName"]);
+    expect(errors(await log({ ...typed(), opportunityId: jordan.id }))).toEqual(["opportunityId"]);
+  });
+
+  it("The_store_s_permission_decides_403_and_404", async () => {
+    startWith({ stores: [manager, crmStore({ rooftopId: bay, name: "Bay Motors", permissions: ["lead.read"] })] });
+    expect(refusal(await log({ rooftopId: bay, customerId: jordan.id }))).toEqual([404, "not-found"]);
+    startWith({ stores: [crmStore({ rooftopId: harbor, name: "Harbor Motors", permissions: ["lead.read"] })] });
+    expect(refusal(await log({ customerId: jordan.id }))).toEqual([403, "forbidden"]);
+  });
+
+  it("Matching_email_first_then_phone_with_last_name", async () => {
+    const fake = startWith();
+    const every = { salespersonId: p.morgan };
+    const who = async (over: Typed) => {
+      const { data } = await log({ ...every, ...typed(over) });
+      return [data?.customerId, data?.customerCreated];
+    };
+    // The email decides, whatever the name and the phone say; the match gets the new phone.
+    expect(await who({ email: " Customer1@Example.com ", phone: "555-010-0002", lastName: "Placeholder" })).toEqual([jordan.id, false]);
+    expect(fake.state.customers.customers.find((c) => c.id === jordan.id)?.phones.map((x) => [x.number, x.isPrimary])).toEqual([["+15550100001", true], ["+15550100002", false]]);
+    expect(await who({ phone: "(555) 010-0001", lastName: "SAMPLE" })).toEqual([jordan.id, false]);
+    // A phone alone, or with another last name, is nobody.
+    expect((await who({ phone: "(555) 010-0001", lastName: null }))[1]).toBe(true);
+    expect((await who({ phone: "(555) 010-0001", lastName: "Other" }))[1]).toBe(true);
+    expect(fake.state.customers.customers.at(-1)).toMatchObject({ possibleDuplicate: false, source: "Showroom" });
+  });
+
+  it("Several_with_one_email_are_told_apart_by_phone_and_last_name_or_make_a_possible_duplicate", async () => {
+    const twin = customer360(3, { emails: [emailPoint(1)] });
+    const fake = startWith({ customers: [jordan, twin] });
+    const shared = { email: "customer1@example.com" };
+    expect((await log({ salespersonId: p.morgan, ...typed({ ...shared, phone: "555-010-0003", lastName: "Example" }) })).data).toMatchObject({ customerId: twin.id, customerCreated: false });
+    expect((await log({ salespersonId: p.morgan, ...typed(shared) })).data?.customerCreated).toBe(true);
+    expect(fake.state.customers.customers.at(-1)).toMatchObject({ firstName: "Alex", possibleDuplicate: true });
   });
 });

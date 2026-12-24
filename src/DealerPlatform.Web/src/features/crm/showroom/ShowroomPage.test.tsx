@@ -534,7 +534,7 @@ describe("Showroom: a manager's changes", () => {
     const held = app.crm.hold("POST", `${queuePath}/move`);
     await user.click(button("Move up: Morgan Example"));
     await held.arrived;
-    const all = within(screen.getByRole("main")).getAllByRole("button");
+    const all = within(screen.getByRole("region", { name: "Up queue" })).getAllByRole("button");
     for (const each of all) {
       expect(each).toHaveAttribute("aria-disabled", "true");
       expect(each).toBeEnabled();

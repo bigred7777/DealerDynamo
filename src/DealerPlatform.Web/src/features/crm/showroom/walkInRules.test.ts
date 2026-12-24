@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { appointment } from "../../../test/fixtures/crm";
+import { visitOf } from "../../../test/fixtures/crmShowroom";
+import type { UpQueueEntry } from "../crmTypes";
+import { attemptOf, begunSince, nextUp, openVisitOf, sameName, todaysAppointment } from "./walkInRules";
+
+const member = (userId: string, status: UpQueueEntry["status"], canTakeCustomers = true): UpQueueEntry => ({ userId, displayName: userId, position: 1, status, canTakeCustomers });
+
+describe("walkInRules", () => {
+  it("Next_up_skips_away_busy_and_ineligible", () => {
+    expect(nextUp([member("a", "Away"), member("b", "WithCustomer"), member("c", "Available", false), member("d", "Available"), member("e", "Available")])?.userId).toBe("d");
+    expect(nextUp([member("a", "Away")])).toBeUndefined();
+  });
+
+  it("Only_a_live_Sales_appointment_and_the_nearest_of_two", () => {
+    const now = new Date("2026-12-18T15:00:00Z");
+    const at = (n: number, hour: number, over = {}) => appointment(n, { scheduledStart: `2026-12-18T${String(hour)}:00:00Z`, ...over });
+    expect(todaysAppointment([at(1, 14), at(2, 17)], now)?.id).toBe(at(1, 14).id);
+    expect(todaysAppointment([at(1, 12), at(2, 17)], now)?.id).toBe(at(2, 17).id);
+    for (const over of [{ type: "Service" }, { type: "Delivery" }, { status: "Cancelled" }, { status: "Showed" }, { status: "NoShow" }]) expect(todaysAppointment([at(1, 15, over)], now)).toBeUndefined();
+    for (const status of ["Scheduled", "Confirmed"]) expect(todaysAppointment([at(1, 15, { status })], now)).toBeDefined();
+  });
+
+  it("An_open_visit_is_found_by_the_customer_s_id_whatever_its_case", () => {
+    const visit = visitOf(1, { customerId: "AB" });
+    expect(openVisitOf({ visits: [visit], more: false }, "ab")).toBe(visit);
+    expect(openVisitOf({ visits: [visit], more: false }, "cd")).toBeUndefined();
+    expect(openVisitOf(undefined, "ab")).toBeUndefined();
+  });
+
+  it("Visits_begun_since_a_try_use_server_times_only", () => {
+    const old = visitOf(1);
+    const before = visitOf(2, { arrivedAt: "2026-12-18T14:40:00Z" });
+    const attempt = attemptOf({ visits: [before], more: true }, { customerId: null, upType: "Fresh", salespersonId: null });
+    const fresh = visitOf(3, { arrivedAt: "2026-12-18T14:50:00Z" });
+    // An older one that only came back into the 200 is not new.
+    expect(begunSince({ visits: [old, before, fresh], more: false }, attempt)).toEqual([fresh]);
+    expect(begunSince({ visits: [{ ...fresh, upType: "BeBack" }], more: false }, attempt)).toEqual([]);
+    const named = attemptOf({ visits: [], more: false }, { customerId: null, upType: "Fresh", salespersonId: "someone" });
+    expect(begunSince({ visits: [fresh], more: false }, named)).toEqual([]);
+    // With no list before the try, any visit like it may be it.
+    expect(begunSince({ visits: [old, fresh], more: false }, attemptOf(undefined, { customerId: null, upType: "Fresh", salespersonId: null }))).toEqual([old, fresh]);
+  });
+
+  it("Names_are_the_same_whatever_the_case_and_spaces", () => {
+    expect(sameName(" jordan  SAMPLE", "Jordan Sample")).toBe(true);
+    expect(sameName("Jordan", "Jordan Sample")).toBe(false);
+    expect(sameName("", "")).toBe(false);
+  });
+});
