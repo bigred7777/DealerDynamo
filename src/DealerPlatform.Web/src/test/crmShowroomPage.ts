@@ -64,9 +64,10 @@ export async function returnToWindow(): Promise<void> {
   await appSettled();
 }
 
-export async function noAxeViolations(): Promise<void> {
+/** No axe violation in `part` (default: the whole page). */
+export async function noAxeViolations(part: Element = document.body): Promise<void> {
   await appSettled();
-  expect(await axe(document.body)).toHaveNoViolations();
+  expect(await axe(part)).toHaveNoViolations();
 }
 
 /** A clock the test moves, on fake timers; `pass` moves both. */

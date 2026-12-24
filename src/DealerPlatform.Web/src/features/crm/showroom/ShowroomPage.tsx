@@ -46,9 +46,9 @@ function doneWords(change: QueueChange, queue: UpQueueEntry[], myId: string): st
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
 function Floor({ storeId, now }: { storeId: string; now: Date }) {
   const { me, storeZone, storeHasZone, showroomDay } = useCrmArea();
-  const onReadFailure = useAccessCheck();
-  const queue = useUpQueue(storeId, onReadFailure);
-  const open = useOpenVisits(storeId, onReadFailure);
+  const onRead = useAccessCheck();
+  const queue = useUpQueue(storeId, onRead);
+  const open = useOpenVisits(storeId, onRead);
   const changes = useQueueChange(storeId);
   const [notice, setNotice] = useState<QueueNotice | undefined>(undefined);
   const [removing, setRemoving] = useState<{ member: UpQueueEntry; place: QueuePlace } | undefined>(undefined);
@@ -110,7 +110,7 @@ function Floor({ storeId, now }: { storeId: string; now: Date }) {
           storeId={storeId}
           day={day}
           today={today}
-          onReadFailure={onReadFailure}
+          onRead={onRead}
           onDay={(next) => {
             setChosenDay(dayToKeep(next, today));
           }}

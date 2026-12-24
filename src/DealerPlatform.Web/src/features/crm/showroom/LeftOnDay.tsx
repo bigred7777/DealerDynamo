@@ -4,7 +4,7 @@ import { useCrmArea } from "../area/useCrmArea";
 import { formatDay, formatDayLong } from "../crmTime";
 import type { BoardVisit } from "../crmTypes";
 import { dayTyped } from "./showroomDay";
-import { isNoTimeZone, useShowroomBoard, type OnReadFailure } from "./showroomQueries";
+import { isNoTimeZone, useShowroomBoard, type OnRead } from "./showroomQueries";
 import { stayedFrom, timeInStore } from "./showroomTime";
 import { showroomWords } from "./showroomWords";
 import { useKeepFocus } from "./visitFocus";
@@ -21,19 +21,19 @@ export interface LeftOnDayProps {
   day: string;
   today: string;
   onDay: (day: string) => void;
-  onReadFailure: OnReadFailure;
+  onRead: OnRead;
 }
 
 /**
  * "Left on {day}" (design 5.2): the visits that began on one store day and have ended, newest first. The day is the store's, up to its
  * today: one after it is refused here and nothing is asked. A store with no time zone has no days, so it is told so and nothing is read.
  */
-export function LeftOnDay({ storeId, day, today, onDay, onReadFailure }: LeftOnDayProps) {
+export function LeftOnDay({ storeId, day, today, onDay, onRead }: LeftOnDayProps) {
   const { storeZone, storeHasZone } = useCrmArea();
   const partRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepFocus(partRef);
   const headingId = useId();
-  const query = useShowroomBoard(storeId, storeHasZone ? day : undefined, day === today, onReadFailure);
+  const query = useShowroomBoard(storeId, storeHasZone ? day : undefined, day === today, onRead);
 
   // The field holds what is typed; the list changes only for a whole day that has come.
   const [typed, setTyped] = useState(day);

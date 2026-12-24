@@ -1,9 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
-import { crmStore, exampleStore } from "../../../test/fixtures/crm";
+import { crmStore, crmStoreIds, exampleStore } from "../../../test/fixtures/crm";
 import { maxOpenVisits, queueOf, showroomPeople as p, visitOf } from "../../../test/fixtures/crmShowroom";
+import { appSettled } from "../../../test/settled";
 import { failure, floorShown, gets, here, hereHeading, left, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, rowOf, rowsOf, visitors } from "../../../test/crmShowroomPage";
 
 /** "In the showroom now" (CRM showroom design 5.2): every open visit at the store, whatever day it began. All people are made up. */
@@ -54,6 +55,7 @@ describe("In the showroom now", () => {
     openFloor([visitOf(3, { arrivedAt: "2026-12-16T19:10:00Z" })]);
     await floorShown();
     expect(within(here()).getByText("since 16 Dec 2026")).toBeInTheDocument();
+    await noAxeViolations();
   });
 
   // Review Focus 2.
@@ -74,6 +76,9 @@ describe("In the showroom now", () => {
     await waitFor(() => {
       expect(visitors(here())).toEqual(["Jordan Sample"]);
     });
+    // No list of a day exists here, so none is named.
+    expect(screen.getAllByText("Visit ended.")).not.toHaveLength(0);
+    expect(screen.queryByText(/It is listed under/)).not.toBeInTheDocument();
     await returnToWindow();
     expect(gets(app, paths.board)).toEqual([]);
   });
@@ -112,7 +117,8 @@ describe("In the showroom now", () => {
     expect(rowsOf(here())).toHaveLength(maxOpenVisits);
     // Not a count of who is here.
     expect(within(here()).queryByText("(200)")).not.toBeInTheDocument();
-  });
+    await noAxeViolations(here());
+  }, 30_000);
 
   it("Empty_says_nobody", async () => {
     openFloor([]);
@@ -137,6 +143,15 @@ describe("In the showroom now", () => {
     expect(endButton("Jordan Sample")).toHaveTextContent(/^End visit$/);
   });
 
+  // Ruling Q3 of Task 5: customers belong to the dealership, so the right to open them at any store is enough.
+  it("The_customer_is_a_link_with_customer_read_only_at_another_store", async () => {
+    openFloor([jordan], { stores: [crmStore({ ...exampleStore, permissions: ["lead.read"] }), crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: ["customer.read"] })] });
+    await floorShown();
+    if (screen.queryByText("Jordan Sample") === null) await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Store" }), "Example Motors");
+    await floorShown();
+    expect(within(here()).getByRole("link", { name: "Jordan Sample" })).toBeInTheDocument();
+  });
+
   it("A_missing_name_or_salesperson_is_said", async () => {
     openFloor([
       visitOf(1, { customerName: null, salespersonId: null, salespersonName: null }),
@@ -146,6 +161,7 @@ describe("In the showroom now", () => {
     expect(rowOf(here(), "Customer with no name")).toHaveTextContent("No salesperson");
     expect(rowOf(here(), "Taylor Mock")).toHaveTextContent("With Name unavailable");
     expect(endButton("Customer with no name")).toBeInTheDocument();
+    await noAxeViolations();
   });
 
   it("A_row_that_goes_in_a_re_read_does_not_leave_focus_on_the_body", async () => {
@@ -160,6 +176,19 @@ describe("In the showroom now", () => {
     app.crm.state.showroom.visits[exampleStore.rooftopId] = [];
     await returnToWindow();
     expect(hereHeading()).toHaveFocus();
+  });
+
+  it.each([
+    ["the_window", () => fireEvent.focus(window)],
+    ["the_tab", () => fireEvent(document, new Event("visibilitychange"))],
+  ])("The_clock_is_read_when_%s_comes_back", async (_what, back) => {
+    let at = "2026-12-18T15:00:00Z";
+    openFloor([jordan], { now: () => new Date(at) });
+    await floorShown();
+    expect(here()).toHaveTextContent("35 minutes");
+    at = "2026-12-18T15:20:00Z";
+    back();
+    expect(here()).toHaveTextContent("55 minutes");
   });
 
   it("It_is_read_again_every_minute", async () => {
@@ -233,6 +262,35 @@ describe("Showroom: each part on its own", () => {
     await returnToWindow();
     await returnToWindow();
     expect(gets(app, paths.open).length).toBeGreaterThanOrEqual(3);
+    expect(meReads(app)).toBe(before + 1);
+  });
+
+  it("After_the_refused_part_has_been_read_again_a_later_loss_is_checked_too", async () => {
+    const app = openFloor([jordan]);
+    await floorShown();
+    const before = meReads(app);
+    app.crm.state.showroom.failing = [failure("GET", paths.open, 403, "forbidden", { times: 1 })];
+    await returnToWindow();
+    expect(meReads(app)).toBe(before + 1);
+    // Another part's answer does not count: this one is still refused.
+    app.crm.state.showroom.failing = [failure("GET", paths.open, 403, "forbidden", { times: 1 })];
+    await returnToWindow();
+    expect(meReads(app)).toBe(before + 1);
+    await returnToWindow();
+    app.crm.state.showroom.failing = [failure("GET", paths.open, 404, "not-found", { times: 2 })];
+    await returnToWindow();
+    await returnToWindow();
+    expect(meReads(app)).toBe(before + 2);
+  });
+
+  it("A_store_that_lost_its_time_zone_does_not_hide_a_later_loss_of_access", async () => {
+    const app = openFloor([jordan], { showroom: { failing: [failure("GET", paths.board, 409, "no-time-zone", { times: 100 })] } });
+    await screen.findByRole("region", { name: "Earlier visits" });
+    await appSettled();
+    const before = meReads(app);
+    app.crm.state.showroom.failing.push(failure("GET", paths.open, 404, "not-found", { times: 100 }));
+    await returnToWindow();
+    await returnToWindow();
     expect(meReads(app)).toBe(before + 1);
   });
 });

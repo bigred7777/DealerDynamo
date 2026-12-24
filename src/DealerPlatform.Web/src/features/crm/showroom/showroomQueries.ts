@@ -24,31 +24,43 @@ export function isNoTimeZone(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.type === problemType("no-time-zone");
 }
 
-/** Called with why a read failed (null while it has not). */
-export type OnReadFailure = (error: unknown) => void;
+/** One of the page's reads, for its access check. */
+export type PagePart = "queue" | "open" | "day";
+
+/** Told how a part's read stands whenever that changes: refused (`error`), or answered (`answered`). */
+export type OnRead = (part: PagePart, error: unknown, answered: boolean) => void;
 
 /**
  * One access check for all the page's reads: the first failure that may mean the person's stores or permissions changed (403, 404), or
- * that the store lost its time zone, reads `/api/me` again, once for as long as the page shows the store, so the page's guard can act on
- * it. (`refresh` does not join calls: a check per read would send one each.)
+ * that the store lost its time zone, reads `/api/me` again, so the page's guard can act on it. (`refresh` does not join calls: a check
+ * per read would send one each.) While refusals go on there is no second check, however long; once every refused part has been read
+ * again, the next refusal is checked anew. The two reasons are counted apart: a list with no time zone hides no later loss of access.
  */
-export function useAccessCheck(): OnReadFailure {
+export function useAccessCheck(): OnRead {
   const auth = useAuth();
-  const checked = useRef(false);
+  const refused = useRef({ access: new Set<PagePart>(), zone: new Set<PagePart>() });
   return useCallback(
-    (error) => {
-      if (checked.current || !(mayBeAccessChange(error) || isNoTimeZone(error))) return;
-      checked.current = true;
-      void auth.refresh();
+    (part, error, answered) => {
+      const { access, zone } = refused.current;
+      if (answered) {
+        access.delete(part);
+        zone.delete(part);
+        return;
+      }
+      const parts = mayBeAccessChange(error) ? access : isNoTimeZone(error) ? zone : undefined;
+      if (parts === undefined) return;
+      const first = parts.size === 0;
+      parts.add(part);
+      if (first) void auth.refresh();
     },
     [auth],
   );
 }
 
-function useFailure(error: unknown, onFailure: OnReadFailure | undefined): void {
+function useReadReport(part: PagePart, { error, isSuccess }: { error: unknown; isSuccess: boolean }, onRead: OnRead | undefined): void {
   useEffect(() => {
-    onFailure?.(error);
-  }, [error, onFailure]);
+    onRead?.(part, error, isSuccess);
+  }, [part, error, isSuccess, onRead]);
 }
 
 /**
@@ -62,7 +74,7 @@ const kept = <T>(polled = true) => ({
 });
 
 /** The store's up queue (`getUpQueue`, `lead.read` there), in order. */
-export function useUpQueue(storeId: string, onFailure?: OnReadFailure) {
+export function useUpQueue(storeId: string, onRead?: OnRead) {
   const query = useQuery({
     queryKey: crmKeys.upQueue(storeId),
     queryFn: async ({ signal }): Promise<UpQueueEntry[]> => {
@@ -72,14 +84,14 @@ export function useUpQueue(storeId: string, onFailure?: OnReadFailure) {
     },
     ...kept<UpQueueEntry[]>(),
   });
-  useFailure(query.error, onFailure);
+  useReadReport("queue", query, onRead);
   return query;
 }
 
 export type UpQueueQuery = ReturnType<typeof useUpQueue>;
 
 /** Every visit at the store that has not ended (`getOpenShowroomVisits`, `lead.read` there), whatever day it began, oldest first. Needs no time zone. */
-export function useOpenVisits(storeId: string, onFailure?: OnReadFailure) {
+export function useOpenVisits(storeId: string, onRead?: OnRead) {
   const query = useQuery({
     queryKey: crmKeys.openVisits(storeId),
     queryFn: async ({ signal }): Promise<OpenVisits> => {
@@ -89,7 +101,7 @@ export function useOpenVisits(storeId: string, onFailure?: OnReadFailure) {
     },
     ...kept<OpenVisits>(),
   });
-  useFailure(query.error, onFailure);
+  useReadReport("open", query, onRead);
   return query;
 }
 
@@ -99,7 +111,7 @@ export type OpenVisitsQuery = ReturnType<typeof useOpenVisits>;
  * The visits that ARRIVED at the store on its day `day` ("yyyy-MM-dd"), ended or not, newest first (`getShowroomBoard`, `lead.read`
  * there). `day` undefined (a store with no time zone) reads nothing. `today` says whether it is still filling up, and so polled.
  */
-export function useShowroomBoard(storeId: string, day: string | undefined, today: boolean, onFailure?: OnReadFailure) {
+export function useShowroomBoard(storeId: string, day: string | undefined, today: boolean, onRead?: OnRead) {
   const query = useQuery({
     queryKey: crmKeys.showroomBoard(storeId, day ?? ""),
     queryFn: async ({ signal }): Promise<BoardVisit[]> => {
@@ -111,6 +123,6 @@ export function useShowroomBoard(storeId: string, day: string | undefined, today
     enabled: day !== undefined,
     ...kept<BoardVisit[]>(today),
   });
-  useFailure(query.error, onFailure);
+  useReadReport("day", query, onRead);
   return query;
 }

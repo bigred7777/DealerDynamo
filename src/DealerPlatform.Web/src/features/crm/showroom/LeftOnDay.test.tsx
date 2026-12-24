@@ -1,11 +1,11 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
 import { crmStore, crmStoreIds } from "../../../test/fixtures/crm";
 import { showroomPeople as p, visitOf } from "../../../test/fixtures/crmShowroom";
-import { failure, floorShown, gets, left, meReads, noAxeViolations, openFloor, paths, rowOf, visitors } from "../../../test/crmShowroomPage";
+import { failure, floorShown, gets, left, meReads, movingClock, noAxeViolations, openFloor, paths, rowOf, visitors } from "../../../test/crmShowroomPage";
 import { appSettled } from "../../../test/settled";
 
 /** "Left on {day}" (CRM showroom design 5.2): the visits that began on the chosen store day and have ended. All people are made up. */
@@ -19,6 +19,10 @@ const dayField = () => screen.getByLabelText<HTMLInputElement>("Day");
 /** What a native date field reports for a whole date. */
 const type = (value: string) => fireEvent.change(dayField(), { target: { value } });
 const days = (app: CrmAreaResult, path = paths.board) => gets(app, path).map((r) => r.query?.["date"]);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("Left on a day", () => {
   it("Only_ended_visits_newest_first_with_times_and_outcome", async () => {
@@ -92,6 +96,37 @@ describe("Left on a day", () => {
     fireEvent.blur(dayField());
     expect(dayField()).toHaveValue("2026-12-17");
     expect(days(app)).toHaveLength(2);
+  });
+
+  it.each([
+    ["Today_s_list_is_read_every_minute", "2026-12-18", 2],
+    ["An_earlier_day_s_list_is_not", "2026-12-17", 0],
+  ])("%s", async (_what, day, more) => {
+    const clock = movingClock("2026-12-18T15:00:00Z");
+    const app = openFloor([jordan, late], { now: clock.now });
+    await floorShown();
+    if (day !== "2026-12-18") type(day);
+    await floorShown();
+    const before = days(app).length;
+    await clock.pass(60_500);
+    await clock.pass(60_500);
+    await appSettled();
+    expect(days(app).slice(before)).toEqual(Array.from({ length: more }, () => day));
+  });
+
+  it("Ending_a_visit_of_the_earlier_day_on_screen_lists_it_there", async () => {
+    const user = userEvent.setup();
+    openFloor([visitOf(3, { arrivedAt: "2026-12-17T19:10:00Z" })]);
+    await floorShown();
+    type("2026-12-17");
+    await floorShown();
+    expect(visitors(left("17 Dec 2026"))).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "End visit: Drew Sample" }));
+    await user.click(screen.getByRole("button", { name: "Sold" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "End visit" }));
+    await waitFor(() => {
+      expect(visitors(left("17 Dec 2026"))).toEqual(["Drew Sample"]);
+    });
   });
 
   it("A_409_no_time_zone_shows_the_message_and_reads_who_I_am_again", async () => {

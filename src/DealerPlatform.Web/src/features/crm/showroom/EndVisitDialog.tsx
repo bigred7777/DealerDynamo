@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { Banner, Button, CharacterCount, Dialog, Field, TextInput, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import type { BoardVisit, OpenVisits } from "../crmTypes";
@@ -49,6 +49,14 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
   const outcomeRef = useRef<HTMLInputElement>(null);
   const saved = useRef(false);
   const underWay = useRef(false);
+  // The dialog goes with its store's page: a save that succeeds after that is not announced at another store.
+  const onScreen = useRef(false);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
   const [outcome, setOutcome] = useState("");
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const [refusal, setRefusal] = useState<EndVisitOutcome | undefined>(undefined);
@@ -79,6 +87,7 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
     underWay.current = true;
     const result = await ending.end(visit.id, text);
     underWay.current = false;
+    if (!onScreen.current) return;
     if (result.kind === "saved") {
       saved.current = true;
       onClose();
@@ -161,7 +170,10 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
               readOnly={final || saving}
               autoComplete="off"
               onChange={(event) => {
-                setOutcome(event.target.value);
+                const { value } = event.target;
+                setOutcome(value);
+                // Once something was wrong, what is said about it follows the text.
+                setProblem((current) => (current === undefined ? undefined : check(value.trim())));
               }}
             />
           </Field>
