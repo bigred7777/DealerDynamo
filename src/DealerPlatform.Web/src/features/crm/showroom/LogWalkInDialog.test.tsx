@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
-import { failure, floorShown, gets, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
+import { comeBack, failure, floorShown, gets, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
 import { appointment, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
 import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
@@ -715,10 +715,25 @@ describe("Log a walk-in: refusals and rules", () => {
     await u.click(press("Cancel"));
     await u.type(field("First name"), "ander");
     expect(field("First name")).toHaveValue("Alex");
-    // A read that shows the visit first: it is this save, not somebody else's.
-    app.crm.state.showroom.visits[storeId] = [visitOf(9, { customerName: "Alex", arrivedAt: "2026-12-18T15:00:00Z" })];
-    await returnToWindow().catch(() => undefined);
+    held.release();
+    await closed();
+    expect(posts(app)).toHaveLength(1);
+  });
+
+  it("My_own_visit_shown_by_a_read_during_the_save_is_not_someone_who_was_here", async () => {
+    const app = await openDialog();
+    await choose();
+    const held = app.crm.hold("POST", start);
+    await save();
+    await held.arrived;
+    // The server has done it, and a read says so before the answer comes.
+    app.crm.state.showroom.visits[storeId] = [visitOfJordan()];
+    comeBack();
+    await waitFor(() => {
+      expect(document.querySelectorAll("[data-row]")).toHaveLength(1);
+    });
     expect(inside().queryByText(/already in the showroom/)).not.toBeInTheDocument();
+    expect(press("Log walk-in")).toHaveAttribute("aria-disabled", "true");
     held.release();
     await closed();
     expect(posts(app)).toHaveLength(1);
