@@ -21,7 +21,10 @@ public enum ShowroomOutcome
 }
 
 /// <summary>The visit a walk-in logged.</summary>
-public sealed record VisitStarted(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId);
+/// <param name="CustomerCreated">
+/// Whether a customer was made for it: false when the caller named one, or when the person typed in matched an existing customer.
+/// </param>
+public sealed record VisitStarted(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId, bool CustomerCreated);
 
 /// <param name="Outcome">How it ended.</param>
 /// <param name="Errors">Field errors for <see cref="ShowroomOutcome.Invalid"/>.</param>

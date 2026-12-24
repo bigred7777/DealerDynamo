@@ -43,6 +43,11 @@ public static class ProblemTypes
     public const string OptedOut = Base + "opted-out";
     public const string EntitlementOverlap = Base + "entitlement-overlap";
 
+    /// <summary>
+    /// The store has no time zone set, or not a known one, so its day cannot be worked out (CRM showroom Task 2: the showroom board).
+    /// </summary>
+    public const string NoTimeZone = Base + "no-time-zone";
+
     /// <summary>A Closed tenant's status cannot change (Plan 5 Task 2, <c>platform.usp_SetTenantStatus</c> error 50076).</summary>
     public const string TenantClosed = Base + "tenant-closed";
 

@@ -15,10 +15,15 @@ namespace DealerPlatform.Crm.Showroom;
 public sealed record StartVisit(
     Guid RooftopId, Guid? CustomerId, NewCustomer? NewCustomer, UpType UpType, Guid? SalespersonId, Guid? OpportunityId);
 
-/// <summary>One visit on a rooftop's showroom board.</summary>
+/// <summary>One visit on a rooftop's showroom board, or among its open visits.</summary>
 public sealed record BoardVisit(
     Guid Id, Guid CustomerId, string? CustomerName, Guid? OpportunityId, Guid? SalespersonId, string? SalespersonName, string UpType,
     DateTime ArrivedAt, DateTime? DepartedAt, string? Outcome);
+
+/// <summary>A rooftop's open visits (<see cref="ShowroomService.OpenVisitsAsync"/>).</summary>
+/// <param name="Visits">Oldest first, at most <see cref="ShowroomService.MaxOpenVisits"/>.</param>
+/// <param name="More">Whether older open visits were left out.</param>
+public sealed record OpenVisits(IReadOnlyList<BoardVisit> Visits, bool More);
 
 /// <summary>
 /// The showroom walk-in log (Plan 3 Task 14). Scoped: works on the request's <see cref="PlatformDbContext"/>; callers have checked the
@@ -36,6 +41,9 @@ public sealed class ShowroomService(
     public const int MaxOutcomeLength = 200;
     public const string CustomerSource = "Showroom";
 
+    /// <summary>How many open visits <see cref="OpenVisitsAsync"/> answers: the newest, so today's customers are never the ones left out.</summary>
+    public const int MaxOpenVisits = 200;
+
     /// <summary>The board's accepted dates: wide, but far enough from DateOnly's ends that the UTC day range never overflows in any zone.</summary>
     public static readonly DateOnly MinBoardDate = new(1900, 1, 1);
 
@@ -48,8 +56,9 @@ public sealed class ShowroomService(
     /// they take the up the same way, otherwise the queue is not touched. The taker becomes <c>WithCustomer</c> and moves to the bottom.
     /// A new customer is matched first (an existing phone or email match is reused, R14). The visit joins the customer's open
     /// opportunity at the rooftop (moved forward to <c>Showed</c>, never backwards) or a new one at <c>Showed</c>
-    /// (<see cref="OpportunityService.ApplyVisit"/>), and gets a <c>Visit</c> activity. Enqueues <c>crm.showroom.visit_started</c>, and
-    /// <c>crm.upqueue.changed</c> when the queue changed.
+    /// (<see cref="OpportunityService.ApplyVisit"/>), and gets a <c>Visit</c> activity. Enqueues <c>crm.showroom.visit_started</c> (with the
+    /// signed-in person as its actor), and <c>crm.upqueue.changed</c> when the queue changed. <see cref="VisitStarted.CustomerCreated"/> says
+    /// whether the new customer was really new.
     /// </summary>
     public async Task<ShowroomResult> StartVisitAsync(StartVisit input, CancellationToken ct)
     {
@@ -108,13 +117,15 @@ public sealed class ShowroomService(
 
         // 3. Customer: matched or created (contact points written now, sorted), then its row locked.
         Guid customerId;
+        var customerCreated = false;
         if (input.CustomerId is { } given)
         {
             customerId = given;
         }
         else
         {
-            customerId = (await customers.CreateFromMatchAsync(db, input.NewCustomer!, ct)).CustomerId;
+            var match = await customers.CreateFromMatchAsync(db, input.NewCustomer!, ct);
+            (customerId, customerCreated) = (match.CustomerId, match.Created);
             await db.SaveChangesAsync(ct);
         }
 
@@ -148,10 +159,11 @@ public sealed class ShowroomService(
             Direction = Direction.Inbound, Body = $"Showroom visit ({input.UpType}).", UserId = salespersonId, OccurredAt = now,
         });
 
-        db.Outbox.Enqueue(ShowroomEvents.VisitStarted, new ShowroomVisitStartedEvent(visit.Id, rooftopId, salespersonId), rooftopId);
+        db.Outbox.Enqueue(ShowroomEvents.VisitStarted,
+            new ShowroomVisitStartedEvent(visit.Id, rooftopId, salespersonId, ActorUserId: db.Tenant.UserId), rooftopId);
         if (queueChanged)
             UpQueueService.EnqueueChanged(db, rooftopId);
-        return new ShowroomResult(ShowroomOutcome.Ok, Visit: new VisitStarted(visit.Id, customerId, opportunity.Id, salespersonId));
+        return new ShowroomResult(ShowroomOutcome.Ok, Visit: new VisitStarted(visit.Id, customerId, opportunity.Id, salespersonId, customerCreated));
     }
 
     /// <summary>
@@ -200,25 +212,64 @@ public sealed class ShowroomService(
     }
 
     /// <summary>
+    /// Every visit at the rooftop with no <c>DepartedAt</c>, whatever day it arrived (one left open overnight is on no "today" board), oldest
+    /// first; past <see cref="MaxOpenVisits"/> the oldest are left out and <see cref="OpenVisits.More"/> is true. Needs no time zone. Names as
+    /// <see cref="BoardAsync"/> reads them.
+    /// </summary>
+    public async Task<OpenVisits> OpenVisitsAsync(Guid rooftopId, CancellationToken ct)
+    {
+        var visits = await OpenVisitsQuery(db, rooftopId).ToListAsync(ct);
+        var more = visits.Count > MaxOpenVisits;
+        if (more)
+            visits.RemoveAt(visits.Count - 1);
+        visits.Reverse();
+        return new OpenVisits(await RowsAsync(visits, ct), more);
+    }
+
+    /// <summary>
+    /// The newest open visits, newest first, one past the cap (that one only says there are more, so nothing is counted). Two things keep it a
+    /// seek on <c>IX_ShowroomVisit_Open</c> instead of a read of all the visits there ever were: the predicate implies that index's filter
+    /// (<c>DepartedAt IS NULL</c> here, <c>IsDeleted = 0</c> from the soft-delete filter), and the dealership is named (row-level security
+    /// checks it anyway, but SQL Server does not choose a seek on that check).
+    /// </summary>
+    internal static IQueryable<ShowroomVisit> OpenVisitsQuery(PlatformDbContext db, Guid rooftopId)
+    {
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Showroom visits need a tenant context.");
+        return db.Set<ShowroomVisit>().AsNoTracking()
+            .Where(v => v.TenantId == tenantId && v.RooftopId == rooftopId && v.DepartedAt == null)
+            .OrderByDescending(v => v.ArrivedAt).ThenByDescending(v => v.Id).Take(MaxOpenVisits + 1);
+    }
+
+    /// <summary>
     /// The rooftop's visits that arrived on the rooftop-local <paramref name="date"/> (default: today there), newest first.
     /// <paramref name="date"/> must lie in <see cref="MinBoardDate"/>..<see cref="MaxBoardDate"/> (the endpoint answers 400 otherwise).
+    /// Null when the rooftop has no known time zone, so no day either (<see cref="RooftopClock.TryZoneForAsync"/>; the endpoint answers 409).
     /// </summary>
-    public async Task<IReadOnlyList<BoardVisit>> BoardAsync(Guid rooftopId, DateOnly? date, CancellationToken ct)
+    public async Task<IReadOnlyList<BoardVisit>?> BoardAsync(Guid rooftopId, DateOnly? date, CancellationToken ct)
     {
         if (date is { } d && (d < MinBoardDate || d > MaxBoardDate))
             throw new ArgumentOutOfRangeException(nameof(date), d, "Outside the board's date range.");
-        var zone = await clock.ZoneForAsync(rooftopId, ct);
+        if (await clock.TryZoneForAsync(rooftopId, ct) is not { } zone)
+            return null;
         var day = date ?? DateOnly.FromDateTime(RooftopClock.ToLocal(zone, time.GetUtcNow().UtcDateTime));
         var (from, to) = RooftopClock.DayRange(zone, day, day);
 
         var visits = await db.Set<ShowroomVisit>().AsNoTracking()
             .Where(v => v.RooftopId == rooftopId && v.ArrivedAt >= from && v.ArrivedAt < to)
             .OrderByDescending(v => v.ArrivedAt).ThenByDescending(v => v.Id).ToListAsync(ct);
+        return await RowsAsync(visits, ct);
+    }
+
+    /// <summary><paramref name="visits"/> in their order with the customers' and salespeople's names: one read of each, none without visits.</summary>
+    private async Task<IReadOnlyList<BoardVisit>> RowsAsync(List<ShowroomVisit> visits, CancellationToken ct)
+    {
+        if (visits.Count == 0)
+            return [];
         var customerIds = visits.Select(v => v.CustomerId).Distinct().ToList();
         var userIds = visits.Where(v => v.SalespersonId is not null).Select(v => v.SalespersonId!.Value).Distinct().ToList();
         var names = await db.Set<Customer>().AsNoTracking().Where(c => customerIds.Contains(c.Id))
             .Select(c => new { c.Id, c.FirstName, c.LastName, c.CompanyName }).ToDictionaryAsync(c => c.Id, ct);
-        // Salespeople's names through the people directory, one read for the board (none when no visit has a salesperson); an unreachable
+        // Salespeople's names through the people directory, one read for all the rows (none when no visit has a salesperson); an unreachable
         // key-encryption key (past the key cache) answers 503 through the global handler; accepted.
         var people = userIds.Count == 0 ? new Dictionary<Guid, string>() : await directory.NamesOfAsync(db, userIds, ct);
 

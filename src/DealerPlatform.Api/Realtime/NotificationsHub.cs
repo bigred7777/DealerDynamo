@@ -42,7 +42,7 @@ public sealed partial class NotificationsHub(
     /// <summary>The client method the server invokes: <c>notify(type, payload)</c>.</summary>
     public const string NotifyMethod = "notify";
 
-    /// <summary>The client method for the assignee's personal copy: <c>assigned(type, payload)</c>, sent to <c>u:{userId}</c> (ruling R15).</summary>
+    /// <summary>The client method for the personal copy to the person an event is for (a lead's assignee, a started visit's salesperson): <c>assigned(type, payload)</c>, sent to <c>u:{userId}</c> (ruling R15).</summary>
     public const string AssignedMethod = "assigned";
 
     public static string TenantGroup(Guid tenantId) => $"t:{tenantId:D}";

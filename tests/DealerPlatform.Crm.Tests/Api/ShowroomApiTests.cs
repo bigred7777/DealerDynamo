@@ -13,6 +13,8 @@ namespace DealerPlatform.Crm.Tests.Api;
 /// <summary>
 /// CRM showroom Task 1 (design 6.5): who may call <c>POST /api/showroom/{rooftop}/up-queue/move</c> and what it refuses. A store outside the
 /// caller's <c>lead.assign</c> stores is 404, never 403. What a move does to the queue is in <see cref="ShowroomTests"/>.
+/// Task 2 (design 6.2, 6.3): the same for <c>GET …/open-visits</c> (<c>lead.read</c>), and what a store with no time zone answers. The stores
+/// here have no time zone unless a test sets one.
 /// </summary>
 [Collection("platform")]
 public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
@@ -105,6 +107,87 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal([s.First, s.Second], await OrderAsync(s.TenantId, s.A));
         await using var db = TenantScope.Create(Sql, s.TenantId);
         Assert.False(await db.Set<OutboxMessage>().AnyAsync(m => m.RoutingKey == "crm.upqueue.changed"));
+    }
+
+    [Fact]
+    public async Task Open_visits_need_lead_read()
+    {
+        var s = await StoreAsync("ShowroomOpenPermission");
+        var reader = await SignInAsync(s.TenantId, ["lead.read"], s.A);
+        var other = await SignInAsync(s.TenantId, ["customer.read"], s.A);
+
+        Assert.Equal(HttpStatusCode.OK, (await reader.Client.GetAsync($"/api/showroom/{s.A}/open-visits")).StatusCode);
+        await ProblemAsync(await other.Client.GetAsync($"/api/showroom/{s.A}/open-visits"), HttpStatusCode.Forbidden, "forbidden");
+    }
+
+    [Fact]
+    public async Task Open_visits_at_a_store_outside_scope_is_404()
+    {
+        var s = await StoreAsync("ShowroomOpenScope");
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        var other = await StoreAsync("ShowroomOpenOtherDealer");
+
+        foreach (var store in new[] { s.B, other.A, Guid.NewGuid() })
+            await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{store}/open-visits"), HttpStatusCode.NotFound, "not-found",
+                "The rooftop was not found.");
+    }
+
+    /// <summary>Review Focus 2: a store with no time zone still sees who is in the showroom, from an earlier day too, and can end the visit.</summary>
+    [Fact]
+    public async Task Open_visits_answer_at_a_store_with_no_time_zone()
+    {
+        var s = await StoreAsync("ShowroomOpenNoZone");
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        var visit = new ShowroomVisit
+        {
+            TenantId = s.TenantId, RooftopId = s.A, CustomerId = customer, SalespersonId = s.First, UpType = UpType.Fresh,
+            ArrivedAt = _api.Time.GetUtcNow().UtcDateTime.AddHours(-50),
+        };
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            db.Add(visit);
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal([visit.Id], await OpenAsync());
+        var ended = await user.Client.PostAsJsonAsync($"/api/showroom/visits/{visit.Id}/depart", new { outcome = "Will come back" });
+        Assert.Equal(HttpStatusCode.OK, ended.StatusCode);
+        Assert.Empty(await OpenAsync());
+
+        async Task<List<Guid>> OpenAsync()
+        {
+            var response = await user.Client.GetAsync($"/api/showroom/{s.A}/open-visits");
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.True(response.StatusCode == HttpStatusCode.OK, body);
+            return [.. JsonDocument.Parse(body).RootElement.GetProperty("visits").EnumerateArray().Select(v => v.GetProperty("id").GetGuid())];
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Mars Standard Time")]
+    public async Task Board_at_a_store_with_no_time_zone_is_no_time_zone_not_an_error(string? zone)
+    {
+        var s = await StoreAsync("ShowroomBoardNoZone");
+        if (zone is not null)
+        {
+            await using var db = TenantScope.Create(Sql, s.TenantId);
+            db.Add(new TenantSetting { TenantId = s.TenantId, Key = DealerPlatform.Crm.Time.RooftopClock.SettingKey, Value = zone });
+            await db.SaveChangesAsync();
+        }
+
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        foreach (var query in new[] { "", "?date=2026-12-23" })
+        {
+            var problem = await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{s.A}/board{query}"), HttpStatusCode.Conflict, "no-time-zone",
+                "The store has no time zone.");
+            Assert.Equal("The store's time zone is not set or is not a known one, so its day cannot be worked out.", problem.GetProperty("detail").GetString());
+        }
+
+        // The store and the date are judged first.
+        await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{s.B}/board"), HttpStatusCode.NotFound, "not-found");
+        await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{s.A}/board?date=yesterday"), HttpStatusCode.BadRequest, "validation-failed");
     }
 
     // ---- Helpers ----

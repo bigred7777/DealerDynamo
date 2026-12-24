@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DealerPlatform.Api.Realtime;
+using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging;
@@ -13,9 +14,11 @@ namespace DealerPlatform.Workers.Handlers;
 
 /// <summary>
 /// Pushes CRM and sales events to the browsers of the event's tenant: <c>notify(type, payload)</c> to group <c>t:{TenantId}</c>, and
-/// the personal copy <c>assigned(type, payload)</c> (a distinct client method, so the assignee sees one notify plus one "assigned to
-/// you" signal, never two notifies; ruling R15) to <c>u:{assignedUserId}</c> when the payload carries <c>assignedUserId</c> and that user belongs to the event's tenant (checked
-/// as the tenant, under RLS: an id from another tenant is never notified). Writes no rows (the host's inbox row only).
+/// the personal copy <c>assigned(type, payload)</c> (a distinct client method, so that person sees one notify plus one "assigned to
+/// you" signal, never two notifies; ruling R15) to <c>u:{userId}</c> of the person the event is for (<see cref="PersonalUserId"/>: the
+/// payload's <c>assignedUserId</c>, or a started showroom visit's <c>salespersonId</c>) when that user belongs to the event's tenant (checked
+/// as the tenant, under RLS: an id from another tenant is never notified). Someone who caused the event themselves gets it too; the payload's
+/// <c>actorUserId</c> lets the client tell. Writes no rows (the host's inbox row only).
 /// <para>
 /// The payload sent is the event payload's identifiers only (top-level <c>id</c>/<c>…Id</c> properties holding a GUID): every user of the tenant
 /// is in <c>t:</c> whatever their permissions, so names, addresses and amounts stay behind the permission-checked API, which the
@@ -63,15 +66,15 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         var payload = Payload(e.Type, e.Payload);
 
         // Before any send: a failing lookup retries the message without having notified anyone yet.
-        Guid? assignee = null;
-        if (AssignedUserId(e.Payload) is { } candidate
+        Guid? person = null;
+        if (PersonalUserId(e.Type, e.Payload) is { } candidate
             && await db.Set<User>().AsNoTracking().AnyAsync(u => u.TenantId == e.TenantId && u.Id == candidate, ct))
-            assignee = candidate;
+            person = candidate;
 
         try
         {
             await hub.Clients.Group(NotificationsHub.TenantGroup(e.TenantId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
-            if (assignee is { } userId)
+            if (person is { } userId)
                 await hub.Clients.Group(NotificationsHub.UserGroup(userId)).SendAsync(NotificationsHub.AssignedMethod, e.Type, payload, ct);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
@@ -113,9 +116,13 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         return result;
     }
 
-    private static Guid? AssignedUserId(JsonElement payload) =>
+    /// <summary>
+    /// The person the event is for. By type, not by any <c>salespersonId</c>: a visit's end or an opportunity's stage change carries one too and
+    /// is no news addressed to them.
+    /// </summary>
+    private static Guid? PersonalUserId(string type, JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object
-        && payload.TryGetProperty("assignedUserId", out var value)
+        && payload.TryGetProperty(type == ShowroomEvents.VisitStarted ? "salespersonId" : "assignedUserId", out var value)
         && value.ValueKind == JsonValueKind.String
         && value.TryGetGuid(out var id)
             ? id
