@@ -16,6 +16,8 @@ public enum ShowroomOutcome
     AlreadyInQueue,
     /// <summary>Leave, away or back by someone not in the rooftop's queue (409), or a manager moving or removing a non-member (404).</summary>
     NotInQueue,
+    /// <summary>A manager's move whose two members are not neighbours in that direction now (409): the queue changed since it was read.</summary>
+    QueueChanged,
 }
 
 /// <summary>The visit a walk-in logged.</summary>

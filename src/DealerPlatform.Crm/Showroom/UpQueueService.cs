@@ -126,18 +126,18 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
         }, ct);
 
     /// <summary>
-    /// Swaps <paramref name="userId"/> with the neighbour in <paramref name="direction"/> (whatever the neighbour's status), against the
-    /// queue as it is under the lock, not as the caller last saw it. A move past either end changes nothing (no event).
-    /// <see cref="ShowroomOutcome.NotInQueue"/> for a non-member.
+    /// Swaps <paramref name="userId"/> with <paramref name="passingUserId"/>, the neighbour the caller saw in <paramref name="direction"/>
+    /// (whatever that member's status), only while they are still neighbours that way in the queue as it is under the lock. Otherwise, a member
+    /// at that end included, nothing changes, no event is enqueued and the answer is <see cref="ShowroomOutcome.QueueChanged"/>: a press made
+    /// from an out-of-date screen can neither undo a walk-in nor jump someone unseen. <see cref="ShowroomOutcome.NotInQueue"/> for a non-member.
     /// </summary>
-    public Task<ShowroomResult> MoveAsync(Guid rooftopId, Guid userId, MoveDirection direction, CancellationToken ct) =>
+    public Task<ShowroomResult> MoveAsync(Guid rooftopId, Guid userId, MoveDirection direction, Guid passingUserId, CancellationToken ct) =>
         ChangeAsync(rooftopId, queue =>
         {
             var from = queue.IndexOf(Member(queue, userId));
             var to = direction == MoveDirection.Up ? from - 1 : from + 1;
-            // Before Renumber: a move that does nothing must not write positions (and so must not enqueue the event).
-            if (to < 0 || to >= queue.Count)
-                return Task.CompletedTask;
+            if (to < 0 || to >= queue.Count || queue[to].UserId != passingUserId)
+                throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.QueueChanged));
             (queue[from], queue[to]) = (queue[to], queue[from]);
             Renumber(queue);
             return Task.CompletedTask;

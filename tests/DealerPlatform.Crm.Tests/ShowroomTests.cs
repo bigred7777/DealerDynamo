@@ -25,6 +25,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     private const string NotFound = "https://dealer-platform/errors/not-found";
     private const string NoSalespersonAvailable = "https://dealer-platform/errors/no-salesperson-available";
     private const string VisitAlreadyEnded = "https://dealer-platform/errors/visit-already-ended";
+    private const string Conflict = "https://dealer-platform/errors/conflict";
     private const string Eastern = "Eastern Standard Time";
 
     private static readonly string[] Desk = ["lead.read", "lead.write", "lead.assign"];
@@ -760,7 +761,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         foreach (var action in new[] { "join", "leave", "away", "back" })
             Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/{action}"))).StatusCode);
         var move = As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/move");
-        move.Content = JsonContent.Create(new { userId = Guid.NewGuid(), direction = "up" });
+        move.Content = JsonContent.Create(new { userId = Guid.NewGuid(), direction = "up", passingUserId = Guid.NewGuid() });
         Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(move)).StatusCode);
         Assert.Empty(await QueueAsync(tenantId, a));
     }
@@ -785,8 +786,8 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
     // ---------------------------------------------------------------- CRM showroom Task 1: move one person, who can take customers
 
-    private static Task<HttpResponseMessage> MoveAsync(SignedInUser user, Guid rooftopId, Guid userId, string direction) =>
-        user.Client.PostAsJsonAsync($"/api/showroom/{rooftopId}/up-queue/move", new { userId, direction });
+    private static Task<HttpResponseMessage> MoveAsync(SignedInUser user, Guid rooftopId, Guid userId, string direction, Guid passingUserId) =>
+        user.Client.PostAsJsonAsync($"/api/showroom/{rooftopId}/up-queue/move", new { userId, direction, passingUserId });
 
     private static List<(Guid UserId, bool CanTakeCustomers)> Takers(JsonElement queue) =>
         [.. queue.EnumerateArray().Select(i => (i.GetProperty("userId").GetGuid(), i.GetProperty("canTakeCustomers").GetBoolean()))];
@@ -801,7 +802,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Away), (z, UpQueueStatus.WithCustomer));
 
         // The neighbour is the next row whatever its status; statuses are kept.
-        var answer = await JsonAsync(await MoveAsync(user, a, z, "up"), HttpStatusCode.OK);
+        var answer = await JsonAsync(await MoveAsync(user, a, z, "up", passingUserId: y), HttpStatusCode.OK);
         Assert.Equal([x, z, y], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
         Assert.Equal([1, 2, 3], answer.EnumerateArray().Select(i => i.GetProperty("position").GetInt32()));
         Assert.Equal([(x, 1, UpQueueStatus.Available), (z, 2, UpQueueStatus.WithCustomer), (y, 3, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
@@ -810,37 +811,77 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(a, changed.GetProperty("rooftopId").GetGuid());
 
         // Down swaps with the member below.
-        await JsonAsync(await MoveAsync(user, a, x, "down"), HttpStatusCode.OK);
+        await JsonAsync(await MoveAsync(user, a, x, "down", passingUserId: z), HttpStatusCode.OK);
         Assert.Equal([(z, 1, UpQueueStatus.WithCustomer), (x, 2, UpQueueStatus.Available), (y, 3, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
         Assert.Equal(2, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
     }
 
     [Fact]
-    public async Task Move_down_from_the_bottom_changes_nothing_and_enqueues_nothing() => await MovePastTheEndAsync("down");
+    public async Task Move_down_from_the_bottom_is_refused_and_changes_nothing() => await MovePastTheEndAsync("down");
 
     [Fact]
-    public async Task Move_up_from_the_top_changes_nothing_and_enqueues_nothing() => await MovePastTheEndAsync("up");
+    public async Task Move_up_from_the_top_is_refused_and_changes_nothing() => await MovePastTheEndAsync("up");
 
+    /// <summary>A member at the end has no neighbour in that direction, so whoever the request names is not one.</summary>
     private async Task MovePastTheEndAsync(string direction)
     {
         var (user, tenantId, a, _) = await SetupAsync();
         var x = await RepAsync(tenantId, Sales, a);
         var y = await RepAsync(tenantId, Sales, a);
         await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Available));
-        // A gap in the positions, so that renumbering on a move that does nothing would show as a change.
+        // A gap in the positions, so that renumbering on a refused move would show as a change.
         await using (var db = TenantScope.Create(Sql, tenantId))
             await db.Set<UpQueue>().Where(q => q.UserId == y).ExecuteUpdateAsync(u => u.SetProperty(q => q.Position, 5));
 
-        var answer = await JsonAsync(await MoveAsync(user, a, direction == "up" ? x : y, direction), HttpStatusCode.OK);
+        var (moved, other) = direction == "up" ? (x, y) : (y, x);
+        foreach (var passing in new[] { other, moved, Guid.NewGuid() })
+            await QueueChangedAsync(await MoveAsync(user, a, moved, direction, passing));
 
-        Assert.Equal([x, y], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
         Assert.Equal([(x, 1, UpQueueStatus.Available), (y, 5, UpQueueStatus.Available)], await QueueAsync(tenantId, a));
         Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
     }
 
-    /// <summary>Review Focus 1: a move from a screen a walk-in has overtaken applies to the queue as it is, and never undoes the walk-in.</summary>
+    /// <summary>The refusal of a move whose two people are not neighbours in that direction now.</summary>
+    private static async Task QueueChangedAsync(HttpResponseMessage response)
+    {
+        var problem = await ProblemAsync(response, HttpStatusCode.Conflict, Conflict);
+        Assert.Equal("The queue changed.", problem.GetProperty("title").GetString());
+    }
+
+    /// <summary>
+    /// Review Focus 1 (Task 1 review, m1): a press made from a screen a walk-in has overtaken is refused, so it cannot undo the walk-in.
+    /// Swapping against the current queue alone would not do: "move B up" would restore the order from before the walk-in took B.
+    /// </summary>
     [Fact]
-    public async Task Move_applies_to_the_queue_as_it_is_now()
+    public async Task Move_from_a_stale_screen_is_refused_and_a_fresh_one_passes()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var away = await RepAsync(tenantId, Sales, a);
+        var taker = await RepAsync(tenantId, Sales, a);
+        var third = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (away, UpQueueStatus.Away), (taker, UpQueueStatus.Available), (third, UpQueueStatus.Available));
+        Assert.Equal(taker, (await WalkInOkAsync(user, a)).SalespersonId);
+        (Guid, int, UpQueueStatus)[] afterWalkIn =
+            [(away, 1, UpQueueStatus.Away), (third, 2, UpQueueStatus.Available), (taker, 3, UpQueueStatus.WithCustomer)];
+        Assert.Equal(afterWalkIn, await QueueAsync(tenantId, a));
+
+        // The screen still shows away, taker, third.
+        await QueueChangedAsync(await MoveAsync(user, a, taker, "up", passingUserId: away));
+        // The right neighbour in the other direction is not the neighbour in this one.
+        await QueueChangedAsync(await MoveAsync(user, a, third, "up", passingUserId: taker));
+        await QueueChangedAsync(await MoveAsync(user, a, third, "down", passingUserId: away));
+        Assert.Equal(afterWalkIn, await QueueAsync(tenantId, a));
+        Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed")); // the walk-in's only
+
+        // From the reloaded screen.
+        var answer = await JsonAsync(await MoveAsync(user, a, third, "up", passingUserId: away), HttpStatusCode.OK);
+        Assert.Equal([third, away, taker], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal(2, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
+    }
+
+    /// <summary>A change elsewhere in the queue does not refuse a move whose two people are still neighbours; the walk-in's taker stays at the bottom.</summary>
+    [Fact]
+    public async Task Move_passes_when_the_two_are_still_neighbours_after_a_walk_in()
     {
         var (user, tenantId, a, _) = await SetupAsync();
         var first = await RepAsync(tenantId, Sales, a);
@@ -849,12 +890,61 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await SeedQueueAsync(tenantId, a, (first, UpQueueStatus.Available), (second, UpQueueStatus.Available), (third, UpQueueStatus.Available));
         Assert.Equal(first, (await WalkInOkAsync(user, a)).SalespersonId); // now second, third, first
 
-        var answer = await JsonAsync(await MoveAsync(user, a, third, "up"), HttpStatusCode.OK);
+        await JsonAsync(await MoveAsync(user, a, third, "up", passingUserId: second), HttpStatusCode.OK);
 
-        Assert.Equal([third, second, first], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
         Assert.Equal(
             [(third, 1, UpQueueStatus.Available), (second, 2, UpQueueStatus.Available), (first, 3, UpQueueStatus.WithCustomer)],
             await QueueAsync(tenantId, a));
+    }
+
+    /// <summary>
+    /// Task 1 review, m2: a move waits for another transaction holding the queue lock, then is judged against the order that one committed.
+    /// Here that transaction sends one member to the bottom, as a walk-in does.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Move_waits_for_the_queue_lock_and_is_judged_by_the_committed_order(bool stillNeighbours)
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var w = await RepAsync(tenantId, Sales, a);
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        var z = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (w, UpQueueStatus.Available), (x, UpQueueStatus.Available), (y, UpQueueStatus.Available), (z, UpQueueStatus.Available));
+
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = (await holder.Database.SqlQueryRaw<short>("SELECT @@SPID AS Value").ToListAsync()).Single();
+        var queue = await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
+
+        // y passes x. Sending w to the bottom leaves them neighbours; sending x there does not.
+        var move = MoveAsync(user, a, y, "up", passingUserId: x);
+        await BlockedByAsync(spid, move);
+        Showroom.UpQueueService.MoveToBottom(queue, queue.Single(q => q.UserId == (stillNeighbours ? w : x)));
+        await holder.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        if (stillNeighbours)
+            await JsonAsync(await move, HttpStatusCode.OK);
+        else
+            await QueueChangedAsync(await move);
+        Guid[] expected = stillNeighbours ? [y, x, z, w] : [w, y, z, x];
+        Assert.Equal(expected.Select((id, i) => (id, i + 1, UpQueueStatus.Available)), await QueueAsync(tenantId, a));
+        Assert.Equal(stillNeighbours ? 1 : 0, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
+    }
+
+    /// <summary>Returns once a session waits for a lock <paramref name="spid"/> holds; fails if <paramref name="work"/> ends first.</summary>
+    private async Task BlockedByAsync(short spid, Task work)
+    {
+        await using var watcher = await Db.OpenAsync(Sql.AdminConnectionString);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! == 0)
+        {
+            Assert.False(work.IsCompleted, "the change did not wait for the queue lock");
+            Assert.True(DateTime.UtcNow < deadline, "nothing waited for the queue lock");
+            await Task.Delay(25);
+        }
     }
 
     [Fact]
@@ -869,7 +959,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             var service = new Showroom.UpQueueService(db, TestPeople.Directory(Sql));
-            var result = await service.MoveAsync(a, elsewhere, Showroom.MoveDirection.Up, CancellationToken.None);
+            var result = await service.MoveAsync(a, elsewhere, Showroom.MoveDirection.Up, member, CancellationToken.None);
             Assert.Equal(Showroom.ShowroomOutcome.NotInQueue, result.Outcome);
         }
 
@@ -895,7 +985,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
         // The answer to a change carries it too, and a manager can remove such a member.
         Assert.Equal([(revoked, false), (disabled, false), (able, true)],
-            Takers(await JsonAsync(await MoveAsync(user, a, disabled, "down"), HttpStatusCode.OK)));
+            Takers(await JsonAsync(await MoveAsync(user, a, disabled, "down", passingUserId: revoked), HttpStatusCode.OK)));
         Assert.Equal([(revoked, false), (able, true)],
             Takers(await JsonAsync(await user.Client.DeleteAsync($"/api/showroom/{a}/up-queue/{disabled}"), HttpStatusCode.OK)));
     }

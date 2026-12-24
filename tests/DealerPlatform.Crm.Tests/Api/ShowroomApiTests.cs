@@ -36,10 +36,10 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         var salesperson = await SignInAsync(s.TenantId, Salesperson, s.A);
         var manager = await SignInAsync(s.TenantId, Manager, s.A);
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await MoveAsync(salesperson, s.A, new { userId = s.Second, direction = "up" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await MoveAsync(salesperson, s.A, new { userId = s.Second, direction = "up", passingUserId = s.First })).StatusCode);
         Assert.Equal([s.First, s.Second], await OrderAsync(s.TenantId, s.A));
 
-        var moved = await MoveAsync(manager, s.A, new { userId = s.Second, direction = "up" });
+        var moved = await MoveAsync(manager, s.A, new { userId = s.Second, direction = "up", passingUserId = s.First });
         Assert.Equal(HttpStatusCode.OK, moved.StatusCode);
         var answer = JsonDocument.Parse(await moved.Content.ReadAsStringAsync()).RootElement;
         Assert.Equal([s.Second, s.First], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
@@ -56,7 +56,7 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         var other = await StoreAsync("ShowroomMoveOtherDealer");
 
         foreach (var store in new[] { s.A, other.A, Guid.NewGuid() })
-            await ProblemAsync(await MoveAsync(user, store, new { userId = s.Second, direction = "up" }), HttpStatusCode.NotFound, "not-found",
+            await ProblemAsync(await MoveAsync(user, store, new { userId = s.Second, direction = "up", passingUserId = s.First }), HttpStatusCode.NotFound, "not-found",
                 "The rooftop was not found.");
         Assert.Equal([s.First, s.Second], await OrderAsync(s.TenantId, s.A));
         Assert.Equal([other.First, other.Second], await OrderAsync(other.TenantId, other.A));
@@ -68,13 +68,13 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         var s = await StoreAsync("ShowroomMoveNonMember");
         var manager = await SignInAsync(s.TenantId, Manager, s.A);
 
-        await ProblemAsync(await MoveAsync(manager, s.A, new { userId = manager.UserId, direction = "up" }), HttpStatusCode.NotFound, "not-found",
+        await ProblemAsync(await MoveAsync(manager, s.A, new { userId = manager.UserId, direction = "up", passingUserId = s.Second }), HttpStatusCode.NotFound, "not-found",
             "No such member of the up queue.");
         Assert.Equal([s.First, s.Second], await OrderAsync(s.TenantId, s.A));
     }
 
     [Fact]
-    public async Task Move_with_a_bad_direction_or_no_user_is_400()
+    public async Task Move_with_a_bad_direction_no_user_no_neighbour_or_a_bad_body_is_400()
     {
         var s = await StoreAsync("ShowroomMoveInvalid");
         var manager = await SignInAsync(s.TenantId, Manager, s.A);
@@ -82,12 +82,26 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         // Exactly "up" or "down": a parsed enum would read "up,down" as Down and "1" as Down.
         foreach (var direction in new[] { null, "", "sideways", "Up", "up,down", "1" })
         {
-            var problem = await ProblemAsync(await MoveAsync(manager, s.A, new { userId = s.First, direction }), HttpStatusCode.BadRequest, "validation-failed");
+            var problem = await ProblemAsync(await MoveAsync(manager, s.A, new { userId = s.First, direction, passingUserId = s.Second }), HttpStatusCode.BadRequest, "validation-failed");
             Assert.Equal("Must be up or down.", problem.GetProperty("errors").GetProperty("direction").GetString());
         }
 
-        var noUser = await ProblemAsync(await MoveAsync(manager, s.A, new { direction = "down" }), HttpStatusCode.BadRequest, "validation-failed");
+        var noUser = await ProblemAsync(await MoveAsync(manager, s.A, new { direction = "down", passingUserId = s.Second }), HttpStatusCode.BadRequest, "validation-failed");
         Assert.Equal("Required.", noUser.GetProperty("errors").GetProperty("userId").GetString());
+        var noNeighbour = await ProblemAsync(await MoveAsync(manager, s.A, new { userId = s.First, direction = "down" }), HttpStatusCode.BadRequest, "validation-failed");
+        Assert.Equal("Required.", noNeighbour.GetProperty("errors").GetProperty("passingUserId").GetString());
+        // Bodies the framework cannot read (Task 1 review, m3), and an empty object.
+        foreach (var body in new[]
+                 {
+                     "", "null", "{}",
+                     $$"""{ "userId": "x", "direction": "down", "passingUserId": "{{s.Second}}" }""",
+                     $$"""{ "userId": "{{s.First}}", "direction": "down", "passingUserId": "x" }""",
+                 })
+        {
+            using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+            await ProblemAsync(await manager.Client.PostAsync($"/api/showroom/{s.A}/up-queue/move", content), HttpStatusCode.BadRequest, "validation-failed");
+        }
+
         Assert.Equal([s.First, s.Second], await OrderAsync(s.TenantId, s.A));
         await using var db = TenantScope.Create(Sql, s.TenantId);
         Assert.False(await db.Set<OutboxMessage>().AnyAsync(m => m.RoutingKey == "crm.upqueue.changed"));

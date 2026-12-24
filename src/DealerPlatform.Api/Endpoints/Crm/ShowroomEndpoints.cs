@@ -17,8 +17,9 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <item><c>POST …/up-queue/join|leave|away|back</c> (<c>lead.write</c> at the rooftop) act on the caller; <c>POST …/up-queue/reorder
 /// {userIds}</c> (<c>lead.assign</c>) must list exactly the current members (400 otherwise). Each answers 200 with the queue; 409 for a
 /// join by a member or a leave/away/back by a non-member. <c>DELETE …/up-queue/{userId}</c> (<c>lead.assign</c>): a manager removes a
-/// member (404 for a non-member). <c>POST …/up-queue/move {userId, direction: "up" | "down"}</c> (<c>lead.assign</c>) swaps a member with
-/// the neighbour in the queue as it is now; past either end nothing changes; 200 with the queue, 404 for a non-member.</item>
+/// member (404 for a non-member). <c>POST …/up-queue/move {userId, direction: "up" | "down", passingUserId}</c> (<c>lead.assign</c>) moves
+/// a member past <c>passingUserId</c>, the neighbour the screen showed in that direction: 200 with the queue; 409 <c>conflict</c> with nothing
+/// changed when that person is not the neighbour there now; 404 for a non-member <c>userId</c>.</item>
 /// <item><c>POST /api/showroom/visits {rooftopId, customerId?|newCustomer{firstName,lastName,phone?,email?}, upType, salespersonId?,
 /// opportunityId?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId}</c>; 409
 /// <c>no-salesperson-available</c>. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
@@ -47,7 +48,7 @@ public static class ShowroomEndpoints
 
     public sealed record ReorderRequest(IReadOnlyList<Guid>? UserIds);
 
-    public sealed record MoveRequest(Guid? UserId, string? Direction);
+    public sealed record MoveRequest(Guid? UserId, string? Direction, Guid? PassingUserId);
 
     public static IEndpointRouteBuilder MapShowroomEndpoints(this IEndpointRouteBuilder app)
     {
@@ -96,7 +97,10 @@ public static class ShowroomEndpoints
         return await AnswerQueueAsync(await queue.ReorderAsync(rooftop, userIds, ct), queue, rooftop, ct);
     }
 
-    /// <summary>A manager moves a member one place; a non-member is 404. The direction is exactly <c>up</c> or <c>down</c>.</summary>
+    /// <summary>
+    /// A manager moves a member one place, past the named neighbour; a non-member is 404, someone who is not the neighbour now is 409. The
+    /// direction is exactly <c>up</c> or <c>down</c>.
+    /// </summary>
     private static async Task<IResult> MoveAsync(Guid rooftop, MoveRequest body, UpQueueService queue, IRooftopScope scope, CancellationToken ct)
     {
         if (!scope.AllowedRooftops("lead.assign").Contains(rooftop))
@@ -112,9 +116,11 @@ public static class ShowroomEndpoints
         };
         if (direction is null)
             errors["direction"] = "Must be up or down.";
+        if (body.PassingUserId is null)
+            errors["passingUserId"] = "Required.";
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
-        return await AnswerMemberAsync(await queue.MoveAsync(rooftop, body.UserId!.Value, direction!.Value, ct), queue, rooftop, ct);
+        return await AnswerMemberAsync(await queue.MoveAsync(rooftop, body.UserId!.Value, direction!.Value, body.PassingUserId!.Value, ct), queue, rooftop, ct);
     }
 
     /// <summary>A manager removes a member (for example one disabled or no longer holding lead.write); a non-member is 404.</summary>
@@ -221,6 +227,7 @@ public static class ShowroomEndpoints
         ShowroomOutcome.VisitAlreadyEnded => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.VisitAlreadyEnded, "The visit has already ended."),
         ShowroomOutcome.AlreadyInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are already in the up queue."),
         ShowroomOutcome.NotInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are not in the up queue."),
+        ShowroomOutcome.QueueChanged => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The queue changed."),
         _ => throw new InvalidOperationException($"No answer for {result.Outcome}."),
     };
 }
