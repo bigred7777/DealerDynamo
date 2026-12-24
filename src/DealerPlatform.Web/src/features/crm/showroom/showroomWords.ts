@@ -1,10 +1,12 @@
+/** "1 minute", "3 minutes". */
+const count = (n: number, unit: string) => `${String(n)} ${unit}${n === 1 ? "" : "s"}`;
+
 /**
  * The Showroom page's words (CRM showroom design 5.2), in the dealer's voice: "store", never "rooftop"; no em dashes; dates come from
- * `crmTime.ts`. Names here are the store's own people, never a customer's.
+ * `crmTime.ts`. The queue's names are the store's own people; a customer's name comes in only from the row it is shown on.
  */
 export const showroomWords = {
   title: "Showroom",
-  board: "In the showroom now",
   queue: {
     heading: "Up queue",
     list: "Up queue, in order",
@@ -53,5 +55,70 @@ export const showroomWords = {
     body: "They can join again themselves.",
     cancel: "Cancel",
     remove: "Remove",
+  },
+  /** What both lists of visits say. */
+  visits: {
+    count: (n: number) => `(${String(n)})`,
+    tryAgain: "Try again",
+    namesDetail: "Try again in a few minutes.",
+    upType: { Fresh: "Fresh", BeBack: "Be-back", Appointment: "Appointment" },
+    withPerson: (name: string) => `With ${name}`,
+    withNobody: "No salesperson",
+    nameUnavailable: "Name unavailable",
+  },
+  open: {
+    heading: "In the showroom now",
+    list: "In the showroom now, longest first",
+    loading: "Loading who is in the showroom",
+    failed: "Who is in the showroom could not be loaded",
+    namesTitle: "The names of the people in the showroom cannot be read right now.",
+    outOfDate: "Who is in the showroom could not be read again. It may have changed.",
+    empty: "Nobody is in the showroom.",
+    more: "Only the 200 most recent open visits are shown.",
+    end: "End visit",
+    endOf: (customer: string) => `End visit: ${customer}`,
+  },
+  left: {
+    heading: (day: string) => `Left on ${day}`,
+    list: (day: string) => `Left on ${day}, newest first`,
+    means: "Visits that began on this day and have ended.",
+    day: "Day",
+    future: "Choose a day up to today.",
+    loading: "Loading the visits",
+    failed: "The visits of this day could not be loaded",
+    namesTitle: "The names on this list cannot be read right now.",
+    outOfDate: "The visits of this day could not be read again. They may have changed.",
+    empty: "No visits from this day have ended.",
+    noZoneHeading: "Earlier visits",
+    noZone: "This store has no time zone set, so the list of earlier visits cannot be worked out. DealerDynamo sets it: contact DealerDynamo support.",
+  },
+  time: {
+    lessThanMinute: "less than a minute",
+    minutes: (n: number) => count(n, "minute"),
+    hours: (n: number) => count(n, "hour"),
+    sinceYesterday: "since yesterday",
+    since: (day: string) => `since ${day}`,
+    range: (from: string, to: string) => `${from} to ${to}`,
+  },
+  endDialog: {
+    title: "End visit",
+    who: (customer: string, salesperson: string | undefined) => (salesperson === undefined ? `${customer}, with no salesperson.` : `${customer}, with ${salesperson}.`),
+    quick: "Quick choices",
+    quickOutcomes: ["Sold", "Left a deposit", "Will come back", "Left without buying", "Went to finance"],
+    outcome: "Outcome",
+    outcomeMissing: "Say how the visit ended.",
+    outcomeTooLong: "Shorten the outcome: at most 200 characters.",
+    cancel: "Cancel",
+    save: "End visit",
+    saved: "Visit ended.",
+    savedOnDay: (day: string) => `Visit ended. It is listed under ${day}, the day it began.`,
+    alreadyEnded: "Someone already ended this visit.",
+    hasEnded: "The visit has ended.",
+    hasEndedNext: "We could not tell whether your outcome was the one saved.",
+    unclear: "We could not tell whether the visit was ended.",
+    unclearNext: "The list was read again and still shows it.",
+    unclearNotListed: "The list was read again. Check it before you try again.",
+    unclearNotRead: "We could not read the list again. Check your connection before you try again.",
+    notEnded: "The visit was not ended.",
   },
 } as const;

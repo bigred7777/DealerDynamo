@@ -9,6 +9,11 @@ import { problemResponse } from "../handlers";
  * hold it, then the queue's own rules. Joining goes to the bottom; leaving closes the gap; away keeps the place; back restores the status
  * the open visits say; a move swaps two people only while `passingUserId` is still the neighbour that way; every change answers the whole
  * queue. The whole-order operation (`reorderUpQueue`) has no handler: no screen uses it. Made-up people only.
+ *
+ * And its visits (Task 5), as `ShowroomService` answers them: the open ones whatever day they arrived, the newest 200, oldest first; a
+ * store day's board by ARRIVAL, ended or not, newest first, 409 at a store with no time zone; ending a visit once, which frees its
+ * salesperson only while they are with a customer and have no other open visit there. The store's day is worked out here with `Intl`, not
+ * with the app's own `crmTime.ts`.
  */
 type Schemas = components["schemas"];
 type MeRooftop = Schemas["MeRooftop"];
@@ -34,6 +39,8 @@ export interface ShowroomFailure {
   status: number;
   slug: string;
   title?: string;
+  /** Field messages, for a 400. */
+  errors?: Record<string, string[]>;
   /** How many requests it answers. */
   times: number;
   /** Does the work first, then answers the failure (the answer was lost after the commit). */
@@ -48,11 +55,15 @@ export interface ShowroomState {
   /** Each store's visits, by store id (lower-case). One with no `departedAt` is open: its salesperson is with a customer. */
   visits: Record<string, BoardVisit[]>;
   failing: ShowroomFailure[];
+  /** The server's time (ISO), for what "today" is and when a visit ends. */
+  clock: string;
 }
 
 export interface ShowroomRequest {
   method: string;
   path: string;
+  /** The query, when there is one. */
+  query?: Record<string, string> | undefined;
   body: unknown;
 }
 
@@ -72,8 +83,45 @@ export function emptyShowroom(): ShowroomState {
     },
     visits: {},
     failing: [],
+    clock: "2026-12-18T15:00:00Z",
   };
 }
+
+const visitors = ["Jordan Sample", "Taylor Mock", "Drew Sample", "Sam Placeholder", "Jamie Example", "Robin Test"];
+
+/** Visit number `n`: open, Fresh, with Riley Example, arrived at 9:25 AM Eastern on 18 Dec 2026 unless said otherwise. */
+export function visitOf(n: number, over: Partial<BoardVisit> = {}): BoardVisit {
+  return {
+    id: id("f6", n),
+    customerId: id("c", 600 + n),
+    customerName: visitors[(n - 1) % visitors.length] ?? null,
+    opportunityId: id("0", 600 + n),
+    salespersonId: showroomPeople.riley,
+    salespersonName: "Riley Example",
+    upType: "Fresh",
+    arrivedAt: "2026-12-18T14:25:00Z",
+    departedAt: null,
+    outcome: null,
+    ...over,
+  };
+}
+
+/** How many open visits the server answers at most (`ShowroomService.MaxOpenVisits`). */
+export const maxOpenVisits = 200;
+
+/** The calendar day ("yyyy-MM-dd") of `instant` in `zone`; undefined for no zone or one nobody knows. */
+function dayIn(zone: string, instant: string): string | undefined {
+  if (zone.trim() === "") return undefined;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(instant));
+    const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  } catch {
+    return undefined;
+  }
+}
+
+const newestFirst = (a: BoardVisit, b: BoardVisit) => Date.parse(b.arrivedAt) - Date.parse(a.arrivedAt) || (a.id < b.id ? 1 : -1);
 
 /** A queue of these people in order, each Available unless said otherwise. */
 export function queueOf(...members: (string | [userId: string, status: QueueMember["status"]])[]): QueueMember[] {
@@ -136,34 +184,47 @@ export function showroomHandlers(
 ): HttpHandler[] {
   const base = "/api/showroom/:rooftop/up-queue";
 
-  /** The route's checks in the server's order, then `change` on the store's queue; a Response from it is a refusal. */
-  const answer = async (
+  const refused403 = () => problemResponse(403, "forbidden", "Access denied.");
+  const noStore = () => problemResponse(404, "not-found", "The rooftop was not found.");
+
+  /** Notes the request, then: a failure asked for, 403 for a permission held nowhere, else `work` (a failure `afterCommit` comes after it). */
+  const handle = async (request: Request, permission: string, work: (body: Record<string, unknown>) => Response): Promise<Response> => {
+    const raw = request.method === "GET" ? "" : await request.clone().text();
+    const body: unknown = raw === "" ? undefined : JSON.parse(raw);
+    const { pathname: path, searchParams } = new URL(request.url);
+    requests.push({ method: request.method, path, query: searchParams.size === 0 ? undefined : Object.fromEntries(searchParams), body });
+    await options.hold(request);
+    const failure = state.failing.find((f) => f.times > 0 && f.method === request.method && path.endsWith(f.path));
+    if (failure !== undefined) failure.times -= 1;
+    const failed = () => failure?.status === 0 ? HttpResponse.error() : problemResponse(failure?.status ?? 500, failure?.slug ?? "server-error", failure?.title ?? "Refused.", failure?.errors === undefined ? {} : { errors: failure.errors });
+    if (failure !== undefined && failure.afterCommit !== true) return failed();
+    if (!options.stores().some((s) => s.permissions.includes(permission))) return refused403();
+    const answered = work(typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {});
+    return failure !== undefined && answered.ok ? failed() : answered;
+  };
+  /** The caller's store `storeId`, if they hold `permission` there. */
+  const storeWith = (storeId: string, permission: string) => options.stores().find((s) => same(s.rooftopId, storeId) && s.permissions.includes(permission));
+
+  /** A queue route: 404 for a store outside the permission, then `change` on the store's queue; a Response from it is a refusal. */
+  const answer = (
     request: Request,
     storeId: string,
     permission: string,
     change?: (queue: QueueMember[], body: Record<string, unknown>) => QueueMember[] | Response,
-  ): Promise<Response> => {
-    const raw = request.method === "GET" ? "" : await request.clone().text();
-    const body: unknown = raw === "" ? undefined : JSON.parse(raw);
-    const path = new URL(request.url).pathname;
-    requests.push({ method: request.method, path, body });
-    await options.hold(request);
-    const failure = state.failing.find((f) => f.times > 0 && f.method === request.method && path.endsWith(f.path));
-    if (failure !== undefined) failure.times -= 1;
-    const failed = () => failure?.status === 0 ? HttpResponse.error() : problemResponse(failure?.status ?? 500, failure?.slug ?? "server-error", failure?.title ?? "Refused.");
-    if (failure !== undefined && failure.afterCommit !== true) return failed();
-    if (!options.stores().some((s) => s.permissions.includes(permission))) return problemResponse(403, "forbidden", "Access denied.");
-    const store = options.stores().find((s) => same(s.rooftopId, storeId));
-    if (store === undefined || !store.permissions.includes(permission)) return problemResponse(404, "not-found", "The rooftop was not found.");
-    const key = storeId.toLowerCase();
-    if (change !== undefined) {
-      const next = change([...(state.queues[key] ?? [])], typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {});
-      if (next instanceof Response) return next;
-      state.queues[key] = next;
-    }
-    return failure !== undefined ? failed() : HttpResponse.json(queueAnswer(state, storeId));
-  };
+  ): Promise<Response> =>
+    handle(request, permission, (body) => {
+      if (storeWith(storeId, permission) === undefined) return noStore();
+      const key = storeId.toLowerCase();
+      if (change !== undefined) {
+        const next = change([...(state.queues[key] ?? [])], body);
+        if (next instanceof Response) return next;
+        state.queues[key] = next;
+      }
+      return HttpResponse.json(queueAnswer(state, storeId));
+    });
 
+  const invalid = (errors: Record<string, string[]>) => problemResponse(400, "validation-failed", "One or more validation errors occurred.", { errors });
+  const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
   const conflict = (title: string) => problemResponse(409, "conflict", title);
   const noMember = () => problemResponse(404, "not-found", "No such member of the up queue.");
   /** `WithCustomer` while they have an open visit at the store, else `Available`. */
@@ -199,7 +260,7 @@ export function showroomHandlers(
         if (userId === undefined || !uuid.test(userId)) errors["userId"] = ["Required."];
         if (direction !== "up" && direction !== "down") errors["direction"] = ["Must be up or down."];
         if (passing === undefined || !uuid.test(passing)) errors["passingUserId"] = ["Required."];
-        if (Object.keys(errors).length > 0) return problemResponse(400, "validation-failed", "One or more validation errors occurred.", { errors });
+        if (Object.keys(errors).length > 0) return invalid(errors);
         const from = queue.findIndex((m) => same(m.userId, userId ?? ""));
         const member = queue[from];
         if (member === undefined) return noMember();
@@ -215,6 +276,46 @@ export function showroomHandlers(
       answer(info.request, storeOf(info), "lead.assign", (queue) => {
         const left = queue.filter((m) => !same(m.userId, String(info.params["userId"])));
         return left.length === queue.length ? noMember() : left;
+      }),
+    ),
+    http.get("/api/showroom/:rooftop/open-visits", (info) =>
+      handle(info.request, "lead.read", () => {
+        const storeId = storeOf(info);
+        if (storeWith(storeId, "lead.read") === undefined) return noStore();
+        const open = (state.visits[storeId.toLowerCase()] ?? []).filter((v) => v.departedAt === null).sort(newestFirst);
+        return HttpResponse.json({ visits: open.slice(0, maxOpenVisits).reverse(), more: open.length > maxOpenVisits });
+      }),
+    ),
+    http.get("/api/showroom/:rooftop/board", (info) =>
+      handle(info.request, "lead.read", () => {
+        const store = storeWith(storeOf(info), "lead.read");
+        if (store === undefined) return noStore();
+        const asked = new URL(info.request.url).searchParams.get("date") ?? undefined;
+        if (asked !== undefined && (!isDay(asked) || asked < "1900-01-01" || asked > "9998-12-31")) return invalid({ date: ["Must be a date (yyyy-MM-dd) from 1900-01-01 to 9998-12-31."] });
+        const today = dayIn(store.timeZone, state.clock);
+        if (today === undefined) return problemResponse(409, "no-time-zone", "The store has no time zone.");
+        const visits = (state.visits[store.rooftopId.toLowerCase()] ?? []).filter((v) => dayIn(store.timeZone, v.arrivedAt) === (asked ?? today));
+        return HttpResponse.json(visits.sort(newestFirst));
+      }),
+    ),
+    http.post("/api/showroom/visits/:visitId/depart", (info) =>
+      handle(info.request, "lead.write", (body) => {
+        const outcome = (text(body["outcome"]) ?? "").trim();
+        if (outcome === "" || outcome.length > 200) return invalid({ outcome: ["Required, at most 200 characters."] });
+        const visitId = String(info.params["visitId"]);
+        const [key, visits] = Object.entries(state.visits).find(([, all]) => all.some((v) => same(v.id, visitId))) ?? [];
+        const visit = visits?.find((v) => same(v.id, visitId));
+        if (key === undefined || visits === undefined || visit === undefined || storeWith(key, "lead.write") === undefined) {
+          return problemResponse(404, "not-found", "The visit was not found.");
+        }
+        if (visit.departedAt !== null) return problemResponse(409, "visit-already-ended", "The visit has already ended.");
+        const departedAt = Date.parse(state.clock) < Date.parse(visit.arrivedAt) ? visit.arrivedAt : state.clock;
+        state.visits[key] = visits.map((v) => (v === visit ? { ...v, departedAt, outcome } : v));
+        const { salespersonId } = visit;
+        if (salespersonId !== null && statusNow(key, salespersonId) === "Available") {
+          state.queues[key] = (state.queues[key] ?? []).map((m) => (same(m.userId, salespersonId) && m.status === "WithCustomer" ? { ...m, status: "Available" } : m));
+        }
+        return HttpResponse.json({ visitId: visit.id });
       }),
     ),
   ];

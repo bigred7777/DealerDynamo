@@ -123,7 +123,7 @@ describe("Showroom: the queue", () => {
     expect(rowOf("Dana Example")).toHaveTextContent("Dana Example (you)");
     expect(rowOf("Riley Example")).toHaveTextContent("With a customer");
     expect(screen.getByText("Next up: Morgan Example")).toBeInTheDocument();
-    // The store and its day; no time is shown yet, so no line about time zones (ruling Q4).
+    // The store and its day; the viewer is in the store's own zone, so no line about time zones.
     expect(screen.getByText("Example Motors, 18 Dec 2026")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "In the showroom now" })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/00000000-|rooftop/i);
@@ -135,11 +135,13 @@ describe("Showroom: the queue", () => {
     const app = openShowroom(queueOf(p.riley), { now: () => new Date("2026-12-19T06:00:00Z"), viewerZone: "America/Los_Angeles" });
     await list();
     expect(screen.getByText("Example Motors, 19 Dec 2026")).toBeInTheDocument();
+    expect(screen.getByText("Times are in Eastern Time, the store's time zone.")).toBeInTheDocument();
     app.unmount();
     openShowroom(queueOf(p.riley), { stores: [crmStore({ ...exampleStore, timeZone: "" })] });
     await list();
     expect(within(screen.getByRole("main")).getByText("Example Motors")).toBeInTheDocument();
-    expect(screen.queryByText(/Dec 2026|Times are in/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Dec 2026/)).not.toBeInTheDocument();
+    expect(screen.getByText("This store has no time zone set. Times are in your own time zone.")).toBeInTheDocument();
     await noAxeViolations();
   });
 

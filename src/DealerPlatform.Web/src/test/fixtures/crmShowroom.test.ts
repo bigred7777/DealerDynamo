@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { api, readApi } from "../../api/client";
 import { server } from "../server";
 import { crmStore, crmStoreIds, fakeCrmServer, managerCodes, salespersonCodes, type FakeCrmOptions } from "./crm";
-import { queueOf, showroomPeople as p, walkIn } from "./crmShowroom";
+import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, walkIn } from "./crmShowroom";
 
 /** The up queue's fake answers as the server does (`ShowroomEndpoints`, `UpQueueService`), asked through the app's own client. */
 const harbor = crmStoreIds.harbor;
@@ -128,5 +128,93 @@ describe("the showroom fixture", () => {
     expect(given.queues[harbor]).toHaveLength(1);
     start();
     expect((await read()).data).toEqual([]);
+  });
+
+  const open = (store = harbor) => readApi.GET("/api/showroom/{rooftop}/open-visits", at(store));
+  const board = (date?: string, store = harbor) =>
+    readApi.GET("/api/showroom/{rooftop}/board", { params: { path: { rooftop: store }, ...(date === undefined ? {} : { query: { date } }) } });
+  const end = (id: string, outcome: string) => api.POST("/api/showroom/visits/{id}/depart", { params: { path: { id } }, body: { outcome } });
+  const ids = (visits: { id: string }[] | undefined) => visits?.map((v) => v.id);
+  const [one, two, three] = [visitOf(1), visitOf(2), visitOf(3)];
+  const statusOf = (fake: ReturnType<typeof start>, userId: string) => fake.state.showroom.queues[harbor]?.find((m) => m.userId === userId)?.status;
+
+  it("Open_visits_are_of_any_day_and_oldest_first_without_the_ended", async () => {
+    const yesterday = visitOf(4, { arrivedAt: "2026-12-17T20:00:00Z" });
+    const later = visitOf(5, { arrivedAt: "2026-12-18T14:50:00Z" });
+    start({ showroom: { visits: { [harbor]: [later, one, visitOf(6, { departedAt: "2026-12-18T14:59:00Z", outcome: "Sold" }), yesterday], [bay]: [two] } } });
+    const { data } = await open();
+    expect(ids(data?.visits)).toEqual([yesterday.id, one.id, later.id]);
+    expect(data?.more).toBe(false);
+  });
+
+  it("Open_visits_past_the_cap_leave_out_the_oldest", async () => {
+    const many = Array.from({ length: maxOpenVisits + 1 }, (_, i) => visitOf(i + 1, { arrivedAt: new Date(Date.UTC(2026, 11, 18, 10, i)).toISOString() }));
+    start({ showroom: { visits: { [harbor]: many } } });
+    const { data } = await open();
+    expect(data?.more).toBe(true);
+    expect(ids(data?.visits)).toEqual(ids(many.slice(1)));
+  });
+
+  it("The_board_is_by_the_day_of_arrival_on_the_store_s_clock_newest_first", async () => {
+    // 11:50 PM on the 17th in New York, left after midnight; and 12:05 AM on the 18th.
+    const late = visitOf(7, { arrivedAt: "2026-12-18T04:50:00Z", departedAt: "2026-12-18T05:10:00Z", outcome: "Sold" });
+    const early = visitOf(8, { arrivedAt: "2026-12-18T05:05:00Z" });
+    const fake = start({ showroom: { visits: { [harbor]: [late, early, one] } } });
+    expect(ids((await board("2026-12-17")).data)).toEqual([late.id]);
+    expect(ids((await board("2026-12-18")).data)).toEqual([one.id, early.id]);
+    expect(ids((await board()).data)).toEqual([one.id, early.id]);
+    fake.state.showroom.clock = "2026-12-19T06:00:00Z";
+    expect((await board()).data).toEqual([]);
+  });
+
+  it("The_board_refuses_a_bad_day_and_a_store_with_no_known_time_zone", async () => {
+    const fake = start();
+    for (const day of ["18 Dec", "2026-02-30", "0202-12-18"]) expect(refusal(await board(day))).toEqual([400, "validation-failed"]);
+    for (const timeZone of ["", "Nowhere/Known"]) {
+      fake.state.stores = [{ ...manager, timeZone }];
+      expect(refusal(await board("2026-12-18"))).toEqual([409, "no-time-zone"]);
+      expect((await open()).response.status).toBe(200);
+    }
+  });
+
+  it("Ending_a_visit_needs_an_outcome_of_1_to_200_characters_and_happens_once", async () => {
+    const fake = start({ showroom: { visits: { [harbor]: [one] } } });
+    for (const outcome of ["", "   ", "x".repeat(201)]) expect(refusal(await end(one.id, outcome))).toEqual([400, "validation-failed"]);
+    expect((await end(one.id, "  Sold ")).data).toEqual({ visitId: one.id });
+    expect(fake.state.showroom.visits[harbor]).toEqual([{ ...one, departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" }]);
+    expect(refusal(await end(one.id, "Will come back"))).toEqual([409, "visit-already-ended"]);
+    expect(fake.state.showroom.visits[harbor]?.[0]?.outcome).toBe("Sold");
+    expect(refusal(await end(two.id, "Sold"))).toEqual([404, "not-found"]);
+  });
+
+  it("A_visit_never_ends_before_it_began", async () => {
+    const fake = start({ showroom: { visits: { [harbor]: [one] }, clock: "2026-12-18T14:00:00Z" } });
+    await end(one.id, "Sold");
+    expect(fake.state.showroom.visits[harbor]?.[0]?.departedAt).toBe(one.arrivedAt);
+  });
+
+  it("Ending_frees_a_salesperson_with_a_customer_only_after_their_last_visit_and_keeps_their_place", async () => {
+    const fake = start({ showroom: { queues: { [harbor]: queueOf([p.riley, "WithCustomer"], p.morgan) }, visits: { [harbor]: [one, two] } } });
+    await end(one.id, "Sold");
+    expect(statusOf(fake, p.riley)).toBe("WithCustomer");
+    await end(two.id, "Sold");
+    expect(fake.state.showroom.queues[harbor]).toEqual(queueOf(p.riley, p.morgan));
+  });
+
+  it("Ending_leaves_someone_away_or_not_in_the_queue_alone", async () => {
+    const theirs = { salespersonId: p.morgan };
+    const fake = start({ showroom: { queues: { [harbor]: queueOf([p.riley, "Away"]) }, visits: { [harbor]: [one, { ...three, ...theirs }] } } });
+    await end(one.id, "Sold");
+    await end(three.id, "Sold");
+    expect(fake.state.showroom.queues[harbor]).toEqual(queueOf([p.riley, "Away"]));
+  });
+
+  it("Visits_follow_the_permission_and_the_store_too", async () => {
+    const fake = start({ showroom: { visits: { [bay]: [two] } } });
+    expect(refusal(await open(bay))).toEqual([404, "not-found"]);
+    expect(refusal(await board("2026-12-18", bay))).toEqual([404, "not-found"]);
+    expect(refusal(await end(two.id, "Sold"))).toEqual([404, "not-found"]);
+    fake.state.stores = [{ ...manager, permissions: ["customer.read"] }];
+    for (const answer of [await open(), await board(), await end(two.id, "Sold")]) expect(refusal(answer)).toEqual([403, "forbidden"]);
   });
 });

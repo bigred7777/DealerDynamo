@@ -24,6 +24,8 @@ export const crmKeys = {
   upQueue: (storeId: string) => [...root, "upQueue", id(storeId)] as const,
   openVisits: (storeId: string) => [...root, "openVisits", id(storeId)] as const,
   showroomBoard: (storeId: string, day: string) => [...root, "showroomBoard", id(storeId), day] as const,
+  /** Every day of a store's visits: a visit left open overnight is on an earlier day's list, so ending one can change any of them. */
+  showroomBoards: (storeId: string) => [...root, "showroomBoard", id(storeId)] as const,
   dashboard: (storeId: string, from: string, to: string) => [...root, "dashboard", id(storeId), from, to] as const,
   /** Prefixes, for re-reading every query of a kind (live updates, `useCrmLive`): a store's lead lists, every lead, task and appointment list. */
   leadLists: (storeId: string) => [...root, "leads", id(storeId)] as const,

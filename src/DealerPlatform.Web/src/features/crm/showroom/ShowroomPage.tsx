@@ -1,15 +1,22 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
-import { formatDay, storeToday } from "../crmTime";
-import type { UpQueueEntry } from "../crmTypes";
+import { formatDay, storeDayAndTime, storeToday } from "../crmTime";
+import type { BoardVisit, UpQueueEntry } from "../crmTypes";
 import { crmWords } from "../crmWords";
+import { EndVisitDialog } from "./EndVisitDialog";
+import { LeftOnDay } from "./LeftOnDay";
+import { OpenVisits } from "./OpenVisits";
 import { focusTarget, type QueuePlace } from "./queueFocus";
 import { useQueueChange, type QueueChange } from "./queueWrites";
 import { RemoveFromQueueDialog } from "./RemoveFromQueueDialog";
-import { useUpQueue } from "./showroomQueries";
+import { arrivalDay, dayShown, dayToKeep } from "./showroomDay";
+import { useAccessCheck, useOpenVisits, useUpQueue } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { UpQueuePanel, type QueueNotice } from "./UpQueuePanel";
+import { useTickingNow } from "./useTickingNow";
+import { visitTarget } from "./visitFocus";
+import { useEndVisit } from "./visitWrites";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords;
@@ -37,14 +44,32 @@ function doneWords(change: QueueChange, queue: UpQueueEntry[], myId: string): st
 }
 
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
-function Floor({ storeId }: { storeId: string }) {
-  const { me } = useCrmArea();
-  const queue = useUpQueue(storeId);
+function Floor({ storeId, now }: { storeId: string; now: Date }) {
+  const { me, storeZone, storeHasZone, showroomDay } = useCrmArea();
+  const onReadFailure = useAccessCheck();
+  const queue = useUpQueue(storeId, onReadFailure);
+  const open = useOpenVisits(storeId, onReadFailure);
   const changes = useQueueChange(storeId);
   const [notice, setNotice] = useState<QueueNotice | undefined>(undefined);
   const [removing, setRemoving] = useState<{ member: UpQueueEntry; place: QueuePlace } | undefined>(undefined);
   const panelRef = useRef<HTMLElement>(null);
-  const boardId = useId();
+
+  // The day of "Left on": the store's today until another is chosen; kept in the area's memory with the store.
+  const today = storeToday(now, storeZone);
+  const [chosenDay, setChosenDay] = useState(() => arrivalDay(showroomDay.read(), storeId));
+  const day = dayShown(chosenDay, today);
+  useEffect(() => {
+    showroomDay.keep({ storeId, filters: { day: chosenDay } });
+  }, [chosenDay, showroomDay, storeId]);
+
+  const ending = useEndVisit(storeId);
+  const [endingVisit, setEndingVisit] = useState<{ visit: BoardVisit; index: number } | undefined>(undefined);
+  const openRef = useRef<HTMLElement>(null);
+  /** An ended visit is listed under the day it began, which need not be the day on screen. */
+  const savedWords = (visit: BoardVisit) => {
+    const began = storeHasZone ? storeDayAndTime(visit.arrivedAt, storeZone)?.day : undefined;
+    return began === undefined || began === day ? words.endDialog.saved : words.endDialog.savedOnDay(formatDay(began));
+  };
 
   const change = async (next: QueueChange) => {
     // Emptied first, so the same words are heard again.
@@ -71,12 +96,43 @@ function Floor({ storeId }: { storeId: string }) {
         }}
         panelRef={panelRef}
       />
-      {/* CRM showroom Task 5 fills this. */}
-      <section aria-labelledby={boardId} className={styles.panel}>
-        <h2 id={boardId} className={styles.heading}>
-          {words.board}
-        </h2>
-      </section>
+      <div className={styles.visits}>
+        <OpenVisits
+          storeId={storeId}
+          query={open}
+          now={now}
+          partRef={openRef}
+          onEnd={(visit, index) => {
+            setEndingVisit({ visit, index });
+          }}
+        />
+        <LeftOnDay
+          storeId={storeId}
+          day={day}
+          today={today}
+          onReadFailure={onReadFailure}
+          onDay={(next) => {
+            setChosenDay(dayToKeep(next, today));
+          }}
+        />
+      </div>
+      {endingVisit !== undefined && (
+        <EndVisitDialog
+          storeId={storeId}
+          visit={endingVisit.visit}
+          open={open}
+          ending={ending}
+          savedWords={savedWords(endingVisit.visit)}
+          onClose={() => {
+            setEndingVisit(undefined);
+          }}
+          returnFocusTo={(saved) =>
+            openRef.current === null
+              ? null
+              : visitTarget(openRef.current, saved ? { row: undefined, control: undefined } : { row: { id: endingVisit.visit.id, index: endingVisit.index }, control: "end" })
+          }
+        />
+      )}
       {removing !== undefined && (
         <RemoveFromQueueDialog
           storeId={storeId}
@@ -95,17 +151,18 @@ function Floor({ storeId }: { storeId: string }) {
 
 /**
  * The Showroom page (CRM showroom design 5.1 and 5.2, `/crm/showroom`, `lead.read` at the selected store): the up queue beside who is in
- * the showroom. It follows the store selector. The header names the store and its day; a store with no time zone has no day.
+ * the showroom and who left on a day. It follows the store selector. The header names the store and its day; a store with no time zone has
+ * no day. The whole page goes by one reading of the clock, which moves on while it is open.
  */
 export function ShowroomPage() {
-  const { store, storeZone, storeHasZone, now } = useCrmArea();
+  const { store, storeZone, storeHasZone, now: clock } = useCrmArea();
+  const now = useTickingNow(clock);
   return (
     <div className={styles.page}>
-      {/* No time is shown yet, so no line says whose time zone it would be in: Task 5 turns it on with the arrival times. */}
-      <CrmPageHeader title={words.title} showZoneLine={false}>
-        <p className={styles.subline}>{storeHasZone ? crmWords.myDay.storeAndDay(store.name, formatDay(storeToday(now(), storeZone))) : store.name}</p>
+      <CrmPageHeader title={words.title}>
+        <p className={styles.subline}>{storeHasZone ? crmWords.myDay.storeAndDay(store.name, formatDay(storeToday(now, storeZone))) : store.name}</p>
       </CrmPageHeader>
-      <Floor key={store.rooftopId.toLowerCase()} storeId={store.rooftopId} />
+      <Floor key={store.rooftopId.toLowerCase()} storeId={store.rooftopId} now={now} />
     </div>
   );
 }

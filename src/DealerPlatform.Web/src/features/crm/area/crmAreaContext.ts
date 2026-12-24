@@ -4,6 +4,7 @@ import type { MeRooftop } from "../crmTypes";
 import type { AppointmentFilters } from "../appointments/appointmentListParams";
 import type { DashboardRange } from "../dashboard/dashboardRange";
 import type { LeadFilters } from "../leads/leadListParams";
+import type { DayChoice } from "../showroom/showroomDay";
 import type { TaskFilters } from "../tasks/taskListParams";
 
 /**
@@ -54,6 +55,8 @@ export interface CrmAreaValue {
    * history state). Another store, or another person, starts again from the default (the store's month to date).
    */
   dashboardRange: ListMemory<StoreFilters<DashboardRange>>;
+  /** The Showroom's chosen day with the store it was chosen at, in memory only on the same terms. Another store starts from its today. */
+  showroomDay: ListMemory<StoreFilters<DayChoice>>;
   /**
    * The customers whose History is on screen now (ids, in memory only): a reply from one of them is announced by that History, so the
    * live updates raise no toast for it (they still read it).
