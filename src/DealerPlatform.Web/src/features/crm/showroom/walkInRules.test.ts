@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { appointment } from "../../../test/fixtures/crm";
 import { visitOf } from "../../../test/fixtures/crmShowroom";
 import type { UpQueueEntry } from "../crmTypes";
-import { attemptOf, begunSince, nextUp, openVisitOf, sameName, todaysAppointment } from "./walkInRules";
+import { afterShown, attemptOf, begunSince, concerns, doubtedBy, nextUp, openVisitOf, sameName, todaysAppointment } from "./walkInRules";
 
 const member = (userId: string, status: UpQueueEntry["status"], canTakeCustomers = true): UpQueueEntry => ({ userId, displayName: userId, position: 1, status, canTakeCustomers });
 
@@ -48,6 +48,21 @@ describe("walkInRules", () => {
     expect(begunSince({ visits: [old, before, between, fresh], more: true }, cut)).toEqual([between]);
     // With no list before the try, any visit like it may be it.
     expect(begunSince({ visits: [old, fresh], more: false }, attemptOf(undefined, { customerId: null, upType: "Fresh", salespersonId: null }))).toEqual([old, fresh]);
+  });
+
+  it("A_try_whose_customer_was_shown_is_over_only_on_a_whole_list", () => {
+    const visit = visitOf(1, { customerId: "AB", customerName: "Pat Sample" });
+    const chosen = attemptOf({ visits: [], more: false }, { customerId: "ab", upType: "Fresh", salespersonId: null });
+    expect(afterShown([chosen], { visits: [visit], more: true })).toEqual([chosen]);
+    expect(afterShown([chosen], { visits: [], more: false })).toEqual([chosen]);
+    expect(afterShown([chosen], undefined)).toEqual([chosen]);
+    expect(afterShown([chosen], { visits: [visit], more: false })).toEqual([]);
+    // A typed one stays for its own name only, also once that visit has ended.
+    const typed = attemptOf({ visits: [], more: false }, { customerId: null, newCustomer: { firstName: "Pat", lastName: "Sample", phone: null, email: null }, upType: "Fresh", salespersonId: null });
+    const [left] = afterShown([typed], { visits: [visit], more: false });
+    if (left === undefined) throw new Error("The try went.");
+    expect([concerns(typed, "Alex"), concerns(left, "Alex"), concerns(left, "pat sample")]).toEqual([true, false, true]);
+    expect(doubtedBy({ visits: [visitOf(2)], more: false }, left)).toEqual([]);
   });
 
   it("Names_are_the_same_whatever_the_case_and_spaces", () => {

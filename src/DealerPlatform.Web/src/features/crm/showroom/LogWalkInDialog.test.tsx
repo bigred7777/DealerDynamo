@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { fakeRealtime } from "../../../test/fakeRealtime";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
 import { comeBack, failure, floorShown, gets, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
@@ -499,6 +500,25 @@ describe("Log a walk-in: someone of that name is here", () => {
     await user().click(radio("Find a customer"));
     expect(inside().queryByText(line)).not.toBeInTheDocument();
   });
+
+  it("One_s_own_visit_read_after_the_save_is_not_someone_of_that_name", async () => {
+    const app = await openDialog();
+    await typeNew({ "First name": "Jordan", "Last name": "Sample" });
+    const sent = app.crm.hold("POST", start);
+    await save();
+    await sent.arrived;
+    sent.release();
+    const queue = app.crm.hold("GET", paths.open);
+    await queue.arrived;
+    app.crm.state.showroom.visits[storeId] = [visitOfJordan()];
+    act(() => {
+      app.queryClient.setQueryData(crmKeys.openVisits(storeId), { visits: [visitOfJordan()], more: false });
+    });
+    expect(dialog()).toBeInTheDocument();
+    expect(inside().queryByText(line)).not.toBeInTheDocument();
+    queue.release();
+    await closed();
+  });
 });
 
 describe("Log a walk-in: saved", () => {
@@ -583,6 +603,7 @@ describe("Log a walk-in: an unclear outcome", () => {
   const lost = (status = 500) => failure("POST", start, status, "server-error", { afterCommit: true });
   const earlier = "We could not tell whether an earlier walk-in was logged.";
   const tick = () => inside().getByRole("checkbox", { name: "This is not the same person" });
+  const sameNameTick = () => inside().getByRole("checkbox", { name: "This is a different person with the same name" });
   const reopen = async () => {
     await user().click(press("Cancel"));
     await closed();
@@ -612,21 +633,125 @@ describe("Log a walk-in: an unclear outcome", () => {
     expect(app.crm.state.showroom.visits[storeId]).toHaveLength(1);
   });
 
-  it("A_typed_customer_with_that_name_is_shown_here_and_a_second_press_sends_nothing", async () => {
+  it("A_typed_customer_of_that_name_is_shown_and_needs_its_own_tick", async () => {
     const app = await openDialog({ failing: [lost()] });
     await typeNew({ "First name": "Alex", "Last name": "Fictional" });
     await save();
     expect(await inside().findByText(unclear)).toBeInTheDocument();
     expect(inside().getByText("Alex Fictional is already in the showroom with Morgan Example since 10:00 AM.")).toBeInTheDocument();
     expect(field("First name")).toHaveValue("Alex");
-    expect(inside().queryByRole("button", { name: "Log walk-in" })).not.toBeInTheDocument();
+    expect(press("Show the visit")).toBeInTheDocument();
+    expect(inside().queryByText(/^Someone named/)).not.toBeInTheDocument();
+    expect(inside().queryByRole("checkbox", { name: "This is not the same person" })).not.toBeInTheDocument();
     await noAxeViolations();
+    await save();
+    await waitFor(() => {
+      expect(sameNameTick()).toHaveFocus();
+    });
+    expect(posts(app)).toHaveLength(1);
     // Correcting the name does not open a way round it: the visit still has to be told apart.
     await user().type(field("First name"), "a");
-    expect(inside().getByRole("checkbox", { name: "This is not the same person" })).toBeInTheDocument();
+    expect(tick()).toBeInTheDocument();
     await save();
     await appSettled();
     expect(posts(app)).toHaveLength(1);
+    // Two people can have one name: said on purpose, the second one is logged.
+    await user().type(field("First name"), "{Backspace}");
+    await user().click(sameNameTick());
+    await noAxeViolations();
+    await save();
+    await closed();
+    expect(posts(app)).toHaveLength(2);
+  });
+
+  it("A_typed_name_of_the_customer_a_try_was_for_needs_the_tick", async () => {
+    const app = await openDialog({ failing: [lost()] });
+    await choose();
+    await save();
+    expect(await inside().findByText(here9)).toBeInTheDocument();
+    await typeNew({ "First name": "jordan", "Last name": "sample" });
+    await save();
+    await waitFor(() => {
+      expect(sameNameTick()).toHaveFocus();
+    });
+    expect(posts(app)).toHaveLength(1);
+  });
+
+  it.each(["typed", "chosen"])("After_a_%s_try_whose_visit_was_shown_other_walk_ins_are_not_stopped", async (how) => {
+    const app = await openDialog({ queue: queueOf(p.morgan, p.riley, p.avery, p.pat, p.me), failing: [lost()] });
+    if (how === "typed") await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    else await choose();
+    await save();
+    expect(await inside().findByText(/is already in the showroom/)).toBeInTheDocument();
+    await user().click(press("Cancel"));
+    await closed();
+    for (let n = 0; n < 4; n += 1) {
+      // Another greeter logs one in between.
+      app.crm.state.showroom.visits[storeId]?.push(visitOf(20 + n, { customerName: `Other ${String(n)}`, arrivedAt: `2026-12-18T15:00:1${String(n)}Z` }));
+      await returnToWindow();
+      await user().click(opener());
+      await typeNew({ "First name": "Casey", "Last name": ["One", "Two", "Three", "Four"][n] ?? "" });
+      expect(inside().queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(inside().queryByText(earlier)).not.toBeInTheDocument();
+      await user().click(radio("Someone else"));
+      await user().selectOptions(picker(), p.riley);
+      await save();
+      await closed();
+    }
+    expect(posts(app)).toHaveLength(5);
+    if (how === "chosen") return;
+    // The same name again is still asked about.
+    await user().click(opener());
+    await typeNew({ "First name": "pat", "Last name": "sample" });
+    expect(sameNameTick()).toBeInTheDocument();
+  }, 30_000);
+
+  it("A_try_doubts_only_the_visit_of_its_own_name", async () => {
+    const app = await openDialog({ failing: [lost()] });
+    await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    await save();
+    await inside().findByText(unclear);
+    app.crm.state.showroom.visits[storeId]?.push(visitOf(20, { customerName: "Other Example", arrivedAt: "2026-12-18T15:00:10Z" }));
+    await returnToWindow();
+    await typeNew({ "First name": "Patricia" });
+    expect(inside().getByText("Pat Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
+    expect(inside().queryByText(/^Other Example, with/)).not.toBeInTheDocument();
+  });
+
+  it("A_visit_told_apart_and_saved_past_is_not_asked_about_again", async () => {
+    const app = await openDialog({ failing: [failure("POST", start, 502, "bad-gateway")] });
+    await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    await save();
+    await inside().findByText(unclear);
+    await user().click(press("Cancel"));
+    await closed();
+    app.crm.state.showroom.visits[storeId] = [visitOf(20, { customerName: "Other Example" })];
+    await returnToWindow();
+    await user().click(opener());
+    await typeNew({ "First name": "Alex" });
+    await user().click(tick());
+    await save();
+    await closed();
+    await user().click(opener());
+    await typeNew({ "First name": "Robin" });
+    expect(inside().queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(posts(app)).toHaveLength(2);
+  });
+
+  it("A_save_for_the_chosen_customer_ends_their_try", async () => {
+    const app = await openDialog({ failing: [failure("POST", start, 502, "bad-gateway")] });
+    await choose();
+    await save();
+    await inside().findByText(unclear);
+    await save();
+    await closed();
+    // With a try left, an unread list would stop this one.
+    await user().click(opener());
+    await choose("Casey Placeholder");
+    app.crm.state.showroom.failing = [failure("GET", "/open-visits", 503, "service-unavailable")];
+    await save();
+    await closed();
+    expect(posts(app)).toHaveLength(3);
   });
 
   it("A_visit_under_another_name_needs_the_tick", async () => {
@@ -829,7 +954,7 @@ describe("Log a walk-in: an unclear outcome", () => {
     expect(posts(app)).toHaveLength(3);
   });
 
-  it.each(["another_store", "another_page"])("Going_to_%s_and_back_forgets_the_try", async (where) => {
+  it.each(["another_store", "another_page"])("After_going_to_%s_and_back_the_try_is_kept_with_the_page", async (where) => {
     const [bay, harbor] = [crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" }), crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" })];
     const app = renderCrmArea("/crm/showroom", { stores: [bay, harbor], crm: { customers: [jordan], showroom: { queues: { [bay.rooftopId]: queueOf(p.morgan) }, failing: [lost()] } } });
     await floorShown();
@@ -853,7 +978,9 @@ describe("Log a walk-in: an unclear outcome", () => {
     await u.click(opener());
     await typeNew({ "First name": "J" });
     expect(app.crm.state.showroom.visits[bay.rooftopId]).toHaveLength(1);
-    expect(inside().queryByText(earlier)).not.toBeInTheDocument();
+    // The page keeps each store's own tries; they go with the page.
+    if (where === "another_store") expect(inside().getByText(earlier)).toBeInTheDocument();
+    else expect(inside().queryByText(earlier)).not.toBeInTheDocument();
   });
 });
 
@@ -977,7 +1104,7 @@ describe("Log a walk-in: refusals and rules", () => {
     expect(posts(app)).toHaveLength(1);
   });
 
-  it("A_store_switch_during_the_save_closes_the_dialog_and_says_nothing_at_the_other_store", async () => {
+  it("A_store_switch_during_the_save_closes_the_dialog_and_the_answer_names_the_store", async () => {
     const [bay, harbor] = [crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" }), crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" })];
     const app = renderCrmArea("/crm/showroom", { stores: [bay, harbor], crm: { customers: [jordan, casey], showroom: { queues: { [bay.rooftopId]: queueOf(p.morgan, p.riley) } } }, extra: <ReadMeAgain /> });
     await floorShown();
@@ -1009,8 +1136,57 @@ describe("Log a walk-in: refusals and rules", () => {
     });
     await appSettled();
     expect(posts(app)).toHaveLength(1);
-    expect(screen.queryByText(/Walk-in logged/)).not.toBeInTheDocument();
+    expect(await toast("Bay Motors: Walk-in logged for Morgan Example.")).not.toHaveLength(0);
     expect(visitors(here())).toEqual([]);
+  });
+
+  /** A walk-in is being saved at Bay Motors when "Open the showroom" of a visit at Harbor Motors is pressed. */
+  async function leftDuringTheSave(failing: ShowroomState["failing"]) {
+    const [bay, harbor] = [crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" }), crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" })];
+    const app = renderCrmArea("/crm/showroom", { stores: [bay, harbor], crm: { customers: [jordan], showroom: { queues: { [bay.rooftopId]: queueOf(p.morgan, p.riley) }, failing } } });
+    await floorShown();
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    await user().click(opener());
+    await typeNew({ "First name": "J", Email: "customer1@example.com" });
+    const held = app.crm.hold("POST", start);
+    await save();
+    await held.arrived;
+    act(() => {
+      fakeRealtime().emitCrm("assigned", "crm.showroom.visit_started", { visitId: visitOf(9).id, rooftopId: harbor.rooftopId, salespersonId: p.me, actorUserId: p.avery });
+    });
+    // No stylesheet here: the page under a dialog takes no clicks, the toasts do.
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByRole("link", { name: "Open the showroom", hidden: true }));
+    await closed();
+    expect(screen.getByRole("combobox", { name: "Store" })).toHaveValue(harbor.rooftopId);
+    held.release();
+    return { app, back: () => user().selectOptions(screen.getByRole("combobox", { name: "Store" }), "Bay Motors") };
+  }
+
+  it("Leaving_during_the_save_a_saved_answer_is_still_said", async () => {
+    await leftDuringTheSave([]);
+    expect(await toast("Bay Motors: Walk-in logged for Morgan Example. An existing customer was used: Jordan Sample.")).not.toHaveLength(0);
+  });
+
+  it("Leaving_during_the_save_a_refusal_is_still_said", async () => {
+    await leftDuringTheSave([failure("POST", start, 409, "no-salesperson-available")]);
+    expect(await toast(`Bay Motors: The walk-in was not logged. ${nobody}`)).not.toHaveLength(0);
+  });
+
+  it("Leaving_during_the_save_an_unclear_answer_is_said_and_asked_about_on_return", async () => {
+    const { app, back } = await leftDuringTheSave([failure("POST", start, 500, "server-error", { afterCommit: true })]);
+    expect(await toast(`Bay Motors: ${unclear}`)).not.toHaveLength(0);
+    await back();
+    await floorShown();
+    await user().click(opener());
+    await typeNew({ "First name": "Jo", Email: "customer1@example.com" });
+    expect(inside().getByText("Jordan Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
+    await save();
+    await waitFor(() => {
+      expect(inside().getByRole("checkbox")).toHaveFocus();
+    });
+    expect(posts(app)).toHaveLength(1);
   });
 
   it("The_store_going_while_the_list_is_read_sends_nothing", async () => {
@@ -1028,6 +1204,7 @@ describe("Log a walk-in: refusals and rules", () => {
     held.release();
     await appSettled();
     expect(posts(app)).toEqual([]);
+    expect(await toast("Bay Motors: The walk-in was not logged.")).not.toHaveLength(0);
   });
 
   it("At_the_store_s_midnight_the_check_is_for_the_new_day", async () => {

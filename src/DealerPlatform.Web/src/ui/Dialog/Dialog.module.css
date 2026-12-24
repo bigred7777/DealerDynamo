@@ -11,6 +11,9 @@
   display: grid;
   place-items: center;
   padding: var(--space-4);
+  /* While toasts show (they lie above dialogs), room to scroll the dialog's last buttons clear of them: set in Toast.module.css. */
+  padding-bottom: calc(var(--space-4) + var(--toast-room, 0px));
+  scroll-padding-bottom: var(--toast-room, 0px);
   overflow-y: auto;
   background: color-mix(in srgb, var(--color-text) 55%, transparent);
   /* Radix turns pointer events off on the body while a modal is open; the backdrop takes clicks so they can close the dialog. */

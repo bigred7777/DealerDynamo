@@ -1,4 +1,4 @@
-import { useQuery, type Query } from "@tanstack/react-query";
+import { useQuery, type Query, type QueryKey } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import { readApi } from "../../../api/client";
 import { ApiError, problemType, toApiError } from "../../../api/problem";
@@ -65,6 +65,8 @@ function useReadReport(part: PagePart, { error, isSuccess }: { error: unknown; i
   }, [part, error, isSuccess, onRead]);
 }
 
+const retryRead = (failures: number, error: unknown) => !isNamesOutage(error) && shouldRetryQuery(failures, error);
+
 /**
  * How the page's reads stay fresh: again when the window regains focus and (`polled`) every minute while the tab is visible, but only once
  * there is an answer on screen: a failed first read waits for Try again. A key outage is not retried by itself.
@@ -72,7 +74,7 @@ function useReadReport(part: PagePart, { error, isSuccess }: { error: unknown; i
 const kept = <T>(polled = true) => ({
   refetchOnWindowFocus: (q: Query<T>) => q.state.data !== undefined,
   refetchInterval: (q: Query<T>) => (polled && q.state.data !== undefined ? showroomPollMs : (false as const)),
-  retry: (failures: number, error: unknown) => !isNamesOutage(error) && shouldRetryQuery(failures, error),
+  retry: retryRead,
 });
 
 /** The store's up queue (`getUpQueue`, `lead.read` there), in order. */
@@ -92,17 +94,22 @@ export function useUpQueue(storeId: string, onRead?: OnRead) {
 
 export type UpQueueQuery = ReturnType<typeof useUpQueue>;
 
-/** Every visit at the store that has not ended (`getOpenShowroomVisits`, `lead.read` there), whatever day it began, oldest first. Needs no time zone. */
-export function useOpenVisits(storeId: string, onRead?: OnRead) {
-  const query = useQuery({
-    queryKey: crmKeys.openVisits(storeId),
-    queryFn: async ({ signal }): Promise<OpenVisits> => {
+/** The read of a store's open visits, for a query on screen and for one read outside any (`useCrmLive` after a reconnect). */
+export function openVisitsRead(storeId: string) {
+  return {
+    queryKey: crmKeys.openVisits(storeId) as QueryKey,
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<OpenVisits> => {
       const { data, error, response } = await readApi.GET("/api/showroom/{rooftop}/open-visits", { params: { path: { rooftop: storeId } }, signal });
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
-    ...kept<OpenVisits>(),
-  });
+    retry: retryRead,
+  };
+}
+
+/** Every visit at the store that has not ended (`getOpenShowroomVisits`, `lead.read` there), whatever day it began, oldest first. Needs no time zone. */
+export function useOpenVisits(storeId: string, onRead?: OnRead) {
+  const query = useQuery({ ...openVisitsRead(storeId), ...kept<OpenVisits>() });
   useReadReport("open", query, onRead);
   return query;
 }

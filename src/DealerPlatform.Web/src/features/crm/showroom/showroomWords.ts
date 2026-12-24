@@ -172,5 +172,8 @@ export const showroomWords = {
     maybe: (n: number) => (n === 1 ? "It may be this visit:" : "It may be one of these visits:"),
     maybeVisit: (name: string, person: string | undefined, since: string) => `${name}${person === undefined ? "" : `, with ${person}`}, since ${since}`,
     notThem: "This is not the same person",
+    sameNameApart: "This is a different person with the same name",
+    /** The answer to a save whose dialog went (another store or page was opened meanwhile): it names its store. */
+    elsewhere: (store: string, what: string) => `${store}: ${what}`,
   },
 } as const;

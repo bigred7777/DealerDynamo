@@ -6,6 +6,7 @@ import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
 import { fakeMe } from "../../../test/fakeAccount";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { crmId, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
+import { maxOpenVisits, visitOf } from "../../../test/fixtures/crmShowroom";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { appSettled } from "../../../test/settled";
 import { crmKeys } from "../crmKeys";
@@ -519,6 +520,104 @@ describe("You're up", () => {
     expect(await toastItems()).toHaveLength(1);
     end(secondVisit);
     expect(toasts()).not.toBeInTheDocument();
+  });
+
+  it("goes when I leave the CRM area", async () => {
+    const app = await openArea();
+    begin();
+    expect(await toastItems()).toHaveLength(1);
+    await typist().click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: /^Chat/ }));
+    await waitFor(() => {
+      expect(app.location()).toBe("/chat");
+    });
+    expect(toasts()).not.toBeInTheDocument();
+  });
+
+  const openReads = (app: CrmAreaResult, rooftopId = store) => app.crm.showroomRequests.filter((r) => r.path === `/api/showroom/${rooftopId}/open-visits`).length;
+
+  it("reads the lists at once with the toast, and its other copy reads nothing more", async () => {
+    const app = renderCrmArea("/crm/showroom");
+    await screen.findByRole("heading", { level: 1, name: "Showroom" });
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    await appSettled();
+    expect(openReads(app)).toBe(1);
+    act(() => {
+      fakeRealtime().emitCrm("assigned", "crm.showroom.visit_started", started());
+    });
+    await advance(1000);
+    expect(openReads(app)).toBe(2);
+    sendToEveryone("crm.showroom.visit_started", started());
+    await advance(16_000);
+    expect(openReads(app)).toBe(2);
+  });
+
+  describe("after a reconnect", () => {
+    const [first, second] = [visitOf(1, { id: visitId }), visitOf(2, { id: secondVisit })];
+    const reconnect = async () => {
+      act(() => {
+        fakeRealtime().drop();
+      });
+      act(() => {
+        fakeRealtime().restore();
+        fakeRealtime().retryNow();
+      });
+      await waitFor(() => {
+        expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+      });
+      await advance(1000);
+      await appSettled();
+    };
+    async function called(): Promise<CrmAreaResult> {
+      const app = await openArea();
+      app.crm.state.showroom.visits[store] = [first, second];
+      begin();
+      begin({ visitId: secondVisit });
+      expect(await toastItems()).toHaveLength(2);
+      return app;
+    }
+
+    it("goes when its visit ended meanwhile, and the other stays", async () => {
+      const app = await called();
+      app.crm.state.showroom.visits[store] = [second];
+      expect(openReads(app)).toBe(0);
+      await reconnect();
+      expect(await toastItems()).toHaveLength(1);
+      expect(openReads(app)).toBe(1);
+      end(secondVisit);
+      expect(toasts()).not.toBeInTheDocument();
+    });
+
+    it("stays when the list cannot be read", async () => {
+      const app = await called();
+      app.crm.state.showroom.visits[store] = [];
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status: 500, slug: "server-error", times: 9 }];
+      await reconnect();
+      await advance(10_000);
+      expect(await toastItems()).toHaveLength(2);
+    });
+
+    it("stays when the list is cut off without it", async () => {
+      const app = await called();
+      app.crm.state.showroom.visits[store] = Array.from({ length: maxOpenVisits + 1 }, (_, i) => visitOf(100 + i));
+      await reconnect();
+      expect(openReads(app)).toBe(1);
+      expect(await toastItems()).toHaveLength(2);
+    });
+
+    it("goes when the store is no longer mine", async () => {
+      const app = await called();
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status: 404, slug: "not-found", times: 1 }];
+      await reconnect();
+      expect(toasts()).not.toBeInTheDocument();
+    });
+
+    it("reads nothing when nobody was called", async () => {
+      const app = await openArea();
+      await reconnect();
+      expect(openReads(app)).toBe(0);
+    });
   });
 
   it("does not call me to a visit whose end came first", async () => {

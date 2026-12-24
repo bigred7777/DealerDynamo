@@ -31,6 +31,8 @@ export interface Attempt {
   salespersonId: string | null;
   /** The visits that cannot be this try's (lower-cased ids): those listed before it, and those known to be another walk-in's. */
   known: ReadonlySet<string>;
+  /** Its visit was shown to the person under the name that was typed: from then on only that name is asked about. */
+  told?: true;
   /** When the list before it left visits out (all older than its oldest one): the time of that one. */
   cutAt: number | undefined;
 }
@@ -49,11 +51,49 @@ export function attemptOf(open: OpenVisits | undefined, sent: Sent): Attempt {
   };
 }
 
-/** The tries left once a walk-in went through: none for that customer or typed name, and its visit is not taken for another one's. */
-export function settledBy(attempts: readonly Attempt[], saved: { visitId: string; customerId: string; name: string }): Attempt[] {
+/** A walk-in that went through. `apart`: the visits the person had said are somebody else's before it was sent. */
+export interface SavedWalkIn {
+  visitId: string;
+  customerId: string;
+  name: string;
+  apart: readonly BoardVisit[];
+}
+
+/**
+ * The tries left once a walk-in went through: none for that customer or typed name. Its visit, and those told apart, are not taken for
+ * another try's again, except a visit under the try's own name: that one most likely is the try's.
+ */
+export function settledBy(attempts: readonly Attempt[], saved: SavedWalkIn): Attempt[] {
   return attempts
     .filter((a) => !same(a.customerId, saved.customerId) && !sameName(a.name, saved.name))
-    .map((a) => ({ ...a, known: new Set([...a.known, saved.visitId.toLowerCase()]) }));
+    .map((a) => {
+      const others = saved.apart.filter((v) => !sameName(a.name, v.customerName ?? "") && !same(a.customerId, v.customerId));
+      return { ...a, known: new Set([...a.known, saved.visitId.toLowerCase(), ...others.map((v) => v.id.toLowerCase())]) };
+    });
+}
+
+/**
+ * The tries left once the person was shown what the open visits say of them. One for a chosen customer who is there is over (only a list
+ * with nothing cut off counts); a typed one whose own name is there is from now on about that name only, so other people are not held up.
+ */
+export function afterShown(attempts: readonly Attempt[], open: OpenVisits | undefined): Attempt[] {
+  return attempts
+    .filter((a) => a.customerId === null || open?.more !== false || openVisitOf(open, a.customerId) === undefined)
+    .map((a) => (ownVisits(begunSince(open, a), a).length === 0 ? a : { ...a, told: true as const }));
+}
+
+const ownVisits = (visits: BoardVisit[], attempt: Attempt) => visits.filter((v) => sameName(attempt.name, v.customerName ?? ""));
+
+/** Whether a walk-in for `name` may be the one `attempt` was for. */
+export function concerns(attempt: Attempt, name: string): boolean {
+  return attempt.told !== true || sameName(attempt.name, name);
+}
+
+/** The open visits that must be told apart because of `attempt`: the one under its own name when there is one, else all that may be its. */
+export function doubtedBy(open: OpenVisits | undefined, attempt: Attempt): BoardVisit[] {
+  const since = begunSince(open, attempt);
+  const own = ownVisits(since, attempt);
+  return own.length > 0 || attempt.told === true ? own : since;
 }
 
 /**

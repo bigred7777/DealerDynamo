@@ -19,7 +19,7 @@ import { UpQueuePanel, type QueueNotice } from "./UpQueuePanel";
 import { useTickingNow } from "./useTickingNow";
 import { visitTarget } from "./visitFocus";
 import { useEndVisit } from "./visitWrites";
-import { useWalkInTries } from "./walkInTries";
+import { useWalkInTries, type WalkInTries } from "./walkInTries";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords;
@@ -53,17 +53,18 @@ interface FloorProps {
   logging: boolean;
   onLoggingDone: () => void;
   logButton: RefObject<HTMLButtonElement | null>;
+  /** The page's unclear tries to log a walk-in here: an answer can come when this floor has gone. */
+  tries: WalkInTries;
 }
 
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
-function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
+function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorProps) {
   const storeId = store.rooftopId;
   const { me, storeZone, storeHasZone, showroomDay } = useCrmArea();
   const onRead = useAccessCheck();
   const queue = useUpQueue(storeId, onRead);
   const open = useOpenVisits(storeId, onRead);
   const changes = useQueueChange(storeId);
-  const tries = useWalkInTries();
   const [notice, setNotice] = useState<QueueNotice | undefined>(undefined);
   const [removing, setRemoving] = useState<{ member: UpQueueEntry; place: QueuePlace } | undefined>(undefined);
   const panelRef = useRef<HTMLElement>(null);
@@ -189,6 +190,7 @@ export function ShowroomPage() {
   const [loggingAt, setLoggingAt] = useState<string | undefined>(undefined);
   if (loggingAt !== undefined && loggingAt !== key) setLoggingAt(undefined);
   const logButton = useRef<HTMLButtonElement>(null);
+  const tries = useWalkInTries(store.rooftopId);
   return (
     <div className={styles.page}>
       <CrmPageHeader
@@ -218,6 +220,7 @@ export function ShowroomPage() {
           setLoggingAt(undefined);
         }}
         logButton={logButton}
+        tries={tries}
       />
     </div>
   );

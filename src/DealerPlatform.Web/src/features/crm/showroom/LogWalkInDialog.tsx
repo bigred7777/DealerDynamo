@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { currentSessionGeneration } from "../../../api/queryClient";
 import { Banner, Button, Checkbox, Dialog, Field, PersonPicker, Spinner, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { pickerPeople, useAssignablePeople } from "../crmPeople";
@@ -13,7 +14,7 @@ import { customerOf, salespersonOf } from "./visitNames";
 import { useStartVisit, type StartVisitOutcome } from "./visitWrites";
 import { NewPersonFields, WalkInCustomer, type ChosenCustomer } from "./WalkInCustomer";
 import { emptyPerson, personErrors, upTypes, walkInProblems, walkInRequest, type UpType, type WalkInField } from "./walkInForm";
-import { attemptOf, begunSince, nextUp, openVisitOf, sameName, todaysAppointment } from "./walkInRules";
+import { attemptOf, concerns, doubtedBy, nextUp, openVisitOf, sameName, todaysAppointment } from "./walkInRules";
 import type { WalkInTries } from "./walkInTries";
 import { WalkInRadio } from "./WalkInRadio";
 import styles from "./ShowroomPage.module.css";
@@ -45,9 +46,11 @@ export interface LogWalkInDialogProps {
  *
  * The server would log the same customer twice, so the open visits are read again just before every save. After an outcome nobody can
  * tell (Review Focus 3) nothing more is sent unless that read answers and shows nothing that may be the first try: a visit of the chosen
- * customer, or one of the typed name begun since, stops it; one under another name (the server may have matched an existing customer)
- * must first be told apart by the person. This holds whatever is retyped, and also when the dialog is closed and opened again: the page
- * keeps the tries.
+ * customer stops it; one begun since that may be a typed customer's must first be told apart by the person, under the same name with a
+ * tick of its own (two people can have one name), under another because the server may have matched an existing customer. This holds
+ * whatever is retyped, and also when the dialog is closed and opened again: the page keeps the tries (`walkInRules` says when they end).
+ *
+ * How a save went is always said: in a toast that names the store when the dialog has gone meanwhile.
  */
 export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, returnFocusTo }: LogWalkInDialogProps) {
   const { me, can, canAnywhere, now: clock, viewerZone } = useCrmArea();
@@ -73,6 +76,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   const [person, setPerson] = useState(emptyPerson);
   const found = mode === "find" ? chosen : undefined;
   const typedName = `${person.firstName} ${person.lastName}`;
+  const theirName = found?.name ?? typedName;
 
   // 2. Why they are here. The person's own choice (undefined: none yet) always wins over what the appointment suggests.
   const appointments = useTodaysAppointments(storeId, found?.id, hasZone ? zone : undefined, storeToday(now, zone));
@@ -116,24 +120,32 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   const busy = saving || starting.busy;
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
 
+  // Another chosen customer is told by their id from a try for a chosen one; a typed one may be anybody a try was for.
+  const unsettled = attempts.filter((attempt) => concerns(attempt, theirName));
+  const doubtful = found === undefined ? unsettled : unsettled.filter((attempt) => attempt.customerId === null);
   /** What the open visits say about who is being logged: here already, or visits that may be an earlier try's. */
-  const judge = (visits: OpenVisits | undefined): { here?: BoardVisit | undefined; maybe: BoardVisit[] } => {
-    const since = attempts.flatMap((attempt) => begunSince(visits, attempt));
-    const here = found === undefined ? since.find((v) => sameName(typedName, v.customerName ?? "")) : openVisitOf(visits, found.id);
-    if (here !== undefined) return { here, maybe: [] };
-    // Another chosen customer is told by their id from a try for a chosen one; a typed one may be anybody a try was for.
-    const doubtful = found === undefined ? attempts : attempts.filter((attempt) => attempt.customerId === null);
-    const maybe = (visits?.visits ?? []).filter((v) => doubtful.some((attempt) => begunSince(visits, attempt).some((b) => b.id === v.id)));
-    return { maybe };
+  const judge = (visits: OpenVisits | undefined): { here?: BoardVisit | undefined; doubts: BoardVisit[] } => {
+    const here = found === undefined ? undefined : openVisitOf(visits, found.id);
+    if (here !== undefined) return { here, doubts: [] };
+    const ids = new Set(doubtful.flatMap((attempt) => doubtedBy(visits, attempt)).map((v) => v.id));
+    return { doubts: (visits?.visits ?? []).filter((v) => ids.has(v.id)) };
   };
   const apart = (visits: BoardVisit[]) => visits.every((v) => toldApart.includes(v.id));
   // One's own save shows in the list before its answer comes: that is not somebody who was here already.
-  const judged = saving || lost ? { here: undefined, maybe: [] } : judge(open.data);
+  const judged = saving || lost ? { here: undefined, doubts: [] } : judge(open.data);
   const { here } = judged;
   // A try from before the dialog was opened: nothing to ask until there is somebody it could be about.
   const named = found !== undefined || (mode === "new" && [person.firstName, person.lastName, person.phone, person.email].some((value) => value.trim() !== ""));
-  const maybe = named || refusal?.kind === "unclear" ? judged.maybe : [];
-  const namesake = saving || lost || mode !== "new" || here !== undefined ? undefined : open.data?.visits.find((v) => sameName(typedName, v.customerName ?? ""));
+  const doubts = named || refusal?.kind === "unclear" ? judged.doubts : [];
+  const isNamesake = (v: BoardVisit) => sameName(theirName, v.customerName ?? "");
+  const [namesakes, maybe] = [doubts.filter(isNamesake), doubts.filter((v) => !isNamesake(v))];
+  const namesake = saving || lost || mode !== "new" || namesakes.length > 0 ? undefined : open.data?.visits.find(isNamesake);
+  // Whether the person was shown what the list says of a try: then the try needs no more asking about others (`tries.shown`).
+  const wasShown = useRef(false);
+  const showing = here !== undefined || doubts.length > 0;
+  useEffect(() => {
+    if (showing) wasShown.current = true;
+  }, [showing]);
 
   // Focus follows what happened, once it is on screen.
   const [focusOn, setFocusOn] = useState<{ target: string } | undefined>(undefined);
@@ -156,6 +168,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
 
   const close = (how: WalkInClosing) => {
     closing.current = how;
+    if (wasShown.current) tries.shown(starting.openNow());
     onClose();
   };
   const choose = (next: ChosenCustomer | undefined) => {
@@ -180,18 +193,37 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     const answered = await starting.readOpen();
     if (!onScreen.current) return undefined;
     // Only a first try may go without: the server refuses nothing here, so after an unclear one the list is all there is.
-    if (!answered && attempts.length > 0) return refusal?.kind === "unclear" ? { kind: "unclear", readSince: since } : { kind: "notLogged", line: words.unclearNotRead };
+    if (!answered && unsettled.length > 0) return refusal?.kind === "unclear" ? { kind: "unclear", readSince: since } : { kind: "notLogged", line: words.unclearNotRead };
     const visits = starting.openNow();
     const known = judge(visits);
-    if (known.here !== undefined || !apart(known.maybe)) {
-      if (known.here === undefined) setFocusOn({ target: "input[type=checkbox]" });
+    if (known.here !== undefined || !apart(known.doubts)) {
+      if (known.here === undefined) setFocusOn({ target: "input[type=checkbox]:not(:checked)" });
       return undefined;
     }
     const request = walkInRequest({ storeId, customer: found === undefined ? { person } : { id: found.id }, upType, salespersonId: someone ? salespersonId : undefined });
     const outcome = await starting.start(request);
     if (outcome.kind === "unclear") tries.add(attemptOf(visits, request));
-    if (outcome.kind === "saved") tries.settle({ visitId: outcome.answer.visitId, customerId: outcome.answer.customerId, name: found?.name ?? typedName });
+    if (outcome.kind === "saved") tries.settle({ visitId: outcome.answer.visitId, customerId: outcome.answer.customerId, name: theirName, apart: known.doubts });
     return outcome;
+  };
+
+  /** Says how a save went whose dialog has gone (another store or page was opened during it): nobody may take it for saved, or for lost. */
+  const sayElsewhere = (outcome: StartVisitOutcome | undefined) => {
+    if (outcome?.kind === "ignored") return;
+    if (outcome?.kind === "saved") {
+      toast.show(words.elsewhere(store.name, savedWords(outcome)));
+      return;
+    }
+    if (outcome?.kind === "unclear") {
+      toast.show(words.elsewhere(store.name, words.unclear), { tone: "bad" });
+      return;
+    }
+    let why: string | undefined;
+    if (outcome?.kind === "nobodyAvailable") why = showroomWords.queue.nobodyAvailable;
+    else if (outcome?.kind === "lostAccess") why = crmWords.problems.forbidden;
+    else if (outcome?.kind === "badFields") why = Object.values(walkInProblems(outcome.errors, person).fields)[0] ?? crmWords.problems.unknown;
+    else why = outcome?.line;
+    toast.show(words.elsewhere(store.name, why === undefined ? words.notLogged : `${words.notLogged} ${why}`), { tone: "bad" });
   };
 
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
@@ -207,9 +239,14 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     }
     underWay.current = true;
     setSaving(true);
+    const session = currentSessionGeneration();
     const outcome = await send();
     underWay.current = false;
-    if (!onScreen.current) return;
+    if (!onScreen.current) {
+      // Not to whoever signs in next.
+      if (session === currentSessionGeneration()) sayElsewhere(outcome);
+      return;
+    }
     if (outcome?.kind === "saved") {
       onLogged?.();
       close({ kind: "saved" });
@@ -239,12 +276,47 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   if (lost) said = { title: crmWords.problems.forbidden };
   else if (refusal?.kind === "unclear") {
     const unread = refusal.readSince !== undefined && open.dataUpdatedAt <= refusal.readSince;
-    said = { title: words.unclear, line: unread ? words.unclearNotRead : here === undefined && maybe.length === 0 && !saving ? words.unclearNotThere : undefined };
+    said = { title: words.unclear, line: unread ? words.unclearNotRead : !showing && !saving ? words.unclearNotThere : undefined };
   } else if (refusal?.kind === "notLogged") said = { title: words.notLogged, line: refusal.line };
   else if (refusal?.kind === "nobodyAvailable") said = { title: words.notLogged, line: showroomWords.queue.nobodyAvailable };
   else if (refusal?.kind === "badFields" && (walkInProblems(refusal.errors, person).other || (customer !== undefined && refused.customer !== undefined))) {
     said = { title: words.notLogged, line: refused.customer ?? crmWords.problems.unknown };
-  } else if (maybe.length > 0) said = { title: words.earlierUnclear };
+  } else if (doubts.length > 0) said = { title: words.earlierUnclear };
+
+  /** Visits the person must tell apart before a save, with the one tick for them. */
+  const askAbout = (visits: BoardVisit[], title: string, tick: string, listed: boolean) => {
+    const [only] = visits;
+    if (only === undefined) return null;
+    const ids = visits.map((v) => v.id);
+    return (
+      <Banner tone="warn" title={title} live={false} action={listed ? undefined : showIt(only)}>
+        {listed && (
+          <ul className={styles.maybe}>
+            {visits.map((visit) => (
+              <li key={visit.id} dir="auto">
+                {words.maybeVisit(customerOf(visit), salespersonOf(visit), sinceOf(visit))}
+              </li>
+            ))}
+          </ul>
+        )}
+        <Checkbox
+          label={tick}
+          checked={apart(visits)}
+          onChange={(event) => {
+            const { checked } = event.target;
+            setToldApart((current) => [...current.filter((id) => !ids.includes(id)), ...(checked ? ids : [])]);
+          }}
+        />
+      </Banner>
+    );
+  };
+  const showIt = (visit: BoardVisit) => ({
+    label: words.show,
+    onClick: () => {
+      close({ kind: "shown", visitId: visit.id });
+    },
+  });
+  const [oneNamesake] = namesakes;
 
   return (
     <Dialog
@@ -288,12 +360,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
               tone="warn"
               title={words.already(found?.name ?? customerOf(here), salespersonOf(here), sinceOf(here))}
               live={false}
-              action={{
-                label: words.show,
-                onClick: () => {
-                  close({ kind: "shown", visitId: here.id });
-                },
-              }}
+              action={showIt(here)}
             />
           )}
           {namesake !== undefined && (
@@ -301,24 +368,14 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
               {words.sameName(customerOf(namesake))}
             </p>
           )}
-          {maybe.length > 0 && (
-            <Banner tone="warn" title={words.maybe(maybe.length)} live={false}>
-              <ul className={styles.maybe}>
-                {maybe.map((visit) => (
-                  <li key={visit.id} dir="auto">
-                    {words.maybeVisit(customerOf(visit), salespersonOf(visit), sinceOf(visit))}
-                  </li>
-                ))}
-              </ul>
-              <Checkbox
-                label={words.notThem}
-                checked={apart(maybe)}
-                onChange={(event) => {
-                  setToldApart(event.target.checked ? maybe.map((v) => v.id) : []);
-                }}
-              />
-            </Banner>
-          )}
+          {oneNamesake !== undefined &&
+            askAbout(
+              namesakes,
+              namesakes.length === 1 ? words.already(customerOf(oneNamesake), salespersonOf(oneNamesake), sinceOf(oneNamesake)) : words.maybe(namesakes.length),
+              words.sameNameApart,
+              namesakes.length > 1,
+            )}
+          {askAbout(maybe, words.maybe(maybe.length), words.notThem, true)}
         </div>
         {!lost && (
           <>

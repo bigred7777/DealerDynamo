@@ -1,11 +1,13 @@
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { ApiError } from "../../../api/problem";
 import type { CrmNudge } from "../../../api/realtime";
 import { paths } from "../../../app/paths";
 import { useCrmNudge, useRealtimeState } from "../../../app/useRealtime";
 import { useToast, type ToastLink } from "../../../ui";
 import { crmKeys } from "../crmKeys";
 import { crmWords } from "../crmWords";
+import { openVisitsRead } from "../showroom/showroomQueries";
 import type { CrmAreaValue } from "./crmAreaContext";
 import { createLiveQueue, type LiveQueue, type LiveSchedule } from "./crmLiveQueue";
 import { useCrmArea } from "./useCrmArea";
@@ -140,7 +142,8 @@ export interface UseCrmLiveOptions {
  *   seconds); the tenant-wide copy of such a push, arriving after it, is dropped for 5 seconds (its keys were just read);
  * - "You're up" stays until it is closed or followed, its visit ends, or the person can no longer see that store; it is raised once for
  *   each visit. Its link selects the visit's store, since the Showroom page shows the selected one;
- * - after a reconnect (not the first connect) every CRM query is read again through the same queue, since pushes may have been missed;
+ * - after a reconnect (not the first connect) every CRM query is read again through the same queue, since pushes may have been missed, and
+ *   the open visits of each "You're up" are read at once, to close one whose visit has ended;
  * - leaving the area closes the area's toasts and marks what was still waiting stale.
  * Nothing about a push is logged or kept beyond memory.
  */
@@ -257,6 +260,26 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
   useEffect(() => {
     const before = previous.current;
     previous.current = state;
-    if (state === "connected" && before === "reconnecting") queueRef.current?.add([crmKeys.all]);
-  }, [state]);
+    if (state !== "connected" || before !== "reconnecting") return;
+    queueRef.current?.add([crmKeys.all]);
+    // The end of a visit may have been missed too: "You're up" goes when its store's whole list lacks it, or the store is not mine any
+    // more. A list that cannot be read, or is cut off, says nothing, so it stays.
+    const called = new Map([...calls.current].map(([visitId, call]) => [visitId, call.storeId]));
+    const over = (visitId: string) => {
+      const call = calls.current.get(visitId);
+      if (call !== undefined) toast.dismiss(call.toast);
+      calls.current.delete(visitId);
+    };
+    for (const calledTo of new Set(called.values())) {
+      const mine = [...called].filter(([, at]) => at === calledTo).map(([visitId]) => visitId);
+      void queryClient.query({ ...openVisitsRead(calledTo), staleTime: 0 }).then(
+        ({ visits, more }) => {
+          if (!more) mine.filter((visitId) => !visits.some((v) => same(v.id, visitId))).forEach(over);
+        },
+        (error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) mine.forEach(over);
+        },
+      );
+    }
+  }, [state, queryClient, toast]);
 }
