@@ -12,6 +12,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Reporting;
+using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
@@ -141,6 +142,7 @@ public static class OpenApiSetup
     private static readonly string[] TaskPriorities = Enum.GetNames<TaskPriority>();
     private static readonly string[] AppointmentTypes = Enum.GetNames<AppointmentType>();
     private static readonly string[] AppointmentStatuses = Enum.GetNames<CrmAppointmentStatus>();
+    private static readonly string[] UpTypes = Enum.GetNames<UpType>();
 
     /// <summary>
     /// Final review A1: string members that carry one of a fixed set of names (an enum's names, or the admin view's account modes), listed as
@@ -233,6 +235,11 @@ public static class OpenApiSetup
         // CRM daily work Task 6: My day.
         [typeof(MyDayLead)] = new() { ["type"] = LeadTypes },
         [typeof(MyDayReply)] = new() { ["channel"] = MessageChannels },
+        // CRM showroom Task 3: the up queue and the visits.
+        [typeof(UpQueueEntry)] = new() { ["status"] = Enum.GetNames<UpQueueStatus>() },
+        [typeof(BoardVisit)] = new() { ["upType"] = UpTypes },
+        [typeof(ShowroomEndpoints.StartVisitRequest)] = new() { ["upType"] = UpTypes },
+        [typeof(ShowroomEndpoints.MoveRequest)] = new() { ["direction"] = ["up", "down"] },
     };
 
     /// <summary>CRM daily work Task 6: what a screen must know about an answer that its members' types do not say.</summary>
@@ -243,6 +250,10 @@ public static class OpenApiSetup
                           + "holds at most 10 items; total counts them all.",
         [typeof(MyDayReply)] = "A customer waiting for a reply at the store. leadId is the customer's newest open lead at the store (null when there "
                                + "is none), which is not always the lead whose assignee owns the reply.",
+        [typeof(UpQueueEntry)] = "A member of a store's up queue; position 1 is the front. canTakeCustomers: active and holding lead.write at the store. "
+                                 + "It says nothing about status: a walk-in with no salesperson named goes to the first member who is Available and can take customers.",
+        [typeof(OpenVisits)] = "A store's visits that have not ended, whatever day they arrived, oldest first: at most the "
+                               + "200 newest. more: older open visits were left out.",
     };
 
     /// <summary>Final review A1: query parameters the handler requires (it answers 400 without them), by operation id.</summary>

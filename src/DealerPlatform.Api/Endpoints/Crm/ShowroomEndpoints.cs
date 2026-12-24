@@ -55,23 +55,63 @@ public static class ShowroomEndpoints
 
     public static IEndpointRouteBuilder MapShowroomEndpoints(this IEndpointRouteBuilder app)
     {
+        // CRM showroom Task 3: documented for the screens. Every answer that names people is 503 while the key that protects the names is away.
+        const string namesUnavailable =
+            "The key that protects people's names cannot be reached right now; try again shortly (problem type service-unavailable).";
+        const string notInQueue = "You are not in the up queue (problem type conflict).";
+        const string noSuchMember = "The rooftop is outside your lead.assign rooftops, or the person is not a member of its up queue (problem type not-found).";
         var showroom = app.MapGroup("/api/showroom");
-        showroom.MapGet("/{rooftop:guid}/up-queue", QueueAsync).RequirePermission("lead.read");
+        showroom.MapGet("/{rooftop:guid}/up-queue", QueueAsync).RequirePermission("lead.read")
+            .Documented().WithName("getUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/join", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.JoinAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.JoinAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("joinUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, "You are already in the up queue (problem type conflict).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/leave", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.LeaveAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.LeaveAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("leaveUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, notInQueue)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/away", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.AwayAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.AwayAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("stepAwayFromUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, notInQueue)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/back", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.BackAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
-        showroom.MapPost("/{rooftop:guid}/up-queue/reorder", ReorderAsync).RequirePermission("lead.assign");
-        showroom.MapPost("/{rooftop:guid}/up-queue/move", MoveAsync).RequirePermission("lead.assign");
-        showroom.MapDelete("/{rooftop:guid}/up-queue/{userId:guid}", RemoveAsync).RequirePermission("lead.assign");
-        showroom.MapPost("/visits", StartAsync).RequirePermission("lead.write");
-        showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write");
-        showroom.MapGet("/{rooftop:guid}/board", BoardAsync).RequirePermission("lead.read");
-        showroom.MapGet("/{rooftop:guid}/open-visits", OpenVisitsAsync).RequirePermission("lead.read");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.BackAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("returnToUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, notInQueue)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapPost("/{rooftop:guid}/up-queue/reorder", ReorderAsync).RequirePermission("lead.assign")
+            .Documented().WithName("reorderUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapPost("/{rooftop:guid}/up-queue/move", MoveAsync).RequirePermission("lead.assign")
+            .Documented().WithName("moveInUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status404NotFound, noSuchMember)
+            .WithProblem(StatusCodes.Status409Conflict,
+                "The queue changed: passingUserId is not the member's neighbour in that direction now, and nothing changed (problem type conflict).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapDelete("/{rooftop:guid}/up-queue/{userId:guid}", RemoveAsync).RequirePermission("lead.assign")
+            .Documented().WithName("removeFromUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status404NotFound, noSuchMember)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapPost("/visits", StartAsync).RequirePermission("lead.write")
+            .Documented().WithName("startShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<StartVisitResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).")
+            .WithProblem(StatusCodes.Status409Conflict,
+                "No salesperson was named and nobody in the up queue can take the customer (problem type no-salesperson-available).");
+        showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write")
+            .Documented().WithName("endShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<DepartResponse>()
+            .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended).");
+        showroom.MapGet("/{rooftop:guid}/board", BoardAsync).RequirePermission("lead.read")
+            .Documented().WithName("getShowroomBoard").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<BoardVisit>>()
+            .WithProblem(StatusCodes.Status409Conflict, "The store has no time zone, or not a known one, so its day cannot be worked out (problem type no-time-zone).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapGet("/{rooftop:guid}/open-visits", OpenVisitsAsync).RequirePermission("lead.read")
+            .Documented().WithName("getOpenShowroomVisits").WithTags(OpenApiSetup.CrmTag).Produces<OpenVisits>()
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         return app;
     }
 
