@@ -324,9 +324,23 @@ And the rules project 1 established while it was built:
 
 Built by the plan `docs/superpowers/plans/2026-12-23-crm-showroom.md` (Tasks 1 to 10). The owner approved this design on 23 Dec 2026 and the
 plan on 24 Dec 2026; the status line at the top now points here. Earlier sections are left as they were written, except the move operation
-in 4, 5.2 and 6.5, which was corrected on 24 Dec 2026 during the build. The dealer guide is `docs/operations/crm-showroom.md`. Each of Tasks 1
-to 9 was reviewed on its own, and the findings that needed code were fixed. When this section was written, Task 10 (the fixes from the
-Task 9 review, the pictures and these documents) and the branch as a whole had not been reviewed. Where the build differs from sections 3 to 9, or decides what they leave open:
+in 4, 5.2 and 6.5, which was corrected on 24 Dec 2026 during the build. The dealer guide is `docs/operations/crm-showroom.md`. Each of
+Tasks 1 to 10 was reviewed on its own, and the findings that needed code were fixed.
+
+**The final review** of the whole branch was on 24 Dec 2026, in three areas (server and data; the web application; tests, documents and what
+a public repository may hold) beside the review of Task 10. It found nothing Critical. One wave of fixes followed:
+
+- a walk-in given up after an unclear answer no longer stops every later one for a tick;
+- an ordinary toast no longer closes "You're up";
+- ten older CRM handlers said a record "was read again" before any read had answered, or when it failed; they now wait for the answer, and
+  otherwise say that it could not be read again;
+- focus goes to the page's heading when the store on screen changes under it, on every CRM page;
+- the ticks and "Show the visit" in the walk-in dialog stand beside the text that is read out, not in it;
+- the 409 for a walk-in nobody can take says so truly for an empty queue too, and five tests and fakes are stricter or say more when they
+  fail;
+- the guides, the website and this section say plainly what is lost or not prevented.
+
+What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or decides what they leave open:
 
 ### 12.1 Server (section 6)
 
@@ -356,8 +370,10 @@ Task 9 review, the pictures and these documents) and the branch as a whole had n
 
 - **"Cannot take customers here"** takes the place of "Available". For someone Away or With a customer it stands beneath their status, so a
   manager sees both facts (5.2 did not say).
-- **Lists are also read every 60 seconds** while the tab is visible, and when the window gets the focus. No push is sent when a person is
-  disabled or loses a role, and a push can be lost.
+- **The Showroom page's lists are also read every 60 seconds** while the tab is visible, and when the window gets the focus. No push is sent
+  when a person is disabled or loses a role, and a push can be lost. Customer and lead pages do not read the open visits every 60 seconds:
+  they follow the pushes and the window's focus.
+- **A push may retry a list whose first read failed**, so a part that could not be loaded can appear by itself.
 - **5.6, live updates.** A visit that starts or ends has every day's list of the store read again, not only today's: a visit left open
   overnight belongs to an earlier day. Pushes are gathered for 5 seconds, 15 at most, before the lists are read.
 - **"Left on {day}" lists visits by the day they began**, as the server's board does, with the line "Visits that began on this day and have
@@ -365,8 +381,8 @@ Task 9 review, the pictures and these documents) and the branch as a whole had n
   (12.6).
 - **Section 7, customer names as links** follow `customer.read` at any store, as on every other CRM list, not at the selected store.
 - **5.4, a visit that ends under an open End visit dialog** is said at once, and only Close is left; what was typed stays to be read.
-- **The outcome of a write is always said.** When the dialog has gone during its save (another store or page was opened), a toast says how it
-  went and names the store. This holds for logging a walk-in and for ending a visit.
+- **The outcome of logging a walk-in and of ending a visit is always said.** When the dialog has gone during its save (another store or page
+  was opened), a toast says how it went and names the store. The queue's changes do not (12.7).
 
 **Logging a walk-in (5.3)**
 
@@ -403,7 +419,9 @@ Task 9 review, the pictures and these documents) and the branch as a whole had n
 - It is raised once for each visit, not once in 60 seconds. After a reconnect it is closed when a complete list of open visits no longer
   holds its visit, or the store is no longer the person's.
 - Its link selects the visit's store.
-- At most three toasts show. A fourth takes the place of the oldest one that goes by itself, else of the oldest.
+- At most three toasts show. A fourth takes the place of the oldest one that goes by itself; one that stays gives way only to another that
+  stays. While three that stay show, an ordinary toast is announced to screen readers and not shown (12.7).
+- **Following its link closes an open dialog**, and what was typed there is lost: the person chose to go to the customer who waits.
 
 **In the whole application, found by this project's tests in a real browser**
 
@@ -411,6 +429,7 @@ Task 9 review, the pictures and these documents) and the branch as a whole had n
   this project; it is fixed in the shared dialog.
 - Toasts could cover a dialog's buttons. From 1024 px wide they now stand beside an open dialog, narrower than usual. In a narrower window the
   dialog has room to scroll its buttons clear of them.
+- `AdminShell.test.tsx`, outside this feature, was changed to remove an older race between the test and the page.
 
 ### 12.3 End-to-end test (section 9)
 
@@ -424,8 +443,8 @@ their own page; one, two and three toasts leave an open dialog alone at 1024 x 7
 manager removes a salesperson; a lead's page offers the visit. `production-build.spec.ts` has one more test: the Showroom page, both dialogs
 and an ordinary toast under the API's Content Security Policy.
 
-The last runs, on 24 Dec 2026 at f9e8997: the whole suite 70 passed, the production-build project 7 passed. What was committed after them is
-pictures, website text and documents.
+The last runs, on 25 Dec 2026 at 6837b67, after the fixes of the final review: the whole suite 70 passed, the production-build project 7
+passed. What was committed after them is one picture, website text and documents.
 
 Axe runs at 1280 and 1024 px on the states the journey visits, contrast included. Visited without a check:
 
@@ -462,15 +481,16 @@ keys on the choices, and where the focus goes after each save.
 ### 12.5 Known gaps left on the server
 
 - **No rule against a second open visit** for one customer at one store: the server accepts it. The screen prevents it for a customer found by
-  search; two people at the same moment, or a customer typed as new who is one already, still get two.
+  search when the open visits can be read and theirs is among the 200 newest; otherwise, or when two people log at the same moment, or for a
+  customer typed as new who is one already, there are two.
 - **No idempotency key on logging a walk-in**, like the other CRM writes: a second press while the server still works on the first can log
   the visit twice.
 - **Visits** have no version, and cannot be changed, deleted or reopened. The outcome is free text, so it cannot be reported on.
 - **The day's list is by arrival day** (12.2).
 - **The history shows "Showroom visit (BeBack)."**, the code's word instead of "Be-back": the server writes that text when the visit is logged,
   so a change would leave older entries as they are.
-- **The queue leaves out a member who is not a person of the dealership.** The hidden row keeps its place, so a move past it would always
-  be refused. Nothing suggests that such rows exist.
+- **A role with `lead.assign` and without `lead.read`** would get the queue with its names back from a move, a reorder or a removal, as from
+  the older operations before this project. No built-in role has the one without the other.
 - **No push when a person is disabled or loses a role**; an open page learns it within a minute.
 - **No push group for each store**: every signed-in user of the dealership gets the ids (no names) of showroom events at stores they cannot
   see, and the web drops them (known from project 1).
@@ -484,12 +504,14 @@ keys on the choices, and where the focus goes after each save.
 
 - **Two small server rules, recommended before dealers use the page.** Refuse a second open visit for the same customer at the same store,
   and accept a key made by the browser with each walk-in, so that a retry returns the first visit. Reviews of four tasks in a row found new
-  ways around the screen's own checks. The two rules would close every path in 12.7 and let most of the page's memory of unclear tries go.
+  ways around the screen's own checks. The two rules would close every path in 12.7 but one, and let most of the page's memory of unclear
+  tries go. The one left: the same person typed as new, with no phone or email, by a second greeter; no server rule can know them.
 - **Two buttons with nearly the same name.** The customer and lead pages carry "Log a visit" (a line in the history, from project 1) and "Log
   a showroom visit" (a real visit). The older dialog now says the difference. Rename it (for example "Add a past visit"), remove it, or leave
   it?
 - **"Left on {day}" lists visits by the day they began.** Listing them by the day they ended needs a server change.
-- **"You're up" stays until it is closed**, unlike every other toast (12.2).
+- **"You're up" stays until it is closed**, unlike every other toast (12.2), and exists only inside the CRM area: a salesperson who is in
+  Chat or Administration when the customer arrives is not told, and one who goes there loses the note.
 - **Whether a plain list of known gaps belongs in this public repository** (12.5 and 12.7). Asked for project 1 as well; no answer is recorded.
 - Told to the owner, with no decision needed unless he wants another: following "In the showroom now" on a lead page changes the selected
   store; customer names are links for people with `customer.read` at any store; the fix to every dialog and toast in the application (12.2);
@@ -506,10 +528,23 @@ one of the two."), when the open visits could be read:
 - a customer typed as new is one who is in the showroom already;
 - a second press, or a second person, comes while the server still works on the first save;
 - unclear tries are not shared between the Showroom, a customer's page and a lead's page; the read before every save covers a chosen
-  customer only.
+  customer only;
+- a customer found by search is in the showroom already, and the read before the first save fails: the save is sent;
+- a customer found by search has an open visit older than the 200 newest: the dialog says only that the newest were checked.
+
+The page's rules lean on two things the server does and no web test pins: a visit keeps the up type that was sent, and names its customer
+"First Last".
 
 **Other gaps**
 
+- **Queue changes do not say how they went once the person has left:** when another store or page is opened during a move, a removal or a
+  change of one's own place, a refusal or an unclear outcome is not said. "... was removed from the queue." does not name the store. The queue
+  is read again on return and shows what is true.
+- **Unclear tries and an unread list:** while the open visits cannot be read, a chosen customer cannot be logged because of an unclear try for
+  another chosen customer. Reloading the page is the way on.
+- **Older dialogs:** a toast's link followed while a dialog of the daily-work screens is saving takes the dialog away, and a refusal or
+  unclear outcome is then not said. A success still is.
+- **An ordinary toast while three "You're up" show** is read out by a screen reader and not seen.
 - **Toasts:** below 1024 px they lie over a dialog, whose buttons can be scrolled clear. While a dialog is open a toast's Close cannot be
   reached by keyboard. "You're up" does not name its store. Its link opened in another tab shows that tab's own store.
 - **Customer pages:** a visit somebody else logs does not refresh the open customer's History, because the push names no customer. When a visit
@@ -517,9 +552,6 @@ one of the two."), when the open visits could be read:
 - **Slow or lost connection:** when the open visits answer slowly or with errors, the first save waits for the retries. A first read made
   offline shows a spinner until the connection is back, as elsewhere.
 - **Clock change:** on the night the clocks go back, a visit can read "1:30 AM to 1:10 AM", with the right length beside it.
-- **Focus** is left on the page body when `/api/me` no longer has the store on screen. Seen on the Showroom page; the cause looks common to the
-  CRM area. To be looked at in the final review.
-- **Offline words elsewhere:** other CRM screens may say that a record "was read again" when no read answered, a fault fixed on this page. To
-  be looked at in the final review.
+- **Focus** falls to the page body when a person loses only the right to log walk-ins while the page's "Log a walk-in" button has it.
 - **Tests:** the fake server has one fixed clock, so it cannot show two servers that disagree about the time. Two guards could be removed with
   no test failing, each behind another that does the same. States without an accessibility check are in 12.3.

@@ -345,9 +345,10 @@ the corner of the page (a toast):
 - "You're up: a customer is waiting in the showroom.", with "Open the showroom", when someone else logs a walk-in for you.
 
 A toast never names the customer. The first two go by themselves after 6 seconds, and stay while the pointer or keyboard is on them.
-"You're up" stays until you close it or follow it, or the visit is ended. You get no toast for something you did yourself: assigning a lead
-to yourself, entering a lead that comes to you, or logging a walk-in for yourself. Toasts appear only in the CRM, not
-in Chat or Administration, and each open tab shows its own.
+"You're up" stays while you are in the CRM, until you close it or follow it, or the visit is ended. It is gone if you open Chat or
+Administration or reload the page, and a fourth one closes the oldest; the Showroom page always shows who is waiting. You get no toast for
+something you did yourself: assigning a lead to yourself, entering a lead that comes to you, or logging a walk-in for yourself. Toasts
+appear only in the CRM, not in Chat or Administration, and each open tab shows its own.
 
 Not everything is live. A colleague's status change on a lead, their messages, logged calls and task changes show the next time the page
 reads, or when you try to change the same record.

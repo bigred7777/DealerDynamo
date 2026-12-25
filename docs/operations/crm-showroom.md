@@ -96,7 +96,8 @@ Press "Log a walk-in" as soon as you have greeted the customer.
      already a customer (same email, or same phone and last name), the visit is logged for them." A phone number alone never matches.
 2. **"Why they are here":** "Fresh", "Be-back" (they have been here before) or "Appointment". If the customer you found has a sales
    appointment at the store today, the page says so, for example "Jamie Sample has an appointment today at 2:00 PM with Riley Example.", and
-   chooses Appointment and that salesperson. You can change both. Service and delivery appointments are not mentioned.
+   chooses Appointment, and that salesperson if they can take customers at this store. You can change both. Service and delivery
+   appointments are not mentioned.
 3. **"Salesperson":** "Next up: Morgan Example", or "Someone else" and then a name under "Who is with the customer". The list holds the
    people who can take customers at this store, in the queue or not.
 4. Press "Log walk-in".
@@ -132,7 +133,8 @@ name. Look at the list first.
 
 Two visits for one customer cost a salesperson their place in the queue, so the page tries to prevent it. It cannot always do so:
 
-- A customer you **found** by search is checked against the list just before the visit is logged. If they are there, the page stops you.
+- A customer you **found** by search is checked against the list just before the visit is logged. If they are on it, the page stops you. If
+  the list cannot be read at that moment, or more than 200 visits are open and theirs is an older one, the visit can be logged a second time.
 - A customer you **typed as new** may turn out to be a customer who is in the showroom already. The visit is logged, and the page then says
   "They already had an open visit: end one of the two."
 - Two people who log the same customer at the same moment can both succeed. So, rarely, can a second try after the connection dropped.
@@ -161,7 +163,10 @@ When somebody else logs a walk-in for you, a note appears in the corner of whate
 in the showroom." "Open the showroom" takes you to the page, at the store where the customer is.
 
 - It never names the customer. The name is on the Showroom page.
-- It stays until you press "Close" or "Open the showroom", or the visit is ended. Other notes go by themselves after a few seconds.
+- It stays while you are on CRM pages, until you press "Close" or "Open the showroom", or the visit is ended. Other notes go by themselves
+  after a few seconds.
+- It is gone if you open Chat or Administration, or reload the page. At most three notes show at once, so a fourth "You're up" closes the
+  oldest. The Showroom page always shows who is waiting.
 - You get none for a walk-in you logged yourself.
 - It appears only on CRM pages, not in Chat or Administration, and not when DealerDynamo is closed. The greeter should still look for you.
 
@@ -172,7 +177,7 @@ in the showroom." "Open the showroom" takes you to the page, at the store where 
 When the customer leaves, press "End visit" beside their name. Anyone who works leads at the store can end any visit, so none stays open
 because its salesperson went home.
 
-"Outcome" is required, up to 200 characters. The "Quick choices" fill it in: "Sold", "Left a deposit", "Will come back", "Left without
+"Outcome" is required, up to 200 characters. The buttons above it fill it in: "Sold", "Left a deposit", "Will come back", "Left without
 buying", "Went to finance". You can change the words. The outcome is a note about the visit: "Sold" there does not mark the lead or the
 opportunity as sold.
 
@@ -198,7 +203,8 @@ holds "Visits that began on this day and have ended." A customer who came on 22 
 
 **A store with no time zone.** In place of this list you see "Earlier visits" and "This store has no time zone set, so the list of earlier
 visits cannot be worked out. DealerDynamo sets it: contact DealerDynamo support." The queue, the customers in the showroom and logging a
-walk-in still work, with times on your own computer's clock. DealerDynamo staff set a store's time zone, not your administrator.
+walk-in still work, with times on your own computer's clock, and today's appointments are not checked. DealerDynamo staff set a store's time
+zone, not your administrator.
 
 ---
 
