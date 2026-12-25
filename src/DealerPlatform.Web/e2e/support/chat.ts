@@ -171,6 +171,23 @@ export function watchHubPush(page: Page, hubPath: string, targets: readonly stri
 }
 
 /**
+ * Counts every push to one of `targets` of `type` on the hub at `hubPath` from now on, for a push that must not come: start it before the
+ * action, and read the count once a push the server sends later or at the same time has been heard.
+ */
+export function countHubPushes(page: Page, hubPath: string, targets: readonly string[], type: string): () => number {
+  let count = 0;
+  const watch = (socket: PlaywrightSocket) => {
+    if (new URL(socket.url()).pathname !== hubPath) return;
+    socket.on("framereceived", (frame) => {
+      if (holdsPush(typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8"), targets, type)) count += 1;
+    });
+  };
+  page.on("websocket", watch);
+  for (const socket of openSockets.get(page) ?? []) watch(socket);
+  return () => count;
+}
+
+/**
  * Opens `address` on `page` and waits until the page's connection to the hub at `hubPath` has answered SignalR's handshake (an empty
  * JSON object), so a push expected right after the navigation cannot be missed because the connection was still being made. Returns
  * that connection.

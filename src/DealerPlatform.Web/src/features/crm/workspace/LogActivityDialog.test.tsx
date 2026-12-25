@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { crmStore, exampleStore } from "../../../test/fixtures/crm";
+import { visitOf } from "../../../test/fixtures/crmShowroom";
 import { leadOf, openWorkspace, workspaceCustomer, workspaceCustomerId, workspaceStoreId } from "../../../test/crmWorkspace";
 import { appSettled } from "../../../test/settled";
 import { crmKeys } from "../crmKeys";
@@ -100,6 +101,37 @@ describe("Log what happened", () => {
     await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByRole("button", { name: "Log a call" }));
     expect(dialog()).toHaveAccessibleDescription("This goes on the customer's open lead at Example Motors.");
+  });
+
+  it("Log_a_visit_for_someone_in_the_showroom_says_where_their_visit_is_and_follows_the_list", async () => {
+    const user = userEvent.setup();
+    const here = visitOf(1, { customerId: workspaceCustomerId, customerName: "Jordan Sample" });
+    const app = await openWorkspace({ crm: { showroom: { visits: { [workspaceStoreId]: [here] } } } });
+    await screen.findByRole("link", { name: "In the showroom now" });
+    const reads = () => app.crm.showroomRequests.length;
+    const before = reads();
+    await user.click(screen.getByRole("button", { name: "Log a visit" }));
+    expect(dialog()).toHaveAccessibleDescription(
+      "This goes on the customer's open lead at Example Motors. This only adds to the history. The customer's showroom visit is under In the showroom now.",
+    );
+    await noAxeViolations();
+    // The page's own control has read the list: the dialog asks nothing more.
+    expect(reads()).toBe(before);
+    // The visit ends meanwhile: the control is the button again, and the words with it.
+    app.crm.state.showroom.visits[workspaceStoreId] = [];
+    await act(() => app.queryClient.invalidateQueries({ queryKey: crmKeys.openVisits(workspaceStoreId) }));
+    await screen.findByText(/use Log a showroom visit\.$/);
+    expect(dialog()).toHaveAccessibleDescription(
+      "This goes on the customer's open lead at Example Motors. This only adds to the history. If the customer is in the showroom now, use Log a showroom visit.",
+    );
+  });
+
+  it("Log_a_visit_at_a_store_where_someone_else_is_in_the_showroom_names_the_button", async () => {
+    const user = userEvent.setup();
+    await openWorkspace({ crm: { showroom: { visits: { [workspaceStoreId]: [visitOf(2)] } } } });
+    await appSettled();
+    await user.click(screen.getByRole("button", { name: "Log a visit" }));
+    expect(dialog()).toHaveAccessibleDescription(/use Log a showroom visit\.$/);
   });
 
   it("Log_a_visit_names_the_other_button_only_to_people_who_have_it", async () => {

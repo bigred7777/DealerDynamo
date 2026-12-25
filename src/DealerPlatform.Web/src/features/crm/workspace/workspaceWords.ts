@@ -172,6 +172,8 @@ export const workspaceWords = {
     /** Log a visit only: it is not the showroom's own Log a showroom visit, which people with that button are pointed to. */
     visitOnly: "This only adds to the history.",
     visitInstead: "If the customer is in the showroom now, use Log a showroom visit.",
+    /** The same when they are in the showroom already: the page then has the link In the showroom now in that button's place. */
+    visitHere: "The customer's showroom visit is under In the showroom now.",
     direction: "Who called",
     outbound: "You called them",
     inbound: "They called you",

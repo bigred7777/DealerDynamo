@@ -8,9 +8,11 @@ import { comeBack, failure, floorShown, meReads, movingClock, noAxeViolations, w
 import { storageText } from "../../../test/crmTasks";
 import { leadDetail, openLead, openWorkspace, workspaceCustomerId } from "../../../test/crmWorkspace";
 import { fakeRealtime } from "../../../test/fakeRealtime";
-import { appointment, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
+import { appointment, crmId, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
 import { queueOf, showroomPeople as p, visitOf, type BoardVisit, type ShowroomState } from "../../../test/fixtures/crmShowroom";
 import { appSettled } from "../../../test/settled";
+import { crmKeys } from "../crmKeys";
+import type { OpenVisits } from "../crmTypes";
 
 /**
  * "Log a showroom visit" on the customer page and the lead page (CRM showroom design 5.5), and the Log a walk-in dialog for a customer who
@@ -188,6 +190,18 @@ describe("Log a showroom visit: in the showroom now", () => {
     await user().selectOptions(storeChoice(), bay.rooftopId);
     await appSettled();
     expect(button()).toBeInTheDocument();
+  });
+
+  it("A_list_cut_off_at_200_without_them_offers_the_button_and_the_dialog_says_what_was_checked", async () => {
+    // Jordan's is the oldest of 201 open visits, so the server leaves it out and says there are more.
+    const others = Array.from({ length: 200 }, (_, i) => visitOf(i + 2, { customerId: crmId("c9", i + 2), arrivedAt: new Date(Date.parse("2026-12-18T14:00:00Z") + i * 1000).toISOString() }));
+    const app = await openPage("customer", { visits: [jordanHere({ arrivedAt: "2026-12-17T15:00:00Z" }), ...others] });
+    expect(app.queryClient.getQueryData<OpenVisits>(crmKeys.openVisits(example.rooftopId))).toMatchObject({ more: true });
+    noLink();
+    await open();
+    expect(inside().getByText("Only the 200 most recent open visits were checked.")).toBeInTheDocument();
+    expect(press("Log walk-in")).toBeInTheDocument();
+    await noAxeViolations();
   });
 
   it("It_is_read_once_and_on_coming_back_but_not_by_the_minute", async () => {

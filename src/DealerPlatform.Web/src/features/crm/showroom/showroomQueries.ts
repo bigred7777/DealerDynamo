@@ -117,6 +117,11 @@ export function useOpenVisits(storeId: string, onRead?: OnRead, polled = true) {
   return query;
 }
 
+/** The open visits as something else on the page last read them, kept up with it; reads nothing itself. Undefined: not read yet. */
+export function useKnownOpenVisits(storeId: string): OpenVisits | undefined {
+  return useQuery({ ...openVisitsRead(storeId), enabled: false }).data;
+}
+
 export type OpenVisitsQuery = ReturnType<typeof useOpenVisits>;
 
 /**

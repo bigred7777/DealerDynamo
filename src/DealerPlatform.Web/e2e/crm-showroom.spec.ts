@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { expectAccessibleAtBothWidths, expectSameWindow, gotoWithHub, markWindow, runId, tabTo, watchHubPush, watchSockets } from "./support/chat";
+import { countHubPushes, expectAccessibleAtBothWidths, expectSameWindow, gotoWithHub, markWindow, runId, tabTo, watchHubPush, watchSockets } from "./support/chat";
 import {
   afterRender,
   boxOf,
@@ -202,6 +202,12 @@ test("a walk-in for a new customer, logged with Enter, calls the salesperson who
   const averyCalled = watchHubPush(averyPage, hub, ["assigned"], started);
   const morganHeard = watchHubPush(morganPage, hub, ["notify"], started);
   const rileyHeard = heard(watchHubPush(rileyPage, hub, ["notify"], started));
+  // The personal copy must reach nobody else. (A page would show no toast for it either, so the toast's absence alone does not say that.)
+  const personal = {
+    avery: countHubPushes(averyPage, hub, ["assigned"], started),
+    morgan: countHubPushes(morganPage, hub, ["assigned"], started),
+    riley: countHubPushes(rileyPage, hub, ["assigned"], started),
+  };
   const answer = walkInAnswer(morganPage);
   await field(morganPage, "Email").press("Enter");
   const logged = await answer;
@@ -242,7 +248,14 @@ test("a walk-in for a new customer, logged with Enter, calls the salesperson who
   await expect(toast(morganPage, `Walk-in logged for ${avery.name}.`)).toHaveCount(0, live);
   await expect.poll(() => Date.now() - calledAt, { message: "longer than an ordinary toast is shown", timeout: ordinaryToast * 2 }).toBeGreaterThan(ordinaryToast + 1000);
   await expect(youAreUp(averyPage)).toHaveCount(1);
+  // More than 7 s after the salesperson's own copy came, no other page has been sent one, and nobody else is called.
+  expect(personal.avery(), "personal pushes to the salesperson").toBe(1);
+  expect(personal.morgan(), "personal pushes to the manager who logged it").toBe(0);
+  expect(personal.riley(), "personal pushes to the other salesperson").toBe(0);
+  await expect(youAreUp(morganPage)).toHaveCount(0);
+  await expect(youAreUp(rileyPage)).toHaveCount(0);
   await expectAccessibleAtBothWidths(averyPage, "My day with You're up");
+  await expectAccessibleAtBothWidths(morganPage, "the manager's Showroom page with somebody in the showroom");
 });
 
 test("the salesperson reaches the toast with Tab and follows it to the showroom", async () => {
@@ -354,6 +367,8 @@ test("a walk-in from the customer's own page calls the named salesperson beside 
 
   await gotoWithHub(morganPage, `/crm/customers/${customerId}`, hub);
   await expect(heading(morganPage, customer.name)).toBeVisible();
+  await expect(morganPage.getByRole("button", { name: "Log a showroom visit" })).toBeVisible();
+  await expectAccessibleAtBothWidths(morganPage, "the page of a customer who is not in the showroom");
   await morganPage.getByRole("button", { name: "Log a showroom visit" }).click();
   await expect(dialog(morganPage)).toHaveAccessibleName("Log a walk-in");
   await expect(dialog(morganPage).getByRole("searchbox")).toHaveCount(0);
@@ -416,6 +431,10 @@ test("one, two and three toasts leave a dialog's buttons within reach at 1024 x 
   await averyPage.setViewportSize({ width: 1024, height: 768 });
 
   // The manager ends the first of the three visits: its toast goes by itself, and nothing else changes.
+  const toastIds = async () => Promise.all((await youAreUp(averyPage).all()).map((item) => item.getAttribute("data-toast-id")));
+  // In the order the visits were logged, so the first is the customer's.
+  const called = await toastIds();
+  expect(new Set(called).size).toBe(3);
   const over = watchHubPush(averyPage, hub, ["notify"], ended);
   await morganPage.getByRole("button", { name: `End visit: ${customer.name}` }).click();
   await dialog(morganPage).getByRole("button", { name: "Left without buying" }).click();
@@ -423,6 +442,7 @@ test("one, two and three toasts leave a dialog's buttons within reach at 1024 x 
   await expect(dialog(morganPage)).toBeHidden();
   await over.received();
   await expect(youAreUp(averyPage)).toHaveCount(2, live);
+  expect(await toastIds(), "the toasts of the two visits still open").toEqual(called.slice(1));
   await expect(averyDialog).toBeVisible();
   await expect(field(averyPage, "Last name")).toHaveValue("Placeholder");
 
