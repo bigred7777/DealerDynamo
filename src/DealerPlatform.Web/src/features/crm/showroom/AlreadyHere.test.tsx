@@ -333,6 +333,22 @@ describe("The customer is here: handing over", () => {
     expect(app.crm.state.showroom.queues[storeId]?.map((m) => m.userId)).toEqual([p.riley, p.morgan, p.me]);
   });
 
+  // Final review B, m3: whoever gets the customer back has not been told by anybody.
+  it("After_my_own_handover_the_wait_starts_again_for_whoever_was_told_before", async () => {
+    const { app, pass } = await openTimed();
+    await press(tell);
+    await inside().findByText(told());
+    await pass(120_000);
+    await press(mine);
+    await closed();
+    app.crm.state.showroom.visits[storeId] = [visit];
+    await returnToWindow();
+    await chooseJordan();
+    expect(inside().getByText(withRiley)).toBeInTheDocument();
+    expect(inside().queryByText(told())).not.toBeInTheDocument();
+    handOverWaits(tellFirst);
+  });
+
   it("Nobody_else_available_is_said_and_the_queue_read_again", async () => {
     const app = await openStop({ stores: [manager] });
     app.crm.state.showroom.queues[storeId] = queueOf([p.riley, "WithCustomer"], [p.morgan, "Away"]);

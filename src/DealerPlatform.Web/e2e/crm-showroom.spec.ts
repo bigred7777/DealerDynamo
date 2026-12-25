@@ -100,6 +100,14 @@ const next = "Hand to the next person up";
 const mine = "Take this customer myself";
 /** The answer to the next walk-in this page logs. */
 const walkInAnswer = (page: Page) => page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/showroom/visits");
+/** Counts the writes the second salesperson's page sends from now on to addresses that end with `path`. */
+const averyRequests = (path: string) => {
+  let sent = 0;
+  averyPage.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname.endsWith(path)) sent += 1;
+  });
+  return () => sent;
+};
 /** When a watched push was heard. */
 const heard = async (watch: { received(): Promise<void> }) => {
   await watch.received();
@@ -325,8 +333,12 @@ test("a salesperson who greets a customer who is here tells their salesperson, w
   const tell = `Tell ${avery.name} the customer is waiting`;
   // Somebody who is not a manager tells first; they may take the customer at once.
   await expect(dialog(rileyPage).getByRole("button", { name: mine })).toBeVisible();
-  await expect(dialog(rileyPage).getByRole("button", { name: next })).toHaveCount(0);
+  // The handover has its place from the start, and says what it waits for.
+  const handOn = dialog(rileyPage).getByRole("button", { name: next });
+  await expect(handOn).toHaveAttribute("aria-disabled", "true");
+  await expect(handOn).toHaveAccessibleDescription(`Tell ${avery.name} first. Two minutes later you can hand the customer to the next person up.`);
   await expect(dialog(morganPage).getByRole("button", { name: next })).toBeVisible();
+  await expect(dialog(morganPage).getByRole("button", { name: next })).not.toHaveAttribute("aria-disabled");
   await expect(youAreUp(averyPage)).toHaveCount(0);
 
   const averyHeard = watchHubPush(averyPage, hub, ["assigned"], calledBack);
@@ -339,8 +351,8 @@ test("a salesperson who greets a customer who is here tells their salesperson, w
   await averyHeard.received();
   await expect(youAreUp(averyPage)).toHaveCount(1, live);
   await expect(dialog(rileyPage).getByText(new RegExp(`^${avery.name} was told at \\d{1,2}:\\d{2} [AP]M\\.$`))).toBeVisible();
-  await expect(dialog(rileyPage).getByText(/^You can hand the customer to the next person up at \d{1,2}:\d{2} [AP]M\.$/)).toBeVisible();
-  await expect(dialog(rileyPage).getByRole("button", { name: next })).toHaveCount(0);
+  await expect(handOn).toHaveAttribute("aria-disabled", "true");
+  await expect(handOn).toHaveAccessibleDescription(/^You can hand the customer to the next person up at \d{1,2}:\d{2} [AP]M\.$/);
 
   // The manager asks a moment later: nothing is sent a second time, and the page says why.
   await dialog(morganPage).getByRole("button", { name: tell }).click();
@@ -385,16 +397,53 @@ test("a manager hands the visit to the next person up, and both salespeople are 
   await expectAccessibleAtBothWidths(rileyPage, "the Showroom page of a salesperson who was handed a visit");
 });
 
+test("a customer typed as new who is here is stopped by the server", async () => {
+  // Under another name, so that nothing on the page can tell: only the email is theirs, and only the server compares it.
+  await expect(openVisits(morganPage)).toContainText(customer.name);
+  await morganPage.getByRole("button", { name: "Log a walk-in" }).click();
+  await radio(morganPage, "New customer").check();
+  await field(morganPage, "First name").fill("Jamie");
+  await field(morganPage, "Email").fill(customer.email);
+  await expect(dialog(morganPage).getByText(`Next up: ${avery.name}`)).toBeVisible(afterPush);
+  await expect(dialog(morganPage).getByRole("button", { name: "Show the visit" })).toHaveCount(0);
+  const answer = walkInAnswer(morganPage);
+  await dialog(morganPage).getByRole("button", { name: "Log walk-in" }).click();
+  const refused = await answer;
+  expect(refused.status()).toBe(409);
+  const problem = (await refused.json()) as { type?: string; visitId?: string };
+  expect(problem.type).toMatch(/\/customer-already-in-showroom$/);
+  expect(problem.visitId?.toLowerCase()).toBe(firstVisit.toLowerCase());
+  await expect(dialog(morganPage).getByText(new RegExp(`${riley.name} has been with this customer since `))).toBeVisible();
+  await expect(dialog(morganPage).getByText(`They are already a customer: ${customer.name}.`)).toBeVisible();
+  await expect(dialog(morganPage).getByRole("button", { name: `Tell ${riley.name} the customer is waiting` })).toBeFocused();
+  await expect(dialog(morganPage).getByRole("button", { name: "Log walk-in" })).toHaveCount(0);
+  await expectAccessibleAtBothWidths(morganPage, "the walk-in dialog the server stopped");
+  await dialog(morganPage).getByRole("button", { name: "Show the visit" }).click();
+  await expect(dialog(morganPage)).toBeHidden();
+  await expect(morganPage.getByRole("button", { name: /^End visit: / })).toHaveCount(1);
+});
+
 test("a salesperson takes the visit from the open visits, and the customer's history names everybody", async () => {
   // One's own visit has no such button, and only a manager hands on.
   await expect(rileyPage.getByRole("button", { name: `${mine}: ${customer.name}` })).toHaveCount(0);
-  await expect(averyPage.getByRole("button", { name: `${next}: ${customer.name}` })).toHaveCount(0);
   const take = averyPage.getByRole("button", { name: `${mine}: ${customer.name}` });
   await expect(take).toBeVisible(afterPush);
+  await expect(averyPage.getByRole("button", { name: `${next}: ${customer.name}` })).toHaveCount(0);
   const rileyHeard = watchHubPush(rileyPage, hub, ["handedOver"], handed);
-  await take.click();
+  // The button in the list only asks: more presses of Enter change nothing.
+  const handovers = averyRequests("/handover");
+  await take.focus();
+  for (let i = 0; i < 3; i += 1) await averyPage.keyboard.press("Enter");
+  await expect(dialog(averyPage)).toHaveAccessibleName(mine);
+  await expect(dialog(averyPage)).toHaveAccessibleDescription(`${customer.name}, with ${riley.name}.`);
+  await expect(dialog(averyPage)).toBeFocused();
+  await expectAccessibleAtBothWidths(averyPage, "the dialog that asks before a visit is taken");
+  expect(handovers(), "handovers sent before anybody confirmed").toBe(0);
+  await dialog(averyPage).getByRole("button", { name: "Take this customer" }).click();
+  await expect(dialog(averyPage)).toBeHidden();
+  expect(handovers(), "handovers sent").toBe(1);
   await expect(toast(averyPage, `${customer.name}'s visit is now with ${avery.name}.`)).toBeVisible();
-  await expect(averyPage.getByRole("button", { name: `End visit: ${customer.name}` })).toBeFocused();
+  await expect(hereHeading(averyPage)).toBeFocused();
   await expect(take).toHaveCount(0);
   await rileyHeard.received();
   await expect(toast(rileyPage, `${customer.name}'s visit was handed to ${avery.name}.`)).toBeVisible(live);

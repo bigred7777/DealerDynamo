@@ -6,7 +6,7 @@ import { axe } from "vitest-axe";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
-import { comeBack, failure, floorShown, gets, heldLimits, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
+import { comeBack, failure, floorShown, gets, heldLimits, here, hereHeading, meReads, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
 import { appointment, crmStore, crmStoreIds, exampleStore, managerCodes, salespersonCodes } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
 import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
@@ -1329,14 +1329,19 @@ describe("Log a walk-in: refusals and rules", () => {
   });
 
   it("At_the_store_s_midnight_the_check_is_for_the_new_day", async () => {
-    const clock = movingClock("2026-12-19T04:59:00Z");
-    const app = await openDialog({ now: clock.now });
+    // Only the page's tick is on a fake timer: the search and the choice wait for nothing but the machine (final review B, m5).
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let at = "2026-12-19T04:59:00Z";
+    const app = await openDialog({ now: () => new Date(at) });
     await choose();
-    await clock.pass(90_000);
+    at = "2026-12-19T05:00:30Z";
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
     await waitFor(() => {
       expect(appointmentReads(app).map((r) => r.query["from"])).toEqual(["2026-12-18T05:00:00.000Z", "2026-12-19T05:00:00.000Z"]);
     });
-  });
+  }, 30_000);
 
   it("No_customer_data_in_the_address_history_or_storage", async () => {
     const app = await openDialog();
