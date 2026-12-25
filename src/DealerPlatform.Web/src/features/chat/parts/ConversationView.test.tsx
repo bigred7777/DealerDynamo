@@ -8,10 +8,10 @@ import { axe } from "vitest-axe";
 import { renderChat, fakeOnScreen } from "../../../test/chatArea";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { fakeChatServer, fakeUserId, type FakeChatOptions, type SeedMessage } from "../../../test/fixtures/chat";
+import { newUuid, type RandomFill } from "../../../app/newUuid";
 import { fakeTenantId } from "../../../test/fixtures/tenants";
 import { server } from "../../../test/server";
 import { appSettled } from "../../../test/settled";
-import { newClientMessageId, type RandomFill } from "../chatModel";
 import { dealerThreadSource, staffSupportSource, type ConversationSource } from "../chatQueries";
 import { ConversationView } from "./ConversationView";
 
@@ -34,7 +34,7 @@ function counter() {
   };
   return { random, made: () => n };
 }
-const idNumber = (n: number) => newClientMessageId((bytes) => bytes.fill(n));
+const idNumber = (n: number) => newUuid((bytes) => bytes.fill(n));
 
 function dealer(options: Partial<FakeChatOptions> = {}) {
   const fake = fakeChatServer({

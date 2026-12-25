@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import type { OpenVisitRef } from "../../../api/problem";
 import { currentSessionGeneration } from "../../../api/queryClient";
+import { newUuid } from "../../../app/newUuid";
 import { Banner, Button, Dialog, Field, PersonPicker, Spinner, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { pickerPeople, useAssignablePeople } from "../crmPeople";
@@ -277,7 +278,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
     setSaving(true);
     const session = currentSessionGeneration();
     // Anything changed since an unclear try is another walk-in to the server, or that one's answer would hide the change.
-    const key = unclearTries.find((t) => t.what === what)?.key ?? crypto.randomUUID();
+    const key = unclearTries.find((t) => t.what === what)?.key ?? newUuid();
     const outcome = await starting.start({ ...request, clientKey: key });
     underWay.current = false;
     // Nothing is said to whoever signs in next (the session can end a moment before the dialog goes).

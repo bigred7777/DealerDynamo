@@ -722,6 +722,17 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
     expect(second).toBe(first);
   });
 
+  it("On_a_page_without_https_a_walk_in_is_logged_too", async () => {
+    // As browsers do there: `crypto.randomUUID` does not exist.
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto), subtle: crypto.subtle });
+    const app = await openDialog();
+    await choose();
+    await save();
+    await closed();
+    expect(keys(app)).toEqual([expect.stringMatching(uuid)]);
+    vi.unstubAllGlobals();
+  });
+
   it("A_typed_person_s_own_visit_raises_no_name_warning_and_is_one_visit", async () => {
     const app = await openDialog({ failing: [lost()] });
     await typeNew({ "First name": "Alex", "Last name": "Fictional" });

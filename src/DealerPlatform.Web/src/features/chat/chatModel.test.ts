@@ -10,7 +10,6 @@ import {
   isAtBottom,
   mergeFetched,
   mergePage,
-  newClientMessageId,
   nextScrollTop,
   orderColleagues,
   sendFailureOf,
@@ -158,16 +157,6 @@ describe("timeLabel and colleagueLastMessage", () => {
     expect(colleagueLastMessage("2026-12-10T13:00:00Z", now)).toBe("8:00 AM");
     expect(colleagueLastMessage("2026-12-08T13:00:00Z", now)).toBe("8 Dec 2026");
     expect(colleagueLastMessage(null, now)).toBeUndefined();
-  });
-});
-
-describe("newClientMessageId", () => {
-  it("is a version 4 UUID built from the given random bytes", () => {
-    const id = newClientMessageId((bytes) => bytes.fill(0xab));
-    expect(id).toBe("abababab-abab-4bab-abab-abababababab");
-  });
-  it("defaults to the platform's random source", () => {
-    expect(newClientMessageId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 });
 
