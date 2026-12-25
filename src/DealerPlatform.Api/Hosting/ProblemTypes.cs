@@ -40,7 +40,8 @@ public static class ProblemTypes
     public const string VisitAlreadyEnded = Base + "visit-already-ended";
 
     /// <summary>
-    /// The customer has an open visit from today at the store (CRM return visits Task 1). The <c>visitId</c>, <c>arrivedAt</c> and
+    /// The customer has an open visit at the store that is not known to be from an earlier store day: one from today, or any open one when the
+    /// store has no time zone (CRM return visits Task 1). The <c>visitId</c>, <c>arrivedAt</c> and
     /// <c>salespersonId</c> extensions say which.
     /// </summary>
     public const string CustomerAlreadyInShowroom = Base + "customer-already-in-showroom";

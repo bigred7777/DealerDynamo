@@ -13,7 +13,8 @@ using Microsoft.EntityFrameworkCore;
 namespace DealerPlatform.Crm.Showroom;
 
 /// <summary>A walk-in to log. Exactly one of <see cref="CustomerId"/> and <see cref="NewCustomer"/> (the endpoint has checked the shapes).</summary>
-/// <param name="ClientKey">The key the client sends again when it retries this walk-in; null: none, so a retry is a second walk-in.</param>
+/// <param name="ClientKey">The key the client sends again when it retries this walk-in; null: none, so a retry is judged as a new walk-in
+/// (refused while the customer it logged is here; a second visit when it made a new customer it cannot match).</param>
 public sealed record StartVisit(
     Guid RooftopId, Guid? CustomerId, NewCustomer? NewCustomer, UpType UpType, Guid? SalespersonId, Guid? OpportunityId, Guid? ClientKey);
 

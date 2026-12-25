@@ -24,7 +24,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// opportunityId?, clientKey?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId, customerCreated, replayed,
 /// endedEarlierVisitId}</c> (<c>customerCreated</c> false when an existing customer was used; <c>replayed</c> true when <c>clientKey</c> was sent
 /// before and this is the visit it logged then); 409 <c>no-salesperson-available</c>, <c>customer-already-in-showroom</c> (with <c>visitId</c>,
-/// <c>arrivedAt</c>, <c>salespersonId</c>), or <c>conflict</c> for a key of another store's or customer's visit. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
+/// <c>arrivedAt</c>, <c>salespersonId</c>), or <c>conflict</c> for a key of another store's, another customer's or a deleted visit. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
 /// <item><c>POST /api/showroom/visits/{id}/depart {outcome}</c> (<c>lead.write</c>) → 200; 409 <c>visit-already-ended</c>.</item>
 /// <item><c>GET /api/showroom/{rooftopId}/board?date=yyyy-MM-dd</c> (<c>lead.read</c>): that rooftop-local day's visits (default today
 /// there), newest first; dates outside 1900-01-01..9998-12-31 are 400; 409 <c>no-time-zone</c> when the rooftop has no known time zone.</item>
@@ -106,8 +106,9 @@ public static class ShowroomEndpoints
             .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).")
             .WithProblem(StatusCodes.Status409Conflict,
                 "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or "
-                + "the customer has an open visit from today at the store (problem type customer-already-in-showroom, with that visit's visitId, "
-                + "arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit (problem type conflict). "
+                + "the customer has an open visit at the store from today, or from any day when the store has no time zone (problem type "
+                + "customer-already-in-showroom, with that visit's visitId, arrivedAt and salespersonId); or clientKey belongs to another store's or "
+                + "another customer's visit, or to a deleted one (problem type conflict). "
                 + "Nothing was logged.");
         showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write")
             .Documented().WithName("endShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<DepartResponse>()

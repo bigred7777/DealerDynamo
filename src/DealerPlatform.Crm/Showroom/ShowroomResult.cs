@@ -19,7 +19,8 @@ public enum ShowroomOutcome
     /// <summary>A manager's move whose two members are not neighbours in that direction now (409): the queue changed since it was read.</summary>
     QueueChanged,
     /// <summary>
-    /// A walk-in for a customer who has an open visit from today at the store (409 <c>customer-already-in-showroom</c>, see
+    /// A walk-in for a customer who has an open visit at the store that is not known to be from an earlier store day: one from today, or any
+    /// open one at a store with no time zone (409 <c>customer-already-in-showroom</c>, see
     /// <see cref="ShowroomResult.OpenVisit"/>).
     /// </summary>
     CustomerAlreadyHere,

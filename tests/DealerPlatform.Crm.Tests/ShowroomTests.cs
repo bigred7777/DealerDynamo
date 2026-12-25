@@ -923,7 +923,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
         await using var holder = TenantScope.Create(Sql, tenantId);
         await using var tx = await holder.Database.BeginTransactionAsync();
-        var spid = (await holder.Database.SqlQueryRaw<short>("SELECT @@SPID AS Value").ToListAsync()).Single();
+        var spid = await SpidAsync(holder);
         var queue = await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
 
         // y passes x. Sending w to the bottom leaves them neighbours; sending x there does not.
@@ -942,18 +942,31 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(stillNeighbours ? 1 : 0, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
     }
 
-    /// <summary>Returns once a session waits for a lock <paramref name="spid"/> holds; fails if <paramref name="work"/> ends first.</summary>
-    private async Task BlockedByAsync(short spid, Task work)
+    /// <summary>
+    /// Returns once every one of <paramref name="work"/> waits for a lock <paramref name="spid"/> holds, directly or behind another of them;
+    /// fails if one ends first.
+    /// </summary>
+    private async Task BlockedByAsync(short spid, params Task[] work)
     {
         await using var watcher = await Db.OpenAsync(Sql.AdminConnectionString);
         var deadline = DateTime.UtcNow.AddSeconds(30);
-        while ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! == 0)
+        const string waiting = """
+            WITH waiting AS (
+                SELECT session_id FROM sys.dm_exec_requests WHERE blocking_session_id = @s
+                UNION ALL
+                SELECT r.session_id FROM sys.dm_exec_requests AS r JOIN waiting AS w ON r.blocking_session_id = w.session_id)
+            SELECT COUNT(DISTINCT session_id) FROM waiting
+            """;
+        while ((int)(await Db.ScalarAsync(watcher, waiting, ("@s", spid)))! < work.Length)
         {
-            Assert.False(work.IsCompleted, "the change did not wait for the queue lock");
-            Assert.True(DateTime.UtcNow < deadline, "nothing waited for the queue lock");
+            Assert.DoesNotContain(work, w => w.IsCompleted); // it did not wait for the lock
+            Assert.True(DateTime.UtcNow < deadline, "not every request waited for the lock");
             await Task.Delay(25);
         }
     }
+
+    private static async Task<short> SpidAsync(PlatformDbContext db) =>
+        (await db.Database.SqlQueryRaw<short>("SELECT @@SPID AS Value").ToListAsync()).Single();
 
     [Fact]
     public async Task Move_of_a_non_member_is_NotInQueue()
@@ -1437,9 +1450,10 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
         await using var holder = TenantScope.Create(Sql, tenantId);
         await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = await SpidAsync(holder);
         await holder.Database.ExecuteSqlAsync($"SELECT TOP (1) 1 FROM crm.Customer WITH (UPDLOCK, ROWLOCK) WHERE Id = {customer}");
         var walkIn = WalkInAsync(user, a, customer, salespersonId: user.UserId, clientKey: key);
-        Assert.NotSame(walkIn, await Task.WhenAny(walkIn, Task.Delay(TimeSpan.FromSeconds(3))));
+        await BlockedByAsync(spid, walkIn); // on the customer's row, which comes after the key lookup
         var elsewhere = new ShowroomVisit
         {
             TenantId = tenantId, RooftopId = b, CustomerId = customer, UpType = UpType.Fresh, ArrivedAt = _api.Time.GetUtcNow().UtcDateTime, ClientKey = key,
@@ -1482,6 +1496,8 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal([(before, 1, UpQueueStatus.Available), (next, 2, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
         var events = await ReadAsync(tenantId, db => db.Set<OutboxMessage>().OrderBy(m => m.OccurredAt).ThenBy(m => m.Id).Select(m => m.RoutingKey).ToListAsync());
         Assert.Equal(["crm.showroom.visit_ended", "crm.showroom.visit_started", "crm.upqueue.changed"], events);
+        var endedEvent = Assert.Single(await OutboxAsync(tenantId, "crm.showroom.visit_ended"));
+        Assert.Equal((old, before), (endedEvent.GetProperty("visitId").GetGuid(), endedEvent.GetProperty("salespersonId").GetGuid()));
 
         // A retry says the same, the visit it ended included.
         var written = await WrittenAsync(tenantId);
@@ -1616,13 +1632,14 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Guid? customer = typed ? null : await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
         var person = NewCustomer();
 
-        using var gate = new SemaphoreSlim(0);
-        var calls = Enumerable.Range(0, 2).Select(async _ =>
-        {
-            await gate.WaitAsync();
-            return await WalkInAsync(user, a, customer, person, clientKey: Guid.NewGuid());
-        }).ToList();
-        gate.Release(2);
+        // Both have reached the store's queue lock before either may go on.
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = await SpidAsync(holder);
+        await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
+        var calls = Enumerable.Range(0, 2).Select(_ => WalkInAsync(user, a, customer, person, clientKey: Guid.NewGuid())).ToArray();
+        await BlockedByAsync(spid, calls);
+        await tx.CommitAsync();
         var responses = (await Task.WhenAll(calls)).OrderBy(r => r.StatusCode).ToList();
 
         var logged = await JsonAsync(responses[0], HttpStatusCode.Created);
