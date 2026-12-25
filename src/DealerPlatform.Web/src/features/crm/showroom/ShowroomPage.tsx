@@ -164,6 +164,8 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
       )}
       {handing !== undefined && (
         <HandOverDialog
+          // Another visit or action is another dialog: nothing of this one, nor its save, carries over.
+          key={`${handing.visit.id}:${handing.to}`}
           store={store}
           visit={handing.visit}
           to={handing.to}

@@ -125,7 +125,11 @@ export function HandOverDialog({ store, visit, to, open, queue, onClose, returnF
               busy={saving}
               aria-disabled={waiting ? true : undefined}
               aria-describedby={to === "next" ? nextId : undefined}
-              onClick={() => void confirm()}
+              onClick={(event) => {
+                // The second click of a double click on the row's button can land here, before anybody has read this. The keyboard's is 0.
+                if (event.detail > 1) return;
+                void confirm();
+              }}
             >
               {words.confirm[to]}
             </Button>

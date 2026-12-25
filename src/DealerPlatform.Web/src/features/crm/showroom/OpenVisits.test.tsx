@@ -461,6 +461,74 @@ describe("In the showroom now: handing a visit over", () => {
     }
   });
 
+  // Review of the final fixes, m1: the confirming button can lie where the row's button was.
+  it.each([next, mine])("The_second_click_of_a_double_click_does_not_confirm_%s", async (action) => {
+    const app = await open(undefined, { stores: [manager] });
+    await ask(action);
+    fireEvent.click(confirmOf(action), { detail: 2 });
+    fireEvent.click(confirmOf(action), { detail: 3 });
+    await appSettled();
+    expect(writes(app)).toEqual([]);
+    expect(dialog()).toHaveAccessibleName(action);
+    expect(confirmOf(action)).not.toHaveAttribute("aria-disabled");
+    // A click of its own confirms, at once.
+    fireEvent.click(confirmOf(action), { detail: 1 });
+    await closed();
+    expect(handovers(app)).toHaveLength(1);
+  });
+
+  it.each([next, mine])("Enter_on_the_confirming_button_confirms_%s", async (action) => {
+    const app = await open(undefined, { stores: [manager] });
+    await ask(action);
+    act(() => {
+      confirmOf(action).focus();
+    });
+    await userEvent.setup().keyboard("{Enter}");
+    await closed();
+    expect(handovers(app)).toHaveLength(1);
+  });
+
+  // The same review, m5. Behind the dialog no person can press; a script can.
+  it("A_press_on_another_row_opens_a_dialog_of_its_own_and_carries_nothing_over", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    const others = button(next, "Taylor Mock");
+    fail(app, failure("POST", "/handover", 503, "service-unavailable"));
+    await press(next);
+    expect(await asked().findByText("The visit was not handed over.")).toBeInTheDocument();
+    const first = dialog();
+    act(() => {
+      others.click();
+    });
+    await waitFor(() => {
+      expect(dialog()).toHaveAccessibleDescription("Taylor Mock, with Morgan Example.");
+    });
+    expect(first).not.toBeInTheDocument();
+    expect(asked().queryByText("The visit was not handed over.")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(dialog()).toHaveFocus();
+    });
+    expect(await axe(document.body)).toHaveNoViolations();
+    await userEvent.setup().click(confirmOf(next));
+    await closed();
+    expect(writes(app).map((r) => r.path)).toEqual([handOverPath, `/api/showroom/visits/${taylor.id}/handover`]);
+  });
+
+  it("A_save_under_way_neither_closes_nor_changes_the_dialog_of_another_row", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    const others = button(next, "Taylor Mock");
+    const held = app.crm.hold("POST", handOverPath);
+    await press(next);
+    await held.arrived;
+    act(() => {
+      others.click();
+    });
+    expect(await asked().findByText("Another change at this store is still being saved.")).toBeInTheDocument();
+    held.release();
+    expect(await toast("Example Motors: Jordan Sample's visit is now with Avery Fictional.")).not.toHaveLength(0);
+    expect(dialog()).toHaveAccessibleDescription("Taylor Mock, with Morgan Example.");
+    expect(handovers(app)).toHaveLength(1);
+  });
+
   it("After_a_handover_more_presses_of_Enter_hand_nothing_on", async () => {
     const user = userEvent.setup();
     const app = await open(undefined, { stores: [manager] });
