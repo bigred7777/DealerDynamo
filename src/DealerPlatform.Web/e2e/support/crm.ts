@@ -3,7 +3,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from "@playwr
 import type { TestDealer } from "./dealers";
 
 /**
- * CRM daily work Task 17: helpers for the CRM end-to-end spec. Every person, customer, address and number here is made up
+ * CRM daily work Task 17: helpers for the CRM end-to-end specs (daily work and showroom). Every person, customer, address and number here is made up
  * (`example.com` addresses, 555 numbers). Nothing here prints or keeps a token, a key or a customer's details.
  */
 
@@ -201,4 +201,146 @@ export function myDaySection(page: Page, title: string): Locator {
 /** Lets the page render what a push just started (two animation frames): used before checking that something did NOT appear. */
 export async function afterRender(page: Page): Promise<void> {
   await page.evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+}
+
+/** A walk-in that a test needs but does not show being logged: for `salespersonId`, for a new made-up customer. Answers the visit's id. */
+export async function startVisitFor(page: Page, visit: { storeId: string; salespersonId: string; firstName: string; lastName: string; email: string }): Promise<string> {
+  const { status, json } = await sendFromPage(page, "POST", "/api/showroom/visits", {
+    rooftopId: visit.storeId,
+    customerId: null,
+    newCustomer: { firstName: visit.firstName, lastName: visit.lastName, phone: null, email: visit.email },
+    upType: "Fresh",
+    salespersonId: visit.salespersonId,
+  });
+  expect(status, "logging a walk-in as set-up").toBe(201);
+  return (json as { visitId: string }).visitId;
+}
+
+/** Enters a phone lead for a made-up customer as set-up (matched to an existing one by email) and answers its id. */
+export async function enterLeadFor(page: Page, lead: { storeId: string; firstName: string; lastName: string; email: string }): Promise<string> {
+  const { status, json } = await sendFromPage(page, "POST", "/api/leads", {
+    rooftopId: lead.storeId,
+    sourceName: "E2E phone desk",
+    category: "Phone",
+    type: "Sales",
+    person: { firstName: lead.firstName, lastName: lead.lastName, email: lead.email, phone: null, postalCode: null },
+    vehicle: null,
+    tradeIn: null,
+    comments: null,
+    consent: null,
+  });
+  expect(status, "entering a lead as set-up").toBe(201);
+  return (json as { leadId: string }).leadId;
+}
+
+/** The ids of the people in the store's up queue, by name. */
+export async function queueIds(page: Page, rooftopId: string): Promise<Map<string, string>> {
+  const { status, json } = await sendFromPage(page, "GET", `/api/showroom/${rooftopId}/up-queue`);
+  expect(status, "reading the up queue").toBe(200);
+  return new Map((json as { userId: string; displayName: string }[]).map((m) => [m.displayName, m.userId]));
+}
+
+/** The store's day on which an open visit began, from the server's own time for it (the run may pass midnight). */
+export async function dayVisitBegan(page: Page, rooftopId: string, visitId: string): Promise<string> {
+  const { status, json } = await sendFromPage(page, "GET", `/api/showroom/${rooftopId}/open-visits`);
+  expect(status, "reading the open visits").toBe(200);
+  const visit = (json as { visits: { id: string; arrivedAt: string }[] }).visits.find((v) => v.id === visitId);
+  if (visit === undefined) throw new Error("The visit is not among the open ones.");
+  return storeClock(new Date(visit.arrivedAt)).day;
+}
+
+/** A person's row in the up queue. */
+export function queueRow(page: Page, name: string): Locator {
+  return page.getByRole("list", { name: "Up queue, in order" }).getByRole("listitem").filter({ hasText: name });
+}
+
+/** A part of the Showroom page: "In the showroom now", or "Left on" and a day ("yyyy-MM-dd"). */
+export function openVisits(page: Page): Locator {
+  return page.getByRole("region", { name: "In the showroom now" });
+}
+export function leftOn(page: Page, day: string): Locator {
+  return page.getByRole("region", { name: `Left on ${shortDay(day)}` });
+}
+
+/** Types a day into a native date field as a person does: month, day, year, from its first part (the browser's language is en-US). */
+export async function typeDay(field: Locator, day: string): Promise<void> {
+  const [y, m, d] = day.split("-") as [string, string, string];
+  await field.blur();
+  await field.focus();
+  await field.pressSequentially(`${m}${d}${y}`);
+  await expect(field).toHaveValue(day);
+}
+
+/** Every "You're up" on the page, also under an open dialog (which hides the rest of the page from roles). */
+export function youAreUp(page: Page): Locator {
+  return page.locator("[data-toast-id]").filter({ hasText: "You're up: a customer is waiting in the showroom." });
+}
+
+/** When the page began each GET of a path that ends in `ending`, from now on. */
+export function watchReads(page: Page, ending: string): number[] {
+  const at: number[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname.endsWith(ending)) at.push(Date.now());
+  });
+  return at;
+}
+
+/**
+ * Fails unless the page's next read after the first `before` ones was caused by the push heard at `heardAt`, not by the page's read every
+ * minute: each read starts that minute again, so one that comes clearly sooner after the read before it cannot be it.
+ */
+export async function expectReadByPush(reads: readonly number[], before: number, heardAt: number, what: string): Promise<void> {
+  // The page waits 5 s after the last push, 15 s at most.
+  await expect.poll(() => reads.length, { message: `${what} is read again`, timeout: 25_000 }).toBeGreaterThan(before);
+  const [previous, next] = [reads[before - 1], reads[before]];
+  if (previous === undefined || next === undefined) throw new Error(`${what} was never read before the push.`);
+  expect(next, `${what} is read after the push`).toBeGreaterThanOrEqual(heardAt);
+  expect(next - previous, `${what} is read sooner than its own minute`).toBeLessThan(55_000);
+}
+
+type Box = { x: number; y: number; width: number; height: number };
+const crosses = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/** The box of a locator that is on the page. */
+export async function boxOf(target: Locator): Promise<Box> {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("The element has no box.");
+  return box;
+}
+
+/** Fails when a toast lies over any part of the open dialog as it is now. */
+export async function expectToastsBesideDialog(page: Page, dialog: Locator, what: string): Promise<void> {
+  const box = await boxOf(dialog);
+  for (const toast of await page.locator("[data-toast-id]").all()) expect(crosses(box, await boxOf(toast)), `${what}: a toast lies over the dialog`).toBe(false);
+}
+
+/**
+ * Fails unless each named button of the open dialog, once the dialog is scrolled to its end, is inside the window, clear of every toast
+ * and can be clicked; and unless it is also clear when the keyboard brings it into view.
+ */
+export async function expectButtonsClearOfToasts(page: Page, dialog: Locator, names: readonly string[], what: string): Promise<void> {
+  const window = page.viewportSize();
+  if (window === null) throw new Error("The page has no window size.");
+  const scrollTo = (place: "start" | "end") =>
+    dialog.evaluate((node, to) => {
+      const backdrop = (node as unknown as { parentElement: { scrollTop: number; scrollHeight: number } }).parentElement;
+      backdrop.scrollTop = to === "end" ? backdrop.scrollHeight : 0;
+    }, place);
+  const check = async (button: Locator, how: string) => {
+    const box = await boxOf(button);
+    expect(box.y >= 0 && box.y + box.height <= window.height, `${what}: the button is inside the window ${how}`).toBe(true);
+    for (const toast of await page.locator("[data-toast-id]").all()) expect(crosses(box, await boxOf(toast)), `${what}: the button is clear of a toast ${how}`).toBe(false);
+  };
+  await scrollTo("end");
+  for (const name of names) {
+    const button = dialog.getByRole("button", { name, exact: true });
+    await check(button, "after scrolling");
+    await button.click({ trial: true });
+  }
+  for (const name of names) {
+    await scrollTo("start");
+    const button = dialog.getByRole("button", { name, exact: true });
+    await button.focus();
+    await check(button, "after the keyboard moved to it");
+  }
 }

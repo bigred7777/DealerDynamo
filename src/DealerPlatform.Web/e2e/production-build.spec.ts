@@ -240,4 +240,40 @@ test.describe("live chat on the production build", () => {
 
     expect(problems.messages).toEqual([]);
   });
+
+  // CRM showroom Task 9: the Showroom page under the CSP: joining the queue, both dialogs sent with Enter, and a toast. The same signed-in
+  // administrator takes the walk-in, so it is not announced to them as "You're up"; the customer is made up.
+  test("the Showroom page, its dialogs and a toast load under the CSP with no console error", async () => {
+    const problems = await watch(dealerPage, { dealerUser: true });
+    const dialog = dealerPage.getByRole("dialog");
+    await dealerPage.goto("/crm");
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "My day" })).toBeVisible();
+    await dealerPage.getByRole("navigation", { name: "Main menu" }).getByRole("link", { name: "Showroom" }).click();
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "Showroom" })).toBeFocused();
+    await dealerPage.getByRole("button", { name: "Join the queue" }).click();
+    await expect(dealerPage.getByTestId("queue-status")).toHaveText("You joined the queue, at number 1.");
+
+    await dealerPage.getByRole("button", { name: "Log a walk-in" }).click();
+    await expect(dialog).toHaveAccessibleName("Log a walk-in");
+    await dialog.getByRole("radio", { name: "New customer" }).check();
+    await dialog.getByRole("textbox", { name: /^First name/ }).fill("Taylor");
+    await dialog.getByRole("textbox", { name: /^Last name/ }).fill("Mock");
+    await expect(dialog.getByRole("textbox", { name: /^Last name/ })).toBeFocused();
+    await dealerPage.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(dealerPage.getByRole("region", { name: "Notifications" }).getByText(`Walk-in logged for ${admin.name}.`)).toBeVisible();
+    await expect(dealerPage.getByRole("heading", { level: 2, name: "In the showroom now" })).toBeFocused();
+
+    await dealerPage.getByRole("button", { name: "End visit: Taylor Mock" }).click();
+    await expect(dialog).toHaveAccessibleName("End visit");
+    await dialog.getByRole("button", { name: "Left without buying" }).click();
+    await dialog.getByRole("textbox", { name: /^Outcome/ }).focus();
+    await expect(dialog.getByRole("textbox", { name: /^Outcome/ })).toBeFocused();
+    await dealerPage.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(dealerPage.getByRole("region", { name: "Notifications" }).getByText(/^Visit ended\./)).toBeVisible();
+    await expect(dealerPage.getByRole("region", { name: "In the showroom now" })).toContainText("Nobody is in the showroom.");
+
+    expect(problems.messages).toEqual([]);
+  });
 });
