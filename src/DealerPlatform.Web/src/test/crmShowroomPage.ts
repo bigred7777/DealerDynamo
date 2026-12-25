@@ -1,5 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderCrmArea, type CrmAreaOptions, type CrmAreaResult } from "./crmArea";
@@ -38,8 +38,12 @@ export const visitors = (part: HTMLElement) => rowsOf(part).map((r) => within(r)
 
 /** Both parts have rows, or say there are none. */
 export async function floorShown(): Promise<void> {
+  // On a slow machine nothing has been asked for yet when "nothing is in flight" is first true: the page itself says when it is there.
+  await waitFor(() => {
+    expect(here()).toBeInTheDocument();
+    expect(screen.queryAllByRole("status", { name: /^Loading/ })).toEqual([]);
+  });
   await appSettled();
-  expect(screen.queryByRole("status", { name: /^Loading/ })).not.toBeInTheDocument();
 }
 
 export const gets = (app: CrmAreaResult, path: string) => app.crm.showroomRequests.filter((r) => r.method === "GET" && r.path === path);
