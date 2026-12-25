@@ -9,7 +9,7 @@ import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
 export const toastDuration = 6000;
-/** The most toasts shown at once, so the stack never hides much of the page: a new one closes the oldest that does not stay, else the oldest. */
+/** The most toasts shown at once, so the stack never hides much of the page. Over it, the oldest that does not stay closes; one that stays closes only for another. */
 export const maxVisibleToasts = 3;
 
 interface ToastEntry {
@@ -18,6 +18,8 @@ interface ToastEntry {
   tone: Tone;
   link?: ToastLink | undefined;
   stays: boolean;
+  /** There was no place for it (all that show stay): it is announced for `toastDuration`, not shown. */
+  spokenOnly?: true;
 }
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
@@ -25,14 +27,12 @@ const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warni
 /** Marks a visible toast that stays until it is closed. */
 const toastStaysAttribute = "data-toast-stays";
 
-/** `toasts` without the ones that must go for the newest: the oldest that does not stay, else the oldest. */
-function withRoom(toasts: ToastEntry[]): ToastEntry[] {
-  let left = toasts;
-  while (left.length > maxVisibleToasts) {
-    const goes = left.slice(0, -1).find((toast) => !toast.stays) ?? left[0];
-    left = left.filter((toast) => toast !== goes);
-  }
-  return left;
+/** `toasts` with `added`, and without the one that must go for it: the oldest that does not stay (`added` itself if all others stay), else the oldest. */
+function withAdded(toasts: ToastEntry[], added: ToastEntry): ToastEntry[] {
+  const shown = [...toasts.filter((toast) => toast.spokenOnly !== true), added];
+  if (shown.length <= maxVisibleToasts) return [...toasts, added];
+  const goes = shown.find((toast) => !toast.stays) ?? shown[0];
+  return goes === added ? [...toasts, { ...added, spokenOnly: true }] : [...toasts.filter((toast) => toast !== goes), added];
 }
 
 function MessageText({ toast }: { toast: ToastEntry }) {
@@ -42,6 +42,25 @@ function MessageText({ toast }: { toast: ToastEntry }) {
       {prefix !== undefined && <strong>{prefix}</strong>}
       {toast.message}
     </>
+  );
+}
+
+/** A toast's words in the live region. One that is not shown ends by itself; the others end with their visible toast. */
+function SpokenText({ toast, onEnd }: { toast: ToastEntry; onEnd: (id: number, hadFocus: boolean) => void }) {
+  const { id, spokenOnly } = toast;
+  useEffect(() => {
+    if (spokenOnly !== true) return undefined;
+    const timer = setTimeout(() => {
+      onEnd(id, false);
+    }, toastDuration);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [id, spokenOnly, onEnd]);
+  return (
+    <p>
+      <MessageText toast={toast} />
+    </p>
   );
 }
 
@@ -187,11 +206,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       show(message: string, options?: ToastOptions) {
         const id = nextId.current++;
-        // At the cap, the one that must go closes first (`withRoom`'s rule; focus inside it goes back as on Close).
+        const stays = options?.stays ?? false;
+        // At the cap, the one that must go closes first (`withAdded`'s rule; focus inside it goes back as on Close).
         const shown = [...document.querySelectorAll(`[${toastIdAttribute}]`)];
-        const oldest = shown.length >= maxVisibleToasts ? (shown.find((item) => !item.hasAttribute(toastStaysAttribute)) ?? shown[0]) : undefined;
+        const oldest = shown.length >= maxVisibleToasts ? (shown.find((item) => !item.hasAttribute(toastStaysAttribute)) ?? (stays ? shown[0] : undefined)) : undefined;
         if (oldest !== undefined) dismiss(Number(oldest.getAttribute(toastIdAttribute)), oldest.contains(document.activeElement));
-        setToasts((current) => withRoom([...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link, stays: options?.stays ?? false }]));
+        setToasts((current) => withAdded(current, { id, message, tone: options?.tone ?? "neutral", link: options?.link, stays }));
         return id;
       },
       dismiss(id: number) {
@@ -211,7 +231,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   // While toasts show, the page keeps room at its bottom (a class on <html>, see Toast.module.css), so its last rows can be scrolled
   // clear of them and a focused element scrolls above them.
-  const showing = toasts.length > 0;
+  const visible = toasts.filter((toast) => toast.spokenOnly !== true);
+  const showing = visible.length > 0;
   useEffect(() => {
     const room = styles.roomForToasts;
     if (!showing || room === undefined) return undefined;
@@ -229,16 +250,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div role="status" aria-live="polite" aria-atomic="false" className={shared.visuallyHidden}>
         {toasts.map((toast) => (
-          <p key={toast.id}>
-            <MessageText toast={toast} />
-          </p>
+          <SpokenText key={toast.id} toast={toast} onEnd={dismiss} />
         ))}
       </div>
       {/* Only while there are toasts: an empty landmark would be listed by screen readers for nothing. */}
-      {toasts.length > 0 && (
+      {showing && (
         <section aria-label="Notifications" className={styles.region} {...regionProps}>
           <ul className={styles.list}>
-            {toasts.map((toast) => (
+            {visible.map((toast) => (
               <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} onFocusEnter={rememberReturnFocus} />
             ))}
           </ul>

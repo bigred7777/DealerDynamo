@@ -7,7 +7,8 @@ import { sessionChannelName } from "../../../app/AuthProvider";
 import { useAuth } from "../../../app/useAuth";
 import { renderCrmArea } from "../../../test/crmArea";
 import { fakeEmail, fakeMe, fakePassword, fakeTotp } from "../../../test/fakeAccount";
-import { crmStore, crmStoreIds, emptyDay, exampleStore, managerCodes } from "../../../test/fixtures/crm";
+import { crmStore, crmStoreIds, emptyDay, exampleStore, fullDay, managerCodes } from "../../../test/fixtures/crm";
+import { listedLead } from "../../../test/fixtures/crmLeads";
 import { appSettled } from "../../../test/settled";
 
 const menu = () => screen.getByRole("navigation", { name: "Main menu" });
@@ -187,6 +188,44 @@ describe("CrmShell", () => {
     });
     await appSettled();
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it.each([
+    ["Showroom", "/crm/showroom", () => screen.findByRole("button", { name: "Join the queue" })],
+    ["Leads", "/crm/leads", async () => (await screen.findAllByRole("link", { name: /Jordan Sample/ }))[0]],
+    ["My day", "/crm", async () => (await screen.findAllByRole("link", { name: /Jordan Sample/ }))[0]],
+  ])("Losing_the_store_on_%s_moves_focus_to_the_heading_when_it_had_been_in_what_went", async (title, path, control) => {
+    sessionStorage.setItem(storeKey, harbor.rooftopId);
+    const app = renderCrmArea(path, {
+      stores: [harbor, bay],
+      extra: <Refresh />,
+      crm: { myDay: { [harbor.rooftopId]: fullDay() }, leads: { leads: [listedLead(1, { rooftopId: harbor.rooftopId })] } },
+    });
+    const focused = await control();
+    await appSettled();
+    focused?.focus();
+    expect(focused).toHaveFocus();
+    app.setStores([bay]);
+    // Pressed without moving focus, as a refused read asks again.
+    act(() => {
+      screen.getByText("Test: read who I am again").click();
+    });
+    expect(await screen.findByText("Showing Bay Motors.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: title })).toHaveFocus();
+  });
+
+  it("Losing_the_store_leaves_focus_that_is_still_somewhere", async () => {
+    sessionStorage.setItem(storeKey, harbor.rooftopId);
+    const app = renderCrmArea("/crm", { stores: [harbor, bay], extra: <Refresh /> });
+    await myDayHeading();
+    const tasks = within(menu()).getByRole("link", { name: "Tasks" });
+    tasks.focus();
+    app.setStores([bay]);
+    act(() => {
+      screen.getByText("Test: read who I am again").click();
+    });
+    expect(await screen.findByText("Showing Bay Motors.")).toBeInTheDocument();
+    expect(tasks).toHaveFocus();
   });
 
   it("Zone_line_for_a_Pacific_viewer_and_not_for_an_Eastern_one", async () => {

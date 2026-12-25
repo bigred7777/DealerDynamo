@@ -27,12 +27,19 @@
   height: var(--toast-room, 0px);
 }
 
+/* From here on toasts stand beside the dialog, not over it (Toast.module.css): no room is needed after it. */
+@media (min-width: 64rem) {
+  .backdrop {
+    --toast-room: 0px;
+  }
+}
+
 .dialog {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   width: 100%;
-  max-width: 34rem;
+  max-width: var(--dialog-width);
   min-width: 0;
   padding: var(--space-5);
   border: 1px solid var(--color-border);

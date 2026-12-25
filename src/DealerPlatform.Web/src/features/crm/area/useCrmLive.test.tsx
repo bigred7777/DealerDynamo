@@ -627,6 +627,23 @@ describe("You're up", () => {
     await noToast();
   });
 
+  it("a visit that ended is forgotten after a minute, one still open is not", async () => {
+    await openArea(undefined, movingNow);
+    begin();
+    begin({ visitId: secondVisit });
+    expect(await toastItems()).toHaveLength(2);
+    end(visitId);
+    clock.at = liveToastRepeatMs - 1;
+    begin();
+    await advance(50);
+    expect(await toastItems()).toHaveLength(1);
+    // Seen from outside only by a start that could not come so late: nothing is kept that would stop it.
+    clock.at = liveToastRepeatMs;
+    begin();
+    begin({ visitId: secondVisit });
+    expect(await toastItems()).toHaveLength(2);
+  });
+
   it("closed by keyboard it stays closed, and focus goes back", async () => {
     await openArea();
     begin();

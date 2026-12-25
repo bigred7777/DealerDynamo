@@ -509,8 +509,20 @@ describe("Toast", () => {
       // Only ones that stay: the oldest goes, so there are never more than three.
       for (let i = 0; i < 3; i += 1) await user.click(call);
       expect(messages()).toEqual(["Come here.", "Come here.", "Come here."]);
+      // One that does not stay takes no place of theirs: it is announced only, for as long as it would have shown.
       await user.click(save);
-      expect(messages()).toEqual(["Come here.", "Come here.", "Saved."]);
+      expect(messages()).toEqual(["Come here.", "Come here.", "Come here."]);
+      expect(screen.getByRole("status")).toHaveTextContent(/Saved\.$/);
+      act(() => {
+        vi.advanceTimersByTime(toastDuration + 100);
+      });
+      expect(screen.getByRole("status")).not.toHaveTextContent("Saved.");
+      // A fourth that stays closes the oldest.
+      const ids = () => visible().getAllByRole("listitem").map((item) => item.getAttribute("data-toast-id"));
+      const before = ids();
+      await user.click(call);
+      expect(ids().slice(0, 2)).toEqual(before.slice(1));
+      expect(messages()).toHaveLength(3);
     });
 
     it("keeps its place among several shown at once", async () => {

@@ -842,6 +842,54 @@ describe("Log a walk-in: an unclear outcome", () => {
     expect(posts(app)).toHaveLength(2);
   });
 
+  it("After_an_abandoned_try_other_walk_ins_are_held_up_once_then_never", async () => {
+    const app = await openDialog({ queue: queueOf(p.me, p.morgan, p.riley, p.avery), failing: [failure("POST", start, 502, "bad-gateway")] });
+    await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    await save();
+    await inside().findByText(unclear);
+    await user().click(press("Cancel"));
+    await closed();
+    const asked: boolean[] = [];
+    for (const [round, name] of ["Alex", "Robin", "Taylor"].entries()) {
+      // Somebody else logs a visit of the same kind, then this greeter logs another customer.
+      app.crm.state.showroom.visits[storeId]?.push(visitOf(30 + round, { customerName: `Other ${name}`, arrivedAt: `2026-12-18T15:00:1${String(round)}Z` }));
+      await returnToWindow();
+      await user().click(opener());
+      await typeNew({ "First name": name });
+      const question = inside().queryByRole("checkbox");
+      asked.push(question !== null);
+      if (question !== null) await user().click(question);
+      await save();
+      await closed();
+    }
+    expect(asked).toEqual([true, false, false]);
+    expect(posts(app)).toHaveLength(4);
+  });
+
+  it("The_ticks_and_Show_the_visit_are_beside_the_live_region_and_the_words_in_it", async () => {
+    const app = await openDialog({ failing: [lost()] });
+    await typeNew({ "First name": "J", Email: "customer1@example.com" });
+    await save();
+    await inside().findByText(unclear);
+    const inLiveRegion = (element: HTMLElement) => element.closest("[role=status]") !== null;
+    expect(inLiveRegion(inside().getByText("It may be this visit:"))).toBe(true);
+    expect(inLiveRegion(inside().getByText("Jordan Sample, with Morgan Example, since 10:00 AM"))).toBe(true);
+    expect(inLiveRegion(tick())).toBe(false);
+    expect(tick()).toHaveAccessibleDescription(/It may be this visit:.*Jordan Sample, with Morgan Example, since 10:00 AM/);
+    // The same name: the visit can be shown.
+    app.crm.state.showroom.visits[storeId] = [visitOfJordan()];
+    await returnToWindow();
+    await typeNew({ "First name": "Jordan", "Last name": "Sample" });
+    expect(inLiveRegion(sameNameTick())).toBe(false);
+    expect(inLiveRegion(press("Show the visit"))).toBe(false);
+    // Here already.
+    await user().click(radio("Find a customer"));
+    await choose();
+    expect(inLiveRegion(inside().getByText(/^Jordan Sample is already in the showroom/))).toBe(true);
+    expect(inLiveRegion(press("Show the visit"))).toBe(false);
+    await noAxeViolations();
+  });
+
   it("A_save_for_the_chosen_customer_ends_their_try", async () => {
     const app = await openDialog({ failing: [failure("POST", start, 502, "bad-gateway")] });
     await choose();

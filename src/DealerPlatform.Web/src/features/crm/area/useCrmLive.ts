@@ -153,6 +153,7 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
   const toast = useToast();
   // The queue lives as long as the area (an external thing, so kept in a ref): created on mount, disposed when the area goes.
   const queueRef = useRef<LiveQueue | undefined>(undefined);
+  // When each toast was last raised (or its visit ended), by its key; dropped once it can stop nothing any more (`forgetOld`).
   const shownAt = useRef(new Map<string, number>());
   // Personal pushes read at once, by `twinKey`, with when: their tenant-wide twin arriving after them is not read again.
   const readAt = useRef(new Map<string, number>());
@@ -180,6 +181,13 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
 
   // "You're up", by visit: its toast and its store. One the person closed stays listed until its visit ends, which does no harm.
   const calls = useRef(new Map<string, { toast: number; storeId: string }>());
+  /** A toast may come again after a minute; one "You're up" may not while its visit is open. A start sent before the end comes well within it. */
+  const forgetOld = (now: number) => {
+    for (const [key, at] of shownAt.current) {
+      const calling = [...calls.current.keys()].some((visitId) => callKey(visitId) === key);
+      if (!calling && now - at >= liveToastRepeatMs) shownAt.current.delete(key);
+    }
+  };
   const latest = useRef(area);
   useEffect(() => {
     latest.current = area;
@@ -190,19 +198,10 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     }
   }, [area, toast]);
 
-  // Following "You're up" from the Showroom page of another store replaces the page under the focus: its heading takes it.
-  const switched = useRef(false);
-  const storeId = area.store.rooftopId;
-  useEffect(() => {
-    if (!switched.current) return;
-    switched.current = false;
-    if (document.activeElement === document.body) document.querySelector<HTMLElement>("main h1[tabindex]")?.focus();
-  }, [storeId]);
   /** Selects the store of a visit, as the selector does, if it is (still) one the person sees the showroom of. */
   const goToStore = (wanted: string) => {
     const now = latest.current;
     if (same(now.store.rooftopId, wanted) || !now.can("lead.read", wanted)) return;
-    switched.current = true;
     now.setStore(wanted);
   };
 
@@ -213,6 +212,7 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     const keys = liveKeysFor(nudge);
     if (keys === undefined) return;
     const now = area.now().getTime();
+    forgetOld(now);
     if (nudge.type === "crm.showroom.visit_ended" && nudge.visitId !== undefined) {
       const visitId = nudge.visitId.toLowerCase();
       const call = calls.current.get(visitId);

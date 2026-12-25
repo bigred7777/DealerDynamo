@@ -17,10 +17,11 @@ describe("the room kept for toasts", () => {
   it("is not needed beside a dialog where the window has space: the toasts are narrow enough to stand next to it", () => {
     const css = read("Toast/Toast.module.css");
     const beside = /@media \(min-width: 64rem\) \{\s*:global\(body\):has\(:global\(\[role="dialog"\]\)\) \.list \{([^}]*)\}/.exec(css)?.[1] ?? "";
-    const width = /max-width:\s*(\d+rem)/.exec(rule(read("Dialog/Dialog.module.css"), ".dialog"))?.[1];
+    // The dialog's width is one token, so the two cannot drift apart.
+    expect(read("tokens.css")).toMatch(/--dialog-width:\s*\d+rem;/);
+    expect(rule(read("Dialog/Dialog.module.css"), ".dialog")).toMatch(/max-width:\s*var\(--dialog-width\)/);
     // Half of what the centred dialog leaves, less the gap on either side.
-    expect(width).toBeDefined();
-    expect(beside).toContain(`calc((100vw - ${String(width)}) / 2 - var(--space-4) * 2)`);
+    expect(beside).toContain("calc((100vw - var(--dialog-width)) / 2 - var(--space-4) * 2)");
   });
 
   it("grows with the number of toasts, up to the three that can show", () => {
@@ -37,5 +38,7 @@ describe("the room kept for toasts", () => {
     expect(backdrop).not.toMatch(/padding-bottom:\s*calc/);
     expect(backdrop).toMatch(/scrollbar-gutter:\s*stable/);
     expect(rule(dialog, ".backdrop::after")).toMatch(/height:\s*var\(--toast-room, 0px\)/);
+    // Not where the toasts stand beside the dialog: the backdrop would scroll for nothing.
+    expect(dialog).toMatch(/@media \(min-width: 64rem\) \{\s*\.backdrop \{\s*--toast-room: 0px;\s*\}\s*\}/);
   });
 });

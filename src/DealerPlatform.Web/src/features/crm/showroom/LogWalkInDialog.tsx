@@ -61,7 +61,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   const now = useTickingNow(clock);
   const toast = useToast();
   const formId = useId();
-  const [reasonName, takerName, nobodyId] = [useId(), useId(), useId()];
+  const [reasonName, takerName, nobodyId, namesakesId, maybeId] = [useId(), useId(), useId(), useId(), useId()];
   const body = useRef<HTMLDivElement>(null);
   const closing = useRef<WalkInClosing>({ kind: "cancelled" });
 
@@ -204,7 +204,12 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     const request = walkInRequest({ storeId, customer: found === undefined ? { person } : { id: found.id }, upType, salespersonId: someone ? salespersonId : undefined });
     const outcome = await starting.start(request);
     if (outcome.kind === "unclear") tries.add(attemptOf(visits, request));
-    if (outcome.kind === "saved") tries.settle({ visitId: outcome.answer.visitId, customerId: outcome.answer.customerId, name: theirName, apart: known.doubts });
+    if (outcome.kind === "saved") {
+      // First what the person was shown, as `close` does: the visits just told apart are the earlier try's only candidates from now on.
+      // Settled first, they would be known already, and every visit begun later would be asked about again.
+      tries.shown(visits, new Set(wereShown.current));
+      tries.settle({ visitId: outcome.answer.visitId, customerId: outcome.answer.customerId, name: theirName, apart: known.doubts });
+    }
     return outcome;
   };
 
@@ -290,40 +295,43 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     said = { title: words.notLogged, line: givenGone ? words.givenGone : crmWords.problems.unknown };
   } else if (doubts.length > 0) said = { title: words.earlierUnclear };
 
-  /** Visits the person must tell apart before a save, with the one tick for them. */
-  const askAbout = (visits: BoardVisit[], title: string, tick: string, listed: boolean) => {
-    const [only] = visits;
-    if (only === undefined) return null;
+  /** What is said of visits the person must tell apart before a save. The tick for them stands outside the live region (`tickFor`). */
+  const doubtWords = (visits: BoardVisit[], id: string, title: string, listed: boolean) =>
+    visits.length > 0 && (
+      <div id={id}>
+        <Banner tone="warn" title={title} live={false}>
+          {listed && (
+            <ul className={styles.maybe}>
+              {visits.map((visit) => (
+                <li key={visit.id} dir="auto">
+                  {words.maybeVisit(customerOf(visit), salespersonOf(visit), sinceOf(visit))}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Banner>
+      </div>
+    );
+  /** The one tick for those visits. */
+  const tickFor = (visits: BoardVisit[], id: string, label: string) => {
     const ids = visits.map((v) => v.id);
     return (
-      <Banner tone="warn" title={title} live={false} action={listed ? undefined : showIt(only)}>
-        {listed && (
-          <ul className={styles.maybe}>
-            {visits.map((visit) => (
-              <li key={visit.id} dir="auto">
-                {words.maybeVisit(customerOf(visit), salespersonOf(visit), sinceOf(visit))}
-              </li>
-            ))}
-          </ul>
-        )}
+      visits.length > 0 && (
         <Checkbox
-          label={tick}
+          label={label}
+          aria-describedby={id}
           checked={apart(visits)}
           onChange={(event) => {
             const { checked } = event.target;
             setToldApart((current) => [...current.filter((id) => !ids.includes(id)), ...(checked ? ids : [])]);
           }}
         />
-      </Banner>
+      )
     );
   };
-  const showIt = (visit: BoardVisit) => ({
-    label: words.show,
-    onClick: () => {
-      close({ kind: "shown", visitId: visit.id });
-    },
-  });
   const [oneNamesake] = namesakes;
+  /** The one visit that can be looked at instead of logging another. */
+  const showable = here ?? (namesakes.length === 1 ? oneNamesake : undefined);
 
   return (
     <Dialog
@@ -362,28 +370,38 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
               {said.line !== undefined && <p>{said.line}</p>}
             </Banner>
           )}
-          {here !== undefined && (
-            <Banner
-              tone="warn"
-              title={words.already(found?.name ?? customerOf(here), salespersonOf(here), sinceOf(here))}
-              live={false}
-              action={showIt(here)}
-            />
-          )}
+          {here !== undefined && <Banner tone="warn" title={words.already(found?.name ?? customerOf(here), salespersonOf(here), sinceOf(here))} live={false} />}
           {namesake !== undefined && (
             <p className={styles.line} dir="auto">
               {words.sameName(customerOf(namesake))}
             </p>
           )}
           {oneNamesake !== undefined &&
-            askAbout(
+            doubtWords(
               namesakes,
+              namesakesId,
               namesakes.length === 1 ? words.already(customerOf(oneNamesake), salespersonOf(oneNamesake), sinceOf(oneNamesake)) : words.maybe(namesakes.length),
-              words.sameNameApart,
               namesakes.length > 1,
             )}
-          {askAbout(maybe, words.maybe(maybe.length), words.notThem, true)}
+          {doubtWords(maybe, maybeId, words.maybe(maybe.length), true)}
         </div>
+        {/* Controls stand beside the live region, not in it: there they would be read out again with every change of its words. */}
+        {(showable !== undefined || doubts.length > 0) && (
+          <div className={styles.noticeControls}>
+            {showable !== undefined && (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  close({ kind: "shown", visitId: showable.id });
+                }}
+              >
+                {words.show}
+              </Button>
+            )}
+            {tickFor(namesakes, namesakesId, words.sameNameApart)}
+            {tickFor(maybe, maybeId, words.notThem)}
+          </div>
+        )}
         {!lost && (
           <>
             <WalkInCustomer
