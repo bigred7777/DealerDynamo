@@ -1,9 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import type { CrmAreaResult } from "../../../test/crmArea";
-import { failure, floorShown, gets, here, meReads, movingClock, noAxeViolations, openFloor, paths, returnToWindow, rowOf, storeId, writes } from "../../../test/crmShowroomPage";
+import { comeBack, failure, floorShown, gets, here, meReads, movingClock, noAxeViolations, openFloor, paths, returnToWindow, rowOf, storeId, writes } from "../../../test/crmShowroomPage";
 import { crmStore, exampleStore, managerCodes } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
 import { queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
@@ -373,6 +374,53 @@ describe("The customer is here: handing over", () => {
     expect(inside().getByText(withRiley)).toBeInTheDocument();
     held.release();
     await closed();
+    expect(writes(app)).toHaveLength(1);
+  });
+
+  it("No_walk_in_is_sent_while_a_handover_is_under_way", async () => {
+    const app = await openStop({ stores: [manager] });
+    const held = app.crm.hold("POST", handOverPath);
+    await press(next);
+    await held.arrived;
+    // The visit has ended meanwhile, so nothing stops the walk-in any more.
+    app.crm.state.showroom.visits[storeId] = [{ ...visit, departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" }];
+    comeBack();
+    expect(await inside().findByRole("button", { name: "Log walk-in" })).toHaveAttribute("aria-disabled", "true");
+    await press("Log walk-in");
+    held.release();
+    await appSettled();
+    expect(sent(app, "/api/showroom/visits")).toEqual([]);
+    expect(button("Log walk-in")).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("Opened_again_during_a_slow_handover_it_says_so_and_its_buttons_wait", async () => {
+    const other = crmStore({ rooftopId: "00000000-0000-4000-8000-0000000000ba", name: "Harbor Motors" });
+    const app = await openStop({ stores: [manager, other] });
+    const held = app.crm.hold("POST", handOverPath);
+    await press(next);
+    await held.arrived;
+    const chooseStore = (value: string) => {
+      // Behind the dialog, which holds the pointer: the selector's own change.
+      fireEvent.change(screen.getByRole("combobox", { name: "Store", hidden: true }), { target: { value } });
+    };
+    chooseStore(other.rooftopId);
+    await closed();
+    chooseStore(storeId);
+    const u = user();
+    await u.click(screen.getByRole("button", { name: "Log a walk-in" }));
+    await u.type(inside().getByRole("searchbox"), "Sample");
+    await u.click(button("Search"));
+    await u.click(await inside().findByRole("button", { name: /^Jordan Sample/ }));
+    const waits = "A change to a visit is still being saved.";
+    expect(await inside().findByText(waits)).toBeInTheDocument();
+    for (const name of [tell, next, mine]) expect(button(name)).toHaveAttribute("aria-disabled", "true");
+    expect(await axe(document.body)).toHaveNoViolations();
+    held.release();
+    expect(await toast("Example Motors: Jordan Sample's visit is now with Morgan Example.")).not.toHaveLength(0);
+    await waitFor(() => {
+      expect(inside().queryByText(waits)).not.toBeInTheDocument();
+    });
+    expect(button(next)).not.toHaveAttribute("aria-disabled");
     expect(writes(app)).toHaveLength(1);
   });
 

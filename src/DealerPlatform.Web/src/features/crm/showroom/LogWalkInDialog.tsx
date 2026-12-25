@@ -8,6 +8,7 @@ import { formatStoreDate, formatStoreTime, isKnownZone, storeToday } from "../cr
 import type { MeRooftop } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { AlreadyHere, type HereNow } from "./AlreadyHere";
+import { useVisitChanging } from "./handOver";
 import { useOpenVisits, useTodaysAppointments, useUpQueue } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { useTickingNow } from "./useTickingNow";
@@ -23,6 +24,23 @@ const words = showroomWords.walkIn;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** The fields in their order on screen: the first one with something wrong gets focus. */
 const fieldOrder: readonly WalkInField[] = ["customer", "firstName", "lastName", "phone", "email", "person"];
+
+/** A try of which nobody can say whether it logged a visit. */
+interface UnclearTry {
+  /** All that was sent but the retry key: sent again, it goes with the same key. */
+  what: string;
+  key: string;
+  who: string;
+  /** The open visits were not read again after it; the time of the read on screen then. */
+  readSince: number | undefined;
+}
+
+/** Why somebody was here and who was to take them, as an unclear try for them was sent. */
+interface SentChoices {
+  upType: UpType;
+  taker: "next" | "someone";
+  salespersonId: string | undefined;
+}
 
 /**
  * Why the dialog closes: nothing was done, the walk-in was logged, the person asked to see a visit that is there already, or that visit was
@@ -49,9 +67,9 @@ export interface LogWalkInDialogProps {
  * A customer who has been in the showroom since earlier today is not logged again: the dialog stops and offers what can be done about the
  * visit there is (`AlreadyHere`). The server is the judge; when the open visits already say so of a chosen customer, nothing need be sent.
  *
- * Every save carries a retry key (CRM return visits design 5.4): the same one only while everything sent is as it was the last time, so
- * that pressing again after an unclear outcome finds the first try's visit instead of logging a second one, and nothing that was changed
- * since is lost. Until it is pressed again or something is changed, a visit in the list may be this very try's, so nothing is said of it.
+ * Every save carries a retry key (CRM return visits design 5.4). Each try with an unclear outcome keeps its key while the dialog is open,
+ * and whenever everything to be sent is as it was then, it goes with that key: the server finds that try's visit instead of logging a second
+ * one, and nothing that was changed is lost. Meanwhile a visit in the list may be this very try's, so nothing is said of it.
  *
  * How a save went is always said: in a toast that names the store when the dialog has gone meanwhile.
  */
@@ -72,8 +90,8 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const people = useAssignablePeople(storeId);
   const starting = useStartVisit(storeId);
 
-  /** What was last sent, with its retry key; `next`: for whoever was next up; `unclear`: nobody can say whether that try logged a visit. */
-  const [sent, setSent] = useState<{ what: string; key: string; next: boolean; unclear: boolean } | undefined>(undefined);
+  /** The tries nobody knows the outcome of, the latest last; one goes once its key gets a definite answer. */
+  const [unclearTries, setUnclearTries] = useState<readonly UnclearTry[]>([]);
 
   // 1. The customer.
   const canFind = canAnywhere("customer.read");
@@ -82,12 +100,18 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const [person, setPerson] = useState(emptyPerson);
   const found = mode === "find" ? chosen : undefined;
   const typedName = `${person.firstName} ${person.lastName}`;
+  // The same person is sent as the same text, whatever else is chosen.
+  const asked = walkInRequest({ storeId, customer: found === undefined ? { person } : { id: found.id }, upType: "Fresh", salespersonId: undefined });
+  const who = JSON.stringify([asked.customerId, asked.newCustomer]);
+  /** What an unclear try was sent with stays chosen for that person, whatever the queue and the appointments say by then. */
+  const [sentChoices, setSentChoices] = useState<Partial<Record<string, SentChoices>>>({});
+  const kept = sentChoices[who];
 
   // 2. Why they are here. The person's own choice (undefined: none yet) always wins over what the appointment suggests.
   const appointments = useTodaysAppointments(storeId, found?.id, hasZone ? zone : undefined, storeToday(now, zone));
   const appointment = found === undefined ? undefined : todaysAppointment(appointments.data ?? [], now);
   const [reason, setReason] = useState<UpType | undefined>(undefined);
-  const upType = reason ?? (appointment === undefined ? "Fresh" : "Appointment");
+  const upType = reason ?? kept?.upType ?? (appointment === undefined ? "Fresh" : "Appointment");
 
   // 3. Who takes them.
   const next = queue.data && nextUp(queue.data);
@@ -98,11 +122,12 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const booked = inList(appointment?.userId);
   const [taker, setTaker] = useState<"next" | "someone" | undefined>(undefined);
   const [picked, setPicked] = useState<string | undefined>(undefined);
+  const takerNow = taker ?? kept?.taker ?? (booked === undefined ? "next" : "someone");
   /** After an unclear try for whoever was next up, that person may be taken because of it: the choice stays as it was sent. */
-  const nextWasSent = sent?.unclear === true && sent.next && taker === "next";
-  const nobodyToTake = nobody && !nextWasSent;
-  const someone = nobodyToTake || (taker ?? (booked === undefined ? "next" : "someone")) === "someone";
-  const salespersonId = picked === undefined ? booked : inList(picked);
+  const nobodyToTake = nobody && !(kept?.taker === "next" && takerNow === "next" && unclearTries.some((t) => t.who === who));
+  const someone = nobodyToTake || takerNow === "someone";
+  const pickedNow = picked ?? kept?.salespersonId;
+  const salespersonId = pickedNow === undefined ? booked : inList(pickedNow);
 
   const held = (read: { isPending: boolean; fetchStatus: string }) => read.isPending && read.fetchStatus === "fetching";
   // A fast save must not log an expected customer as someone new; a check that failed or waits for the connection does not hold it up.
@@ -120,20 +145,23 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
     };
   }, []);
   const [refusal, setRefusal] = useState<StartVisitOutcome | undefined>(undefined);
+  /** What the last try sent (as in `UnclearTry`): what `refusal` is about. */
+  const [refusedWhat, setRefusedWhat] = useState<string | undefined>(undefined);
   /** The visit the server refused a walk-in for, who it was for, and when the list on screen was read before that. */
   const [refusedFor, setRefusedFor] = useState<{ who: string; visit: OpenVisitRef; listReadAt: number } | undefined>(undefined);
   /** The visit, or the salesperson, is being changed (`AlreadyHere`). */
   const [changing, setChanging] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [refused, setRefused] = useState<Partial<Record<WalkInField, string>>>({});
+  // One save at a time for the store: a call or a handover counts, also one from before this dialog was opened.
+  const visitChanging = useVisitChanging(storeId) || changing;
   const busy = saving || starting.busy;
   const holding = saving || changing;
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
 
   const request = walkInRequest({ storeId, customer: found === undefined ? { person } : { id: found.id }, upType, salespersonId: someone ? salespersonId : undefined });
   const what = JSON.stringify(request);
-  const who = JSON.stringify([request.customerId, request.newCustomer]);
-  const retrying = sent?.unclear === true && sent.what === what;
+  const retrying = unclearTries.some((t) => t.what === what);
 
   // Who is here already: what the server said of this person, kept up with the list, or what the list says of a chosen customer.
   const stopped = refusedFor?.who === who ? refusedFor : undefined;
@@ -193,7 +221,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const choose = (next: ChosenCustomer | undefined) => {
     setChosen(next);
     setPressed(false);
-    setRefusal((current) => (current?.kind === "unclear" ? current : undefined));
+    setRefusal(undefined);
     forget("customer");
     setFocusOn({ target: next === undefined ? "input[type=search]" : "[data-field=chosen]" });
   };
@@ -237,7 +265,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A second press can come before the busy state is on screen.
-    if (underWay.current || busy || checking || lost || stop !== undefined) return;
+    if (underWay.current || busy || visitChanging || checking || lost || stop !== undefined) return;
     setPressed(true);
     setRefused({});
     const first = fieldOrder.find((field) => wrong[field] !== undefined);
@@ -248,8 +276,8 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
     underWay.current = true;
     setSaving(true);
     const session = currentSessionGeneration();
-    // Anything changed since the last try is another walk-in to the server, or the first one's answer would hide the change.
-    const key = sent?.what === what ? sent.key : crypto.randomUUID();
+    // Anything changed since an unclear try is another walk-in to the server, or that one's answer would hide the change.
+    const key = unclearTries.find((t) => t.what === what)?.key ?? crypto.randomUUID();
     const outcome = await starting.start({ ...request, clientKey: key });
     underWay.current = false;
     // Nothing is said to whoever signs in next (the session can end a moment before the dialog goes).
@@ -267,18 +295,17 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
     setSaving(false);
     // Nothing was sent.
     if (outcome.kind === "ignored") return;
-    // A refusal made before the server looked says nothing about an unclear try before it.
-    const unclear = outcome.kind === "unclear" || (outcome.kind === "notLogged" && retrying);
-    setSent(outcome.kind === "keyRefused" ? undefined : { what, key, next: !someone, unclear });
-    if (unclear) {
-      // Pressed again, it must be the same walk-in, whatever the queue and the appointments say by then.
-      setReason(upType);
-      setTaker(someone ? "someone" : "next");
-      if (someone) setPicked(salespersonId);
+    if (outcome.kind === "unclear") {
+      setUnclearTries((current) => [...current.filter((t) => t.what !== what), { what, key, who, readSince: outcome.readSince }]);
+      setSentChoices((current) => ({ ...current, [who]: { upType, taker: someone ? "someone" : "next", salespersonId: someone ? salespersonId : undefined } }));
+    } else if (outcome.kind !== "notLogged" && outcome.kind !== "lostAccess") {
+      // A refusal made before the server looked says nothing about an unclear try before it; the others do.
+      setUnclearTries((current) => current.filter((t) => t.what !== what));
     }
     setRefusal(outcome);
+    setRefusedWhat(what);
     if (outcome.kind === "alreadyHere") {
-      setRefusedFor({ who, visit: outcome.openVisit, listReadAt: open.dataUpdatedAt });
+      setRefusedFor({ who, visit: outcome.openVisit, listReadAt: outcome.listReadAt });
       setFocusOn({ target: "[data-stop] button" });
     }
     if (outcome.kind === "nobodyAvailable") {
@@ -299,14 +326,23 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const givenGone = customer !== undefined && refused.customer !== undefined;
   let said: { title: string; line?: string | undefined } | undefined;
   if (lost) said = { title: crmWords.problems.forbidden };
-  else if (refusal?.kind === "unclear") {
-    const unread = refusal.readSince !== undefined && open.dataUpdatedAt <= refusal.readSince;
-    said = { title: words.unclear, line: unread ? words.unclearNotRead : retrying && !saving ? words.unclearAgain : undefined };
-  } else if (refusal?.kind === "notLogged") said = { title: words.notLogged, line: refusal.line };
+  else if (refusal?.kind === "notLogged") said = { title: words.notLogged, line: refusal.line };
   else if (refusal?.kind === "keyRefused") said = { title: words.notLogged, line: words.tryOnceMore };
   else if (refusal?.kind === "nobodyAvailable") said = { title: words.notLogged, line: showroomWords.queue.nobodyAvailable };
   else if (refusal?.kind === "badFields" && (walkInProblems(refusal.errors, person).other || givenGone)) {
     said = { title: words.notLogged, line: givenGone ? words.givenGone : crmWords.problems.unknown };
+  }
+  // While an outcome is not known it stays said, beside how a changed try went since; for the same walk-in, "not logged" could be untrue.
+  const lastUnclear = lost ? undefined : unclearTries.at(-1);
+  let notKnown: { title: string; lines: string[] } | undefined;
+  if (lastUnclear !== undefined) {
+    const unread = lastUnclear.readSince !== undefined && open.dataUpdatedAt <= lastUnclear.readSince;
+    const lines = retrying && refusedWhat === what && said?.line !== undefined ? [said.line] : [];
+    if (retrying) said = undefined;
+    if (said !== undefined) lines.push(words.unclearEarlier);
+    else if (unread) lines.push(words.unclearNotRead);
+    else if (retrying && !saving) lines.push(words.unclearAgain);
+    notKnown = { title: words.unclear, lines };
   }
 
   return (
@@ -330,7 +366,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
               {words.cancel}
             </Button>
             {stop === undefined && !givenGone && (
-              <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={checking ? true : undefined}>
+              <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={checking || visitChanging ? true : undefined}>
                 {words.save}
               </Button>
             )}
@@ -346,7 +382,14 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
               {said.line !== undefined && <p>{said.line}</p>}
             </Banner>
           )}
-          {stop === undefined && hasEnded && !saving && !lost && <Banner tone="info" title={showroomWords.alreadyHere.ended} live={false} />}
+          {notKnown !== undefined && (
+            <Banner tone="bad" title={notKnown.title} live={false}>
+              {notKnown.lines.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </Banner>
+          )}
+          {stop === undefined && hasEnded && notKnown === undefined && !saving && !lost && <Banner tone="info" title={showroomWords.alreadyHere.ended} live={false} />}
           {namesake !== undefined && (
             <p className={styles.line} dir="auto">
               {words.sameName(customerOf(namesake))}

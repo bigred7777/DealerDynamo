@@ -183,6 +183,8 @@ export function AlreadyHere(props: AlreadyHereProps) {
     if (said !== undefined) elsewhere(outcome.kind === "nobodyAvailable" || outcome.kind === "cannotTake" || outcome.kind === "notDone" ? `${said.title} ${said.line ?? ""}`.trim() : said.title, true);
   };
 
+  /** Another change at the store is under way, from before this was on screen: a press would be ignored. */
+  const waiting = running === undefined && (calling.busy || handing.busy);
   const said = visit !== undefined && problem !== undefined && same(problem.visitId, visit.visitId) ? refusalWords(problem.action, problem.name, problem.refusal) : undefined;
   // A list whose names cannot be read, or a customer with none, tells nobody anything.
   const matched = typed && visit?.customerName !== undefined && visit.customerName.trim() !== "" && !sameName(visit.customerName, customerName) ? visit.customerName : undefined;
@@ -194,7 +196,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
   /** One of the buttons: the others wait while it works. */
   const doing = (action: Action) => ({
     busy: running === action,
-    "aria-disabled": running !== undefined && running !== action ? true : undefined,
+    "aria-disabled": waiting || (running !== undefined && running !== action) ? true : undefined,
   });
 
   return (
@@ -213,6 +215,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
               {/* Never earlier than it is: up to the next whole minute. */}
               {can.tell && !can.next && opensAt !== undefined && <p>{words.opensAt(time(Math.ceil(opensAt / minute) * minute))}</p>}
               {can.next && queue !== undefined && <p id={nextId}>{nextLine}</p>}
+              {waiting && <p>{words.underWay}</p>}
             </div>
           </Banner>
         )}

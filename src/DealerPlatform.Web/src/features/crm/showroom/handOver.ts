@@ -38,6 +38,14 @@ export interface HandOver {
 
 const isConflict = (error: unknown, slug: string) => error instanceof ApiError && error.status === 409 && error.type === problemType(slug);
 
+/** The key of every call and handover at a store, whichever dialog or list sent it. */
+const changeKey = (storeId: string) => [...crmKeys.openVisits(storeId), "change"];
+
+/** Whether a call or a handover at the store is under way, also one from before the person went elsewhere and came back. */
+export function useVisitChanging(storeId: string): boolean {
+  return useIsMutating({ mutationKey: changeKey(storeId) }) > 0;
+}
+
 /** What calling and handing over share: one of either at a time for each store, also across a store switch and back, and their refusals. */
 function useVisitChange(storeId: string) {
   const queryClient = useQueryClient();
@@ -45,7 +53,7 @@ function useVisitChange(storeId: string) {
   const runOnce = useSingleFlight();
   const [running, setRunning] = useState(false);
   const openKey = crmKeys.openVisits(storeId);
-  const mutationKey = [...openKey, "change"];
+  const mutationKey = changeKey(storeId);
   const busy = useIsMutating({ mutationKey }) > 0 || running;
 
   const readTheRest = () => {

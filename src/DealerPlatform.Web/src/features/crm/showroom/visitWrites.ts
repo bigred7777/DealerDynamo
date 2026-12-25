@@ -112,8 +112,11 @@ export type StartVisitOutcome =
   /** `visit` as the list read after it shows it (undefined: the list could not be read). Also a retry that found its first try's visit. */
   | { kind: "saved"; answer: StartVisitResponse; visit: BoardVisit | undefined }
   | { kind: "ignored" }
-  /** The customer has been in the showroom since earlier today; the open visits were asked for again. */
-  | { kind: "alreadyHere"; openVisit: OpenVisitRef }
+  /**
+   * The customer has been in the showroom since earlier today; the open visits were asked for again. `listReadAt`: when the list on screen
+   * at the refusal had been read, so that only a later one can say that the visit has ended.
+   */
+  | { kind: "alreadyHere"; openVisit: OpenVisitRef; listReadAt: number }
   /** Nobody was named and nobody can take the customer; the queue was asked for again. */
   | { kind: "nobodyAvailable" }
   /** The retry key was refused: another try needs a new one. */
@@ -172,9 +175,10 @@ export function useStartVisit(storeId: string) {
       return { kind: "nobodyAvailable" };
     }
     if (error instanceof ApiError && error.openVisit !== undefined) {
+      const listReadAt = queryClient.getQueryState(openKey)?.dataUpdatedAt ?? 0;
       readTheRest();
       await readAgain(queryClient, openKey);
-      return { kind: "alreadyHere", openVisit: error.openVisit };
+      return { kind: "alreadyHere", openVisit: error.openVisit, listReadAt };
     }
     if (error instanceof ApiError && error.status === 409 && error.type === problemType("conflict")) return { kind: "keyRefused" };
     if (isUnclearOutcome(error)) {

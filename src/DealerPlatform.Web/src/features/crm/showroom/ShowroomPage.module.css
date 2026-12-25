@@ -212,13 +212,6 @@
   gap: var(--space-3);
 }
 
-/* What can be done about the notices, right under them. */
-.noticeControls {
-  display: grid;
-  gap: var(--space-2);
-  justify-items: start;
-}
-
 /* Empty, it takes no gap; it stays in the accessibility tree, so filling it is announced. */
 .notices:empty,
 .hint:empty {

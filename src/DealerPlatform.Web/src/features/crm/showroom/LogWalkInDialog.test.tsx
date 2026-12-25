@@ -822,6 +822,100 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
     expect(posts(app)).toHaveLength(1);
   });
 
+  it("An_unclear_try_keeps_its_key_when_an_edited_one_was_refused_in_between", async () => {
+    const app = await openDialog({ failing: [lost(), failure("POST", start, 503, "service-unavailable")] });
+    await typeNew({ "First name": "Alex" });
+    await save();
+    await inside().findByText(again);
+    await user().type(field("Phone"), "(555) 010-0077");
+    await save();
+    expect(await inside().findByText("DealerDynamo is busy. Try again in a minute.")).toBeInTheDocument();
+    // The first try is still open, and it says which one is meant.
+    expect(inside().getByText(unclear)).toBeInTheDocument();
+    expect(inside().getByText("That is about an earlier try, before you changed the walk-in.")).toBeInTheDocument();
+    await noAxeViolations();
+    await user().clear(field("Phone"));
+    expect(inside().getByText(again)).toBeInTheDocument();
+    await save();
+    await closed();
+    expect(app.crm.state.showroom.visits[storeId]).toHaveLength(1);
+    const sent = keys(app);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toBe(sent[0]);
+    expect(sent[1]).not.toBe(sent[0]);
+  });
+
+  it("Two_unclear_tries_each_keep_their_key", async () => {
+    const app = await openDialog({ failing: [never(), never(), never()] });
+    await typeNew({ "First name": "Alex" });
+    await save();
+    await inside().findByText(again);
+    await user().click(radio("Be-back"));
+    await save();
+    await inside().findByText(again);
+    await user().click(radio("Fresh"));
+    expect(inside().getByText(again)).toBeInTheDocument();
+    await save();
+    await inside().findByText(again);
+    await user().click(radio("Be-back"));
+    await save();
+    await closed();
+    const sent = keys(app);
+    expect([sent[2], sent[3]]).toEqual([sent[0], sent[1]]);
+  });
+
+  it("Another_customer_does_not_get_the_reason_and_salesperson_of_an_unclear_try", async () => {
+    const app = await openDialog({ appointments: [booked()], failing: [never()] });
+    await choose();
+    expect(radio("Appointment")).toBeChecked();
+    await save();
+    await inside().findByText(again);
+    await user().click(press("Choose another customer"));
+    await choose("Casey Placeholder");
+    expect(radio("Fresh")).toBeChecked();
+    expect(radio("Next up: Morgan Example")).toBeChecked();
+    // Still not known of the first one.
+    expect(inside().getByText(unclear)).toBeInTheDocument();
+    await save();
+    await closed();
+    expect(posts(app)[1]?.body).toMatchObject({ customerId: casey.id, upType: "Fresh", salespersonId: null });
+  });
+
+  it("The_unclear_notice_wins_over_the_visit_that_ended", async () => {
+    const app = await openDialog({ visits: [visitOfJordan()] });
+    await choose();
+    app.crm.state.showroom.visits[storeId] = [visitOfJordan({ departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" })];
+    await returnToWindow();
+    const ended = "The visit has ended. You can log the walk-in now.";
+    expect(inside().getByText(ended)).toBeInTheDocument();
+    app.crm.state.showroom.failing = [never()];
+    await save();
+    expect(await inside().findByText(unclear)).toBeInTheDocument();
+    expect(inside().queryByText(ended)).not.toBeInTheDocument();
+  });
+
+  it("A_poll_from_before_the_refusal_does_not_say_the_visit_has_ended", async () => {
+    const app = await openDialog();
+    await choose();
+    const held = app.crm.hold("POST", start);
+    await save();
+    await held.arrived;
+    // Read during the save: they were not here yet.
+    const reads = gets(app, paths.open).length;
+    comeBack();
+    await waitFor(() => {
+      expect(gets(app, paths.open).length).toBeGreaterThan(reads);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    app.crm.state.showroom.visits[storeId] = [visitOfJordan()];
+    app.crm.state.showroom.failing = [failure("GET", "/open-visits", 503, "service-unavailable")];
+    held.release();
+    expect(await inside().findByText("Riley Example has been with this customer since 9:50 AM.")).toBeInTheDocument();
+    expect(inside().queryByText(/^The visit has ended/)).not.toBeInTheDocument();
+  });
+
   it("A_changed_name_after_a_lost_answer_is_warned_about_the_first_visit", async () => {
     await openDialog({ failing: [lost()] });
     await typeNew({ "First name": "Alex", "Last name": "Fictional" });

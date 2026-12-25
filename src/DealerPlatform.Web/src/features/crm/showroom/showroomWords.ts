@@ -180,6 +180,8 @@ export const showroomWords = {
     /** While what is on screen is what was sent: the same retry key goes with it. */
     unclearAgain: "The list was read again. You can press Log walk-in again: the visit is not logged twice.",
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
+    /** Beside how a later, changed try went. */
+    unclearEarlier: "That is about an earlier try, before you changed the walk-in.",
     elsewhere,
   },
   /** The customer is in the showroom today, so the walk-in is not logged a second time (CRM return visits design 5.1). */
@@ -201,6 +203,8 @@ export const showroomWords = {
     nobodyElse: "Nobody else is available to take the customer.",
     me: "Take this customer myself",
     show: "Show the visit",
+    /** One from before this dialog was opened. */
+    underWay: "A change to a visit is still being saved.",
     // How it went.
     handedOver: (customer: string, name: string) => `${customer}'s visit is now with ${name}.`,
     notHandedOver: "The visit was not handed over.",
