@@ -1,4 +1,4 @@
-import { useIsMutating, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, problemType, toApiError } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
@@ -9,7 +9,9 @@ import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { HandOverRequest, OpenVisits, UpQueueEntry } from "../crmTypes";
 import { readAgain } from "../readAgain";
+import { READ_AGAIN_LIMIT_MS } from "./showroomTiming";
 import { isSavingAt, useSavingAt } from "./storeSaves";
+import { withinWriteLimit } from "./writeLimit";
 
 /** Why a call or a handover did not go through. `ignored`: another one was running, or the session ended; nothing is said. */
 export type VisitChangeRefusal =
@@ -47,8 +49,8 @@ const isConflict = (error: unknown, slug: string) => error instanceof ApiError &
 const changeKey = (storeId: string) => [...crmKeys.openVisits(storeId), "change"];
 
 /**
- * What calling and handing over share: one of either at a time for each store, also across a store switch and back (`busy`), none while any
- * other save runs there (`waits`), and their refusals.
+ * What calling and handing over share: none while any save runs at the store, also one of these from before a store switch and back
+ * (`waits`), and their refusals.
  */
 function useVisitChange(storeId: string) {
   const queryClient = useQueryClient();
@@ -57,7 +59,6 @@ function useVisitChange(storeId: string) {
   const [running, setRunning] = useState(false);
   const openKey = crmKeys.openVisits(storeId);
   const mutationKey = changeKey(storeId);
-  const busy = useIsMutating({ mutationKey }) > 0 || running;
   const waits = useSavingAt(storeId) || running;
 
   const readTheRest = () => {
@@ -73,7 +74,7 @@ function useVisitChange(storeId: string) {
   /** Reads the open visits now; undefined when an answer came, else the time of the read on screen. */
   const readOpen = async (): Promise<number | undefined> => {
     const since = queryClient.getQueryState(openKey)?.dataUpdatedAt ?? 0;
-    return (await readAgain(queryClient, openKey)) ? undefined : since;
+    return (await readAgain(queryClient, openKey, READ_AGAIN_LIMIT_MS)) ? undefined : since;
   };
 
   const refusalOf = async (error: unknown): Promise<VisitChangeRefusal> => {
@@ -82,7 +83,7 @@ function useVisitChange(storeId: string) {
       return { kind: "lostAccess" };
     }
     if (isConflict(error, "no-salesperson-available")) {
-      await readAgain(queryClient, crmKeys.upQueue(storeId));
+      await readAgain(queryClient, crmKeys.upQueue(storeId), READ_AGAIN_LIMIT_MS);
       return { kind: "nobodyAvailable" };
     }
     if (isConflict(error, "conflict") || isConflict(error, "visit-already-ended")) {
@@ -119,7 +120,7 @@ function useVisitChange(storeId: string) {
     return outcome;
   };
 
-  return { queryClient, mutationKey, busy, waits, run, readOpen, readTheRest, readHistory, listed };
+  return { queryClient, mutationKey, waits, run, readOpen, readTheRest, readHistory, listed };
 }
 
 /**
@@ -127,12 +128,12 @@ function useVisitChange(storeId: string) {
  * nothing about the visit. That it was sent does not say that they saw it.
  */
 export function useCallSalesperson(storeId: string) {
-  const { mutationKey, busy, waits, run, readOpen, readHistory, listed } = useVisitChange(storeId);
+  const { mutationKey, waits, run, readOpen, readHistory, listed } = useVisitChange(storeId);
   const mutation = useAppMutation({
     mutationKey,
     gcTime: 0,
     mutationFn: async (visitId: string, { api }) => {
-      const { data, error, response } = await api.POST("/api/showroom/visits/{id}/call", { params: { path: { id: visitId } } });
+      const { data, error, response } = await withinWriteLimit((signal) => api.POST("/api/showroom/visits/{id}/call", { params: { path: { id: visitId } }, signal }));
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
@@ -157,7 +158,7 @@ export function useCallSalesperson(storeId: string) {
         mutation.reset();
       }
     });
-  return { call, busy, waits };
+  return { call, waits };
 }
 
 /**
@@ -166,12 +167,14 @@ export function useCallSalesperson(storeId: string) {
  * can follow the visit). Nothing is sent again by itself: sent twice, the second answer is that the visit changed.
  */
 export function useHandOver(storeId: string) {
-  const { queryClient, mutationKey, busy, waits, run, readOpen, readTheRest, readHistory, listed } = useVisitChange(storeId);
+  const { queryClient, mutationKey, waits, run, readOpen, readTheRest, readHistory, listed } = useVisitChange(storeId);
   const mutation = useAppMutation({
     mutationKey,
     gcTime: 0,
     mutationFn: async ({ visitId, to, expectedSalespersonId }: HandOver, { api }) => {
-      const { data, error, response } = await api.POST("/api/showroom/visits/{id}/handover", { params: { path: { id: visitId } }, body: { to, expectedSalespersonId } });
+      const { data, error, response } = await withinWriteLimit((signal) =>
+        api.POST("/api/showroom/visits/{id}/handover", { params: { path: { id: visitId } }, body: { to, expectedSalespersonId }, signal }),
+      );
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
@@ -200,5 +203,5 @@ export function useHandOver(storeId: string) {
         mutation.reset();
       }
     });
-  return { handOver, busy, waits };
+  return { handOver, waits };
 }

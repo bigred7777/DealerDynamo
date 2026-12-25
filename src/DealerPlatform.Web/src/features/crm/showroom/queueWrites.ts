@@ -13,7 +13,9 @@ import { crmWords } from "../crmWords";
 import { readAgain } from "../readAgain";
 import { isNamesOutage } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
+import { READ_AGAIN_LIMIT_MS } from "./showroomTiming";
 import { isSavingAt, useSavingAt } from "./storeSaves";
+import { withinWriteLimit } from "./writeLimit";
 
 /** A change to the up queue: one's own place, or a manager's change to someone else's. A move names the neighbour the screen showed. */
 export type QueueChange =
@@ -41,24 +43,24 @@ export type QueueOutcome =
   | { kind: "ignored" };
 
 /** Sends `change`; the answer is the whole queue. */
-async function send(api: ApiClient, storeId: string, change: QueueChange): Promise<UpQueueEntry[]> {
+async function send(api: ApiClient, storeId: string, change: QueueChange, signal: AbortSignal): Promise<UpQueueEntry[]> {
   const params = { path: { rooftop: storeId } };
   const answer = () => {
     switch (change.kind) {
       case "join":
-        return api.POST("/api/showroom/{rooftop}/up-queue/join", { params });
+        return api.POST("/api/showroom/{rooftop}/up-queue/join", { params, signal });
       case "leave":
-        return api.POST("/api/showroom/{rooftop}/up-queue/leave", { params });
+        return api.POST("/api/showroom/{rooftop}/up-queue/leave", { params, signal });
       case "away":
-        return api.POST("/api/showroom/{rooftop}/up-queue/away", { params });
+        return api.POST("/api/showroom/{rooftop}/up-queue/away", { params, signal });
       case "back":
-        return api.POST("/api/showroom/{rooftop}/up-queue/back", { params });
+        return api.POST("/api/showroom/{rooftop}/up-queue/back", { params, signal });
       case "move": {
         const { userId, direction, passingUserId } = change;
-        return api.POST("/api/showroom/{rooftop}/up-queue/move", { params, body: { userId, direction, passingUserId } });
+        return api.POST("/api/showroom/{rooftop}/up-queue/move", { params, body: { userId, direction, passingUserId }, signal });
       }
       case "remove":
-        return api.DELETE("/api/showroom/{rooftop}/up-queue/{userId}", { params: { path: { rooftop: storeId, userId: change.userId } } });
+        return api.DELETE("/api/showroom/{rooftop}/up-queue/{userId}", { params: { path: { rooftop: storeId, userId: change.userId } }, signal });
     }
   };
   const { data, error, response } = await answer();
@@ -88,7 +90,7 @@ export function useQueueChange(storeId: string) {
     gcTime: 0,
     mutationFn: async ({ store, change }: { store: string; change: QueueChange }, { api }) => {
       await queryClient.cancelQueries({ queryKey: crmKeys.upQueue(store) });
-      return send(api, store, change);
+      return withinWriteLimit((signal) => send(api, store, change, signal));
     },
     // Keyed by the store it was sent for, whatever is on screen by now.
     onSuccess: async (queue, { store }) => {
@@ -104,7 +106,7 @@ export function useQueueChange(storeId: string) {
     const since = queryClient.getQueryState(key)?.dataUpdatedAt ?? 0;
     /** Reads the queue again; `read` is said once a read has answered, `not` until then. */
     const afterReading = async (read: { title: string; line?: string }, not: { title: string; line?: string }): Promise<QueueRefusal> =>
-      (await readAgain(queryClient, key))
+      (await readAgain(queryClient, key, READ_AGAIN_LIMIT_MS))
         ? { kind: "refused", ...read, queue: queue() }
         : { kind: "refused", ...not, queue: queue(), notRead: { since, then: read } };
     if (mayBeAccessChange(error)) void auth.refresh();

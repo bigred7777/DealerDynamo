@@ -6,6 +6,8 @@ import { formatDay, storeDayAndTime, storeToday } from "../crmTime";
 import type { BoardVisit, MeRooftop, UpQueueEntry } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { EndVisitDialog } from "./EndVisitDialog";
+import type { HandOver } from "./handOver";
+import { HandOverDialog } from "./HandOverDialog";
 import { LeftOnDay } from "./LeftOnDay";
 import { LogWalkInDialog } from "./LogWalkInDialog";
 import { OpenVisits } from "./OpenVisits";
@@ -76,6 +78,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
 
   const ending = useEndVisit(storeId);
   const [endingVisit, setEndingVisit] = useState<BoardVisit | undefined>(undefined);
+  const [handing, setHanding] = useState<{ visit: BoardVisit; to: HandOver["to"] } | undefined>(undefined);
   const openRef = useRef<HTMLElement>(null);
   /** An ended visit is listed under the day it began, which need not be the day on screen. */
   const savedWords = (visit: BoardVisit) => {
@@ -116,6 +119,9 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
           now={now}
           partRef={openRef}
           onEnd={setEndingVisit}
+          onHand={(visit, to) => {
+            setHanding({ visit, to });
+          }}
         />
         <LeftOnDay
           storeId={storeId}
@@ -154,6 +160,20 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
               ? null
               : visitTarget(openRef.current, saved ? { row: undefined, control: undefined } : { row: endingVisit.id, control: "end" })
           }
+        />
+      )}
+      {handing !== undefined && (
+        <HandOverDialog
+          store={store}
+          visit={handing.visit}
+          to={handing.to}
+          open={open}
+          queue={queue}
+          onClose={() => {
+            setHanding(undefined);
+          }}
+          // The heading, however it went: never a button that hands over or takes.
+          returnFocusTo={() => (openRef.current === null ? null : visitTarget(openRef.current, { row: undefined, control: undefined }))}
         />
       )}
       {removing !== undefined && (

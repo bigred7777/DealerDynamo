@@ -265,7 +265,8 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     const customer = (visit ?? before)?.customerName?.trim();
     const theirs = same(visit?.salespersonId ?? undefined, toUserId) ? visit?.salespersonName?.trim() : undefined;
     const name = read === undefined ? inQueue?.displayName : theirs;
-    ownToasts.current.add(toast.show(crmWords.live.handedAway(customer === "" ? undefined : customer, name === "" ? undefined : name)));
+    const storeName = area.stores.length > 1 ? area.stores.find((s) => same(s.rooftopId, storeId))?.name : undefined;
+    ownToasts.current.add(toast.show(crmWords.live.handedAway(customer === "" ? undefined : customer, name === "" ? undefined : name, storeName)));
   };
 
   /** Whether the open visits say that the visit is not this person's: with somebody else, or ended. A list that is cut off may just lack it. */
@@ -333,6 +334,11 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
       return;
     }
     const repeatMs = raised?.visitId === undefined || nudge.type === "crm.showroom.visit_started" ? liveToastRepeatMs : liveRepeatMs;
+    if (raised !== undefined && raised.visitId === undefined) {
+      // The clock was set back since: a lead or a reply counts as shown just now, or it would be said again. A call comes through instead.
+      const last = shownAt.current.get(raised.key);
+      if (last !== undefined && last > now) shownAt.current.set(raised.key, now);
+    }
     const repeated = raised !== undefined && within(shownAt.current.get(raised.key), now, repeatMs);
     // A visit starts once, so whatever comes again about its start is the same news.
     const known = raised?.visitId !== undefined && (over.current.has(raised.visitId) || (nudge.type === "crm.showroom.visit_started" && calls.current.has(raised.visitId)));

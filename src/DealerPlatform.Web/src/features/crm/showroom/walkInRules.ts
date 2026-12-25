@@ -30,6 +30,16 @@ export function visitThatStops(open: OpenVisits | undefined, customerId: string,
     .reduce<BoardVisit | undefined>((newest, v) => (newest === undefined || Date.parse(v.arrivedAt) >= Date.parse(newest.arrivedAt) ? v : newest), undefined);
 }
 
+/**
+ * Whether the open visits on screen say that `visit` has ended. Not when it may only have been cut off: the server answers the 200 newest,
+ * so with `more` a visit older than the oldest of them can be missing and still be open.
+ */
+export function hasLeft(open: OpenVisits | undefined, visit: BoardVisit): boolean {
+  if (open === undefined || open.visits.some((v) => same(v.id, visit.id))) return false;
+  const oldest = open.visits[0];
+  return !(open.more && oldest !== undefined && Date.parse(visit.arrivedAt) <= Date.parse(oldest.arrivedAt));
+}
+
 const plain = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 
 /** Whether two names read the same, whatever their letter case and spaces; nobody's name is never the same. */

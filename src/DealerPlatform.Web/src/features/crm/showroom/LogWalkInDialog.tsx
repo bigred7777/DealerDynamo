@@ -53,7 +53,7 @@ export interface LogWalkInDialogProps {
   store: MeRooftop;
   /** The customer it is for, when that is known: it cannot be changed in the dialog. */
   customer?: ChosenCustomer | undefined;
-  /** Called once it is logged, just before the dialog closes. */
+  /** Called once it is logged, just before the dialog closes; not when a retry found a visit that has ended since. */
   onLogged?: (() => void) | undefined;
   /** The dialog closes, and why: a page without the list of visits goes to it when one was to be shown. */
   onClose: (how: WalkInClosing) => void;
@@ -226,7 +226,8 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
     setFocusOn({ target: next === undefined ? "input[type=search]" : "[data-field=chosen]" });
   };
 
-  const savedWords = ({ answer, visit }: Extract<StartVisitOutcome, { kind: "saved" }>): string => {
+  const savedWords = ({ answer, visit, endedSince }: Extract<StartVisitOutcome, { kind: "saved" }>): string => {
+    if (endedSince) return words.loggedEarlier;
     const salesperson = visit && salespersonOf(visit);
     const parts: string[] = [salesperson === undefined ? words.logged : words.loggedFor(salesperson)];
     if (mode === "new" && !answer.customerCreated) parts.push(visit === undefined ? words.existing : words.existingNamed(customerOf(visit)));
@@ -287,7 +288,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
       return;
     }
     if (outcome.kind === "saved") {
-      onLogged?.();
+      if (!outcome.endedSince) onLogged?.();
       close({ kind: "saved" });
       toast.show(savedWords(outcome));
       return;
@@ -332,16 +333,16 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   else if (refusal?.kind === "badFields" && (walkInProblems(refusal.errors, person).other || givenGone)) {
     said = { title: words.notLogged, line: givenGone ? words.givenGone : crmWords.problems.unknown };
   }
-  // While an outcome is not known it stays said, beside how a changed try went since; for the same walk-in, "not logged" could be untrue.
+  // While an outcome is not known it stays said, and once the walk-in was changed also what to do first; for the same walk-in, "not logged" could be untrue.
   const lastUnclear = lost ? undefined : unclearTries.at(-1);
   let notKnown: { title: string; lines: string[] } | undefined;
   if (lastUnclear !== undefined) {
     const unread = lastUnclear.readSince !== undefined && open.dataUpdatedAt <= lastUnclear.readSince;
     const lines = retrying && refusedWhat === what && said?.line !== undefined ? [said.line] : [];
     if (retrying) said = undefined;
-    if (said !== undefined) lines.push(words.unclearEarlier);
+    if (!retrying) lines.push(words.unclearEarlier);
     if (unread) lines.push(words.unclearNotRead);
-    else if (said === undefined && retrying && !saving) lines.push(words.unclearAgain);
+    else if (retrying && !saving) lines.push(words.unclearAgain);
     notKnown = { title: words.unclear, lines };
   }
 

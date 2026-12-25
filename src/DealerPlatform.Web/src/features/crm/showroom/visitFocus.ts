@@ -15,7 +15,7 @@ export function placeIn(element: Element): VisitPlace {
 
 /**
  * The same visit's same control; else its End visit (a handover's buttons go when the visit is one's own); else the part's heading. Never a
- * button of another visit: some act with one press, and whoever presses again means the visit they were at.
+ * button of another visit: whoever presses again means the visit they were at.
  */
 export function visitTarget(part: HTMLElement, { row, control }: VisitPlace): HTMLElement | null {
   const mine = row === undefined || control === undefined ? undefined : [...part.querySelectorAll<HTMLElement>("[data-row]")].find((r) => r.dataset["row"] === row);

@@ -58,7 +58,8 @@ export interface AlreadyHereProps {
  * The customer is in the showroom today, so no second visit is logged (CRM return visits design 5.1). It says who has them since when, and
  * offers to tell that salesperson, to hand the visit to the next person up, to take it oneself, and to look at it. Somebody who is not a
  * manager hands over only once the salesperson was told and `HAND_OVER_WAIT_MS` have passed, or at once when there is nobody to wait for:
- * the visit has no salesperson, or theirs is away, not in the queue or unable to take customers. One's own visit can only be looked at.
+ * the visit has no salesperson, or theirs is away, not in the queue or unable to take customers. Until then its button is in its place and
+ * waits, and the words say what for, so that no button moves when it opens. One's own visit can only be looked at.
  *
  * How it went is said here; in a toast that names the store when the dialog has gone meanwhile.
  */
@@ -113,14 +114,23 @@ export function AlreadyHere(props: AlreadyHereProps) {
     me: visit !== undefined && !own && canTake && inQueue(me.userId)?.canTakeCustomers !== false,
   };
   const taker = queue && nextUp(queue.filter((m) => !same(m.userId, salespersonId)));
-  const nextLine = taker === undefined ? change.nobodyElse : showroomWords.queue.nextUp(taker.displayName);
+  /** About the handover, always one line: who it goes to, or what it waits for. The time is never earlier than it is: up to the next whole minute. */
+  const nextLine = !can.next
+    ? opensAt === undefined
+      ? words.tellFirst(name)
+      : words.opensAt(formatStoreTime(new Date(Math.ceil(opensAt / minute) * minute).toISOString(), zone))
+    : queue === undefined
+      ? change.nextUnknown
+      : taker === undefined
+        ? change.nobodyElse
+        : showroomWords.queue.nextUp(taker.displayName);
 
   /** Whom an action was to tell; undefined for a handover. */
   const toldName = (action: Action, who: string) => (action === "tell" ? who : undefined);
 
   /** Runs one action for the visit on screen and says how it went. */
   const act = async (action: Action) => {
-    if (visit === undefined || underWay.current || handing.waits) return;
+    if (visit === undefined || underWay.current || handing.waits || !can[action]) return;
     const { visitId } = visit;
     const pressedAt = clock().getTime();
     // They were told a moment ago: what is on screen says so, and the server would send nothing.
@@ -181,7 +191,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
   /** One of the buttons: the others wait while it works. */
   const doing = (action: Action) => ({
     busy: running === action,
-    "aria-disabled": waiting || (running !== undefined && running !== action) ? true : undefined,
+    "aria-disabled": waiting || !can[action] || (running !== undefined && running !== action) ? true : undefined,
   });
 
   return (
@@ -197,9 +207,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
             <div className={styles.lines}>
               {matched !== undefined && <p dir="auto">{words.matched(matched)}</p>}
               {can.tell && told !== undefined && <p>{toldLine(told)}</p>}
-              {/* Never earlier than it is: up to the next whole minute. */}
-              {can.tell && !can.next && opensAt !== undefined && <p>{words.opensAt(time(Math.ceil(opensAt / minute) * minute))}</p>}
-              {can.next && queue !== undefined && <p id={nextId}>{nextLine}</p>}
+              {!own && <p id={nextId}>{nextLine}</p>}
               {waiting && <p>{showroomWords.stillSaving}</p>}
             </div>
           </Banner>
@@ -213,8 +221,13 @@ export function AlreadyHere(props: AlreadyHereProps) {
               {words.tell(name)}
             </Button>
           )}
-          {can.next && (
-            <Button variant={can.tell && told === undefined ? "secondary" : "primary"} aria-describedby={queue === undefined ? undefined : nextId} {...doing("next")} onClick={() => void act("next")}>
+          {!own && (
+            <Button
+              variant={!can.next || (can.tell && told === undefined) ? "secondary" : "primary"}
+              aria-describedby={nextId}
+              {...doing("next")}
+              onClick={() => void act("next")}
+            >
               {change.next}
             </Button>
           )}

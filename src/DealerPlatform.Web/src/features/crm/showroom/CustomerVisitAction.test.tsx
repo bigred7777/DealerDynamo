@@ -467,6 +467,21 @@ describe("Log a walk-in for a customer who is given", () => {
     expect(app.crm.state.showroom.visits[example.rooftopId]).toHaveLength(1);
   });
 
+  // Final review B, m1: the visit there was has ended, so the page does not say that they are here.
+  it("Sent_again_after_that_visit_has_ended_they_are_not_said_to_be_here", async () => {
+    const app = await openPage("customer", { failing: [lost()] });
+    await open();
+    await save();
+    await inside().findByText(unclear);
+    const visits = app.crm.state.showroom.visits[example.rooftopId] ?? [];
+    app.crm.state.showroom.visits[example.rooftopId] = visits.map((v) => ({ ...v, departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" }));
+    await save();
+    await closed();
+    expect(await screen.findAllByText("This walk-in was logged earlier, and that visit has since ended. If the customer is here, log a new walk-in.")).not.toHaveLength(0);
+    expect(button()).toHaveFocus();
+    noLink();
+  });
+
   it.each(pages)("On_the_%s_page_somebody_who_is_here_stops_it_and_can_be_taken", async (page) => {
     const app = await openPage(page);
     await open();

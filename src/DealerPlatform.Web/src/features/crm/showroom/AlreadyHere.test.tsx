@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import type { CrmAreaResult } from "../../../test/crmArea";
-import { comeBack, failure, floorShown, gets, here, meReads, movingClock, noAxeViolations, openFloor, paths, returnToWindow, rowOf, storeId, writes } from "../../../test/crmShowroomPage";
+import { comeBack, failure, floorShown, gets, heldLimits, here, meReads, movingClock, noAxeViolations, openFloor, paths, returnToWindow, rowOf, storeId, writes } from "../../../test/crmShowroomPage";
 import { crmStore, exampleStore, managerCodes } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
 import { queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
@@ -30,6 +30,7 @@ const people = [
 const withRiley = "Riley Example has been with this customer since 9:50 AM.";
 const tell = "Tell Riley Example the customer is waiting";
 const told = (time = "10:00 AM") => `Riley Example was told at ${time}.`;
+const tellFirst = "Tell Riley Example first. Two minutes later you can hand the customer to the next person up.";
 const opens = (time = "10:02 AM") => `You can hand the customer to the next person up at ${time}.`;
 const next = "Hand to the next person up";
 const mine = "Take this customer myself";
@@ -41,6 +42,15 @@ const dialog = () => screen.getByRole("dialog", { name: "Log a walk-in" });
 const inside = () => within(dialog());
 const button = (name: string) => inside().getByRole("button", { name });
 const press = (name: string) => user().click(button(name));
+/** The handover has its place from the start, and waits: its words say what for. */
+const handOverWaits = (why: string) => {
+  expect(button(next)).toHaveAttribute("aria-disabled", "true");
+  expect(button(next)).toHaveAccessibleDescription(why);
+};
+const handOverOpen = (description = "Next up: Morgan Example") => {
+  expect(button(next)).not.toHaveAttribute("aria-disabled");
+  expect(button(next)).toHaveAccessibleDescription(description);
+};
 /** The dialog's buttons but its own Close and Cancel. */
 const offered = () =>
   inside()
@@ -91,10 +101,13 @@ afterEach(() => {
 
 describe("The customer is here: who may do what", () => {
   it("A_salesperson_may_tell_and_take_and_must_tell_before_handing_over", async () => {
-    await openStop();
+    const app = await openStop();
     expect(inside().getByText(withRiley)).toBeInTheDocument();
-    expect(offered()).toEqual([tell, mine, "Show the visit"]);
+    expect(offered()).toEqual([tell, next, mine, "Show the visit"]);
+    handOverWaits(tellFirst);
+    await press(next);
     await noAxeViolations();
+    expect(writes(app)).toEqual([]);
   });
 
   it("A_manager_may_hand_over_at_once_and_sees_whose_turn_it_takes", async () => {
@@ -112,6 +125,7 @@ describe("The customer is here: who may do what", () => {
   ])("Handing_over_is_offered_at_once_when_the_salesperson_%s", async (_why, options) => {
     await openStop(options);
     expect(offered()).toEqual([tell, next, mine, "Show the visit"]);
+    handOverOpen();
   });
 
   it("With_no_salesperson_there_is_nobody_to_tell", async () => {
@@ -123,7 +137,13 @@ describe("The customer is here: who may do what", () => {
 
   it("While_the_queue_cannot_be_read_they_are_told_first", async () => {
     await openStop({ showroom: { failing: [failure("GET", "/up-queue", 503, "service-unavailable", { times: 9 })] } });
-    expect(offered()).toEqual([tell, mine, "Show the visit"]);
+    expect(offered()).toEqual([tell, next, mine, "Show the visit"]);
+    handOverWaits(tellFirst);
+  });
+
+  it("A_manager_is_told_when_who_is_next_up_cannot_be_read", async () => {
+    await openStop({ stores: [manager], showroom: { failing: [failure("GET", "/up-queue", 503, "service-unavailable", { times: 9 })] } });
+    handOverOpen("Who is next up cannot be read right now.");
   });
 
   it("My_own_visit_can_only_be_shown", async () => {
@@ -135,7 +155,7 @@ describe("The customer is here: who may do what", () => {
 
   it("Someone_the_queue_says_cannot_take_customers_is_not_offered_them", async () => {
     await openStop({ showroom: { people: { [p.me]: { displayName: "Dana Example", canTakeCustomers: false } } } });
-    expect(offered()).toEqual([tell, "Show the visit"]);
+    expect(offered()).toEqual([tell, next, "Show the visit"]);
   });
 
   it("A_name_that_cannot_be_read_is_not_put_in_the_sentences", async () => {
@@ -152,13 +172,22 @@ describe("The customer is here: telling the salesperson", () => {
     expect(await inside().findByText(told())).toBeInTheDocument();
     expect(inside().getByText(opens())).toBeInTheDocument();
     expect(button(tell)).toHaveFocus();
-    expect(offered()).toEqual([tell, mine, "Show the visit"]);
+    // Final review B, I1: no button moves under the pointer when it opens.
+    const buttons = inside().getAllByRole("button");
+    const lines = inside().getByText(opens()).parentElement?.children.length;
+    handOverWaits(opens());
     await noAxeViolations();
     await pass(119_000);
-    expect(offered()).not.toContain(next);
+    handOverWaits(opens());
+    await press(next);
     // At its moment, not at the page's next tick, and the focus does not move.
+    act(() => {
+      button(tell).focus();
+    });
     await pass(1000);
-    expect(offered()).toEqual([tell, next, mine, "Show the visit"]);
+    handOverOpen();
+    expect(inside().getAllByRole("button")).toEqual(buttons);
+    expect(inside().getByText("Next up: Morgan Example").parentElement?.children).toHaveLength(lines ?? 0);
     expect(inside().getByText("Next up: Morgan Example").closest("[role=status]")).not.toBeNull();
     expect(inside().queryByText(opens())).not.toBeInTheDocument();
     expect(button(tell)).toHaveFocus();
@@ -180,8 +209,9 @@ describe("The customer is here: telling the salesperson", () => {
     expect(await inside().findByText(told("10:01 AM"))).toBeInTheDocument();
     expect(inside().getByText(opens())).toBeInTheDocument();
     expect(sent(app, callPath)).toHaveLength(2);
+    handOverWaits(opens());
     await pass(60_000);
-    expect(offered()).toContain(next);
+    handOverOpen();
   });
 
   it("Closing_the_dialog_does_not_start_the_two_minutes_again", async () => {
@@ -193,7 +223,7 @@ describe("The customer is here: telling the salesperson", () => {
     await pass(6 * 60_000);
     await chooseJordan();
     expect(inside().getByText(told())).toBeInTheDocument();
-    expect(offered()).toContain(next);
+    handOverOpen();
   });
 
   it("Told_by_somebody_else_a_moment_ago_no_time_is_claimed", async () => {
@@ -203,7 +233,7 @@ describe("The customer is here: telling the salesperson", () => {
     expect(await inside().findByText("Riley Example was already told in the last minute.")).toBeInTheDocument();
     expect(inside().getByText(opens())).toBeInTheDocument();
     await pass(120_000);
-    expect(offered()).toContain(next);
+    handOverOpen();
     // The minute has passed, and it is no longer said to be the last one.
     expect(inside().getByText("Riley Example was told just before 10:00 AM.")).toBeInTheDocument();
     expect(inside().queryByText(/in the last minute/)).not.toBeInTheDocument();
@@ -246,6 +276,23 @@ describe("The customer is here: telling the salesperson", () => {
     await press(tell);
     expect(await inside().findByText(told())).toBeInTheDocument();
     expect(inside().queryByText(/We could not/)).not.toBeInTheDocument();
+  });
+
+  // Final review B, I2.
+  it("A_call_that_is_never_answered_lets_go_after_its_time_limit", async () => {
+    const limits = heldLimits();
+    const app = await openStop();
+    app.crm.hold("POST", callPath);
+    await press(tell);
+    await waitFor(() => {
+      expect(sent(app, callPath)).toHaveLength(1);
+    });
+    limits.pass();
+    expect(await inside().findByText("We could not tell whether Riley Example was told.")).toBeInTheDocument();
+    expect(inside().getByText(listReadAgain)).toBeInTheDocument();
+    await press(mine);
+    await closed();
+    expect(await toast("Jordan Sample's visit is now with Dana Example.")).not.toHaveLength(0);
   });
 
   it("A_plain_refusal_says_they_were_not_told", async () => {

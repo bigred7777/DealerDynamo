@@ -285,6 +285,28 @@ describe("useCrmLive", () => {
     expect(await toastItems()).toHaveLength(1);
   });
 
+  // Final review B, m9.
+  it.each<[string, () => void]>([
+    ["assignment", () => { sendToMe("crm.lead.assigned", assignment()); }],
+    ["reply", () => { sendToMe("crm.message.received", { messageId, customerId, rooftopId: store, assignedUserId: fakeMe.userId }); }],
+  ])("the same %s does not toast again within a minute when the clock was set back, and does later", async (_what, send) => {
+    clock.at = 3_600_000;
+    await openArea(undefined, movingNow);
+    send();
+    expect(await toastItems()).toHaveLength(1);
+    clock.at = 0;
+    send();
+    clock.at = liveToastRepeatMs - 1;
+    send();
+    await advance(10);
+    expect(await toastItems()).toHaveLength(1);
+    clock.at = liveToastRepeatMs;
+    send();
+    await waitFor(async () => {
+      expect(await toastItems()).toHaveLength(2);
+    });
+  });
+
   it("the same assignment toasts again after a minute, and not a moment before", async () => {
     await openArea(undefined, movingNow);
     sendToMe("crm.lead.assigned", assignment());
@@ -982,6 +1004,15 @@ describe("Called for, handed a visit, and a visit handed away", () => {
       expect(await axe(document.body)).toHaveNoViolations();
       await advance(7000);
       expect(toasts()).not.toBeInTheDocument();
+    });
+
+    // Final review B, m8.
+    it("names the store for a person who has more than one", async () => {
+      const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
+      await open([morgans], [bay, exampleStore]);
+      handAway();
+      await settle();
+      expect(await texts()).toEqual([`Example Motors: ${handedTo("Morgan Example")}`]);
     });
 
     it("closes You're up also when I handed it on in another tab", async () => {

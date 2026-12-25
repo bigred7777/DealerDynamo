@@ -173,6 +173,8 @@ export const showroomWords = {
     // How it went.
     logged: "Walk-in logged.",
     loggedFor: (salesperson: string) => `Walk-in logged for ${salesperson}.`,
+    /** A retry found its first try's visit, and that has ended since. */
+    loggedEarlier: "This walk-in was logged earlier, and that visit has since ended. If the customer is here, log a new walk-in.",
     existing: "An existing customer was used.",
     existingNamed: (name: string) => `An existing customer was used: ${name}.`,
     endedEarlier: (day: string | undefined) => `Their ${day === undefined ? "earlier visit" : `visit of ${day}`} was still open and has been ended.`,
@@ -182,7 +184,7 @@ export const showroomWords = {
     /** While what is on screen is what was sent: the same retry key goes with it. */
     unclearAgain: "The list was read again. You can press Log walk-in again: the visit is not logged twice.",
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
-    /** Beside how a later, changed try went. */
+    /** Once the walk-in on screen is not that try any more. */
     unclearEarlier: "That is about an earlier try, before you changed the walk-in. Check who is in the showroom before you log it again.",
     elsewhere,
   },
@@ -202,9 +204,13 @@ export const showroomWords = {
     notRead: "We could not read the list again. Check your connection before you try again.",
     cannotTake: "You cannot take customers at this store.",
     nobodyElse: "Nobody else is available to take the customer.",
-    /** In the list, which visit an outcome is about. */
-    about: (customer: string) => `This is about ${customer}.`,
+    nextUnknown: "Who is next up cannot be read right now.",
     elsewhere,
+  },
+  /** Asks before a visit in the list is handed over or taken; its title is the action (`visitChange`). */
+  handOverDialog: {
+    cancel: "Cancel",
+    confirm: { next: "Hand over", me: "Take this customer" },
   },
   /** The customer is in the showroom today, so the walk-in is not logged a second time (CRM return visits design 5.1). */
   alreadyHere: {
@@ -220,6 +226,8 @@ export const showroomWords = {
     toldByAnother: (name: string) => `${startWithCapital(name)} was already told in the last minute.`,
     /** The same, once that minute has passed: only the end of it is known. */
     toldBefore: (name: string, time: string) => `${startWithCapital(name)} was told just before ${time}.`,
+    /** Why the handover waits, until they were told. */
+    tellFirst: (name: string) => `Tell ${name} first. Two minutes later you can hand the customer to the next person up.`,
     opensAt: (time: string) => `You can hand the customer to the next person up at ${time}.`,
     show: "Show the visit",
   },

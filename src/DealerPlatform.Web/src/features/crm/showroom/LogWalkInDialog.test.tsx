@@ -1,15 +1,15 @@
 import { onlineManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
-import { comeBack, failure, floorShown, gets, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
+import { comeBack, failure, floorShown, gets, heldLimits, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
 import { appointment, crmStore, crmStoreIds, exampleStore, managerCodes, salespersonCodes } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
-import { queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
+import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
 import { appSettled } from "../../../test/settled";
 import { crmKeys } from "../crmKeys";
 
@@ -723,6 +723,67 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
     expect(second).toBe(first);
   });
 
+  // Final review B, m1.
+  it.each([
+    ["ended_since", 0, "This walk-in was logged earlier, and that visit has since ended. If the customer is here, log a new walk-in."],
+    ["maybe_cut_off_from_a_long_list", maxOpenVisits + 1, "Walk-in logged."],
+  ])("Sent_again_when_the_first_try_s_visit_has_%s", async (_what, others, text) => {
+    const app = await openDialog({ failing: [lost()] });
+    await choose();
+    await save();
+    await inside().findByText(again);
+    const visits = app.crm.state.showroom.visits[storeId] ?? [];
+    app.crm.state.showroom.visits[storeId] = [
+      ...visits.map((v) => ({ ...v, departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" })),
+      ...Array.from({ length: others }, (_, i) => visitOf(i + 100)),
+    ];
+    const reads = gets(app, paths.open).length;
+    await save();
+    await closed();
+    expect(await toast(text)).not.toHaveLength(0);
+    expect(gets(app, paths.open).length).toBeGreaterThan(reads);
+    expect(posts(app)).toHaveLength(2);
+  }, 30_000);
+
+  // Final review B, I2.
+  it("A_save_that_is_never_answered_lets_go_after_its_time_limit_and_the_next_one_goes_through", async () => {
+    const limits = heldLimits();
+    const app = await openDialog();
+    await choose();
+    app.crm.hold("POST", start);
+    await save();
+    await waitFor(() => {
+      expect(posts(app)).toHaveLength(1);
+    });
+    limits.pass();
+    expect(await inside().findByText(unclear)).toBeInTheDocument();
+    expect(await inside().findByText(again)).toBeInTheDocument();
+    await save();
+    await closed();
+    expect(new Set(keys(app)).size).toBe(1);
+    expect(app.crm.state.showroom.visits[storeId]).toHaveLength(1);
+  });
+
+  it("When_the_list_is_not_answered_either_it_says_so_and_lets_go", async () => {
+    const limits = heldLimits();
+    const app = await openDialog();
+    await choose();
+    app.crm.hold("POST", start);
+    await save();
+    await waitFor(() => {
+      expect(posts(app)).toHaveLength(1);
+    });
+    const read = app.crm.hold("GET", paths.open);
+    limits.pass();
+    await read.arrived;
+    limits.pass();
+    expect(await inside().findByText(notRead)).toBeInTheDocument();
+    expect(press("Log walk-in")).not.toHaveAttribute("aria-disabled");
+    // Answered late, it is said.
+    read.release();
+    expect(await inside().findByText(again)).toBeInTheDocument();
+  });
+
   it("On_a_page_without_https_a_walk_in_is_logged_too", async () => {
     // As browsers do there: `crypto.randomUUID` does not exist.
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto), subtle: crypto.subtle });
@@ -806,8 +867,12 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
     await user().type(field("First name"), "a");
     expect(inside().getByText(unclear)).toBeInTheDocument();
     expect(inside().queryByText(again)).not.toBeInTheDocument();
+    // Task 5 review, m1: said before the changed one is sent, not only once it was refused.
+    expect(inside().getByText(earlierTry)).toBeInTheDocument();
+    await noAxeViolations();
     await save();
     await inside().findByText(again);
+    expect(inside().queryByText(earlierTry)).not.toBeInTheDocument();
     await user().click(radio("Be-back"));
     await save();
     await inside().findByText(again);
@@ -873,11 +938,18 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
   // Task 4 review, m4.
   it("During_a_handover_started_from_the_list_it_says_why_it_waits", async () => {
     const manager = crmStore({ ...exampleStore, permissions: managerCodes });
-    const app = openFloor([visitOfJordan()], { stores: [manager], crm: { customers: [jordan, casey] }, showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"], p.morgan, p.avery) } } });
+    const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" });
+    const app = openFloor([visitOfJordan()], { stores: [manager, harbor], crm: { customers: [jordan, casey] }, showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"], p.morgan, p.avery) } } });
     await floorShown();
     const held = app.crm.hold("POST", `/api/showroom/visits/${visitOfJordan().id}/handover`);
     await user().click(screen.getByRole("button", { name: "Hand to the next person up: Jordan Sample" }));
+    await user().click(within(screen.getByRole("dialog")).getByRole("button", { name: "Hand over" }));
     await held.arrived;
+    // To another store and back: the dialog has gone, and the handover still runs.
+    for (const store of [harbor.rooftopId, storeId]) {
+      fireEvent.change(screen.getByRole("combobox", { name: "Store", hidden: true }), { target: { value: store } });
+    }
+    await closed();
     await user().click(opener());
     await typeNew({ "First name": "Alex" });
     const waits = "Another change at this store is still being saved.";

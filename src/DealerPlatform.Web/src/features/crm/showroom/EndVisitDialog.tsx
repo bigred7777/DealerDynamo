@@ -2,28 +2,19 @@ import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { currentSessionGeneration } from "../../../api/queryClient";
 import { Banner, Button, CharacterCount, Dialog, Field, TextInput, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
-import type { BoardVisit, MeRooftop, OpenVisits } from "../crmTypes";
+import type { BoardVisit, MeRooftop } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import type { OpenVisitsQuery } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { customerOf, salespersonOf } from "./visitNames";
 import type { EndVisitOutcome, EndVisits } from "./visitWrites";
+import { hasLeft } from "./walkInRules";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords.endDialog;
 /** The server's limit on an outcome (`ShowroomService.MaxOutcomeLength`). */
 const maxOutcome = 200;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/**
- * Whether the open visits on screen say that `visit` has ended. Not when it may only have been cut off: the server answers the 200 newest,
- * so with `more` a visit older than the oldest of them can be missing and still be open.
- */
-function hasLeft(open: OpenVisits | undefined, visit: BoardVisit): boolean {
-  if (open === undefined || open.visits.some((v) => same(v.id, visit.id))) return false;
-  const oldest = open.visits[0];
-  return !(open.more && oldest !== undefined && Date.parse(visit.arrivedAt) <= Date.parse(oldest.arrivedAt));
-}
 
 export interface EndVisitDialogProps {
   store: MeRooftop;

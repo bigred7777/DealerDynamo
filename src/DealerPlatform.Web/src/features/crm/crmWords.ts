@@ -37,8 +37,12 @@ export const crmWords = {
     openCustomer: "Open the customer",
     youAreUp: "You're up: a customer is waiting in the showroom.",
     openShowroom: "Open the showroom",
-    /** To the earlier salesperson of a visit. The names come from the open visits, never from a push; undefined: not known. */
-    handedAway: (customer: string | undefined, name: string | undefined) => `${customer ?? "A customer"}'s visit was handed to ${name ?? "somebody else"}.`,
+    /**
+     * To the earlier salesperson of a visit. The names come from the open visits, never from a push; undefined: not known. `store`: for
+     * somebody who has more than one.
+     */
+    handedAway: (customer: string | undefined, name: string | undefined, store: string | undefined) =>
+      `${store === undefined ? "" : `${store}: `}${customer ?? "A customer"}'s visit was handed to ${name ?? "somebody else"}.`,
   },
   problems: {
     forbidden: "You no longer have access to this.",
