@@ -1676,6 +1676,345 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await WalkInOkAsync(user, a, customer, salespersonId: user.UserId);
     }
 
+    // ---------------------------------------------------------------- return visits, Task 2: call the salesperson, hand a visit over
+
+    private const string CalledKey = "crm.showroom.visit_called";
+    private const string HandedOverKey = "crm.showroom.visit_handed_over";
+
+    private static Task<HttpResponseMessage> CallAsync(SignedInUser user, Guid visitId) =>
+        user.Client.PostAsync(new Uri($"/api/showroom/visits/{visitId}/call", UriKind.Relative), null);
+
+    private static async Task<bool> CalledAsync(SignedInUser user, Guid visitId) =>
+        (await JsonAsync(await CallAsync(user, visitId), HttpStatusCode.OK)).GetProperty("called").GetBoolean();
+
+    private static Task<HttpResponseMessage> HandOverAsync(SignedInUser user, Guid visitId, string to, Guid? expectedSalespersonId) =>
+        user.Client.PostAsJsonAsync($"/api/showroom/visits/{visitId}/handover", new { to, expectedSalespersonId });
+
+    private static async Task<Guid> HandedToAsync(SignedInUser user, Guid visitId, string to, Guid? expectedSalespersonId) =>
+        (await JsonAsync(await HandOverAsync(user, visitId, to, expectedSalespersonId), HttpStatusCode.OK)).GetProperty("salespersonId").GetGuid();
+
+    private Task<List<Activity>> NotesAsync(Guid tenantId) =>
+        ReadAsync(tenantId, db => db.Set<Activity>().AsNoTracking().Where(a => a.Kind == ActivityKind.Note).OrderBy(a => a.OccurredAt).ToListAsync());
+
+    private Task<List<string>> EventsAsync(Guid tenantId) =>
+        ReadAsync(tenantId, db => db.Set<OutboxMessage>().OrderBy(m => m.OccurredAt).ThenBy(m => m.Id).Select(m => m.RoutingKey).ToListAsync());
+
+    private async Task RenameAsync(Guid tenantId, Guid userId, string name) =>
+        await TestPeople.ReencryptUnderAFreshKeyAsync(Sql, tenantId, userId, $"p{Guid.NewGuid():N}@example.test", name);
+
+    [Fact]
+    public async Task A_call_tells_the_salesperson_and_is_recorded_once_a_minute()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (rep, UpQueueStatus.Available));
+        var (visit, customer, opportunity, _) = await WalkInOkAsync(user, a);
+        var before = await VisitAsync(tenantId, visit);
+
+        Assert.True(await CalledAsync(user, visit));
+
+        var called = Assert.Single(await OutboxAsync(tenantId, CalledKey));
+        Assert.Equal(["actorUserId", "rooftopId", "salespersonId", "visitId"], called.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal((visit, a, rep, user.UserId), (called.GetProperty("visitId").GetGuid(), called.GetProperty("rooftopId").GetGuid(),
+            called.GetProperty("salespersonId").GetGuid(), called.GetProperty("actorUserId").GetGuid()));
+        // Ids, not names, in the database; and no user, or the note would count as an answer to the customer's last message.
+        var note = Assert.Single(await NotesAsync(tenantId));
+        Assert.Equal($"{{user:{user.UserId}}} asked {{user:{rep}}} to come back to the customer.", note.Body);
+        Assert.Equal((customer, opportunity, null, null, "visit_called"), (note.CustomerId, note.OpportunityId, note.UserId, note.Direction, note.Outcome));
+        Assert.Equal((before.SalespersonId, before.DepartedAt), ((await VisitAsync(tenantId, visit)).SalespersonId, (await VisitAsync(tenantId, visit)).DepartedAt));
+
+        var written = await WrittenAsync(tenantId);
+        _api.Time.Advance(TimeSpan.FromSeconds(58));
+        Assert.False(await CalledAsync(user, visit));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+        _api.Time.Advance(TimeSpan.FromSeconds(3));
+        Assert.True(await CalledAsync(user, visit));
+        Assert.Equal(2, (await OutboxAsync(tenantId, CalledKey)).Count);
+
+        // The minute is the visit's own: the customer's next one can be called for at once.
+        await JsonAsync(await DepartAsync(user, visit), HttpStatusCode.OK);
+        _api.Time.Advance(TimeSpan.FromSeconds(1));
+        var next = await WalkInOkAsync(user, a, customer);
+        Assert.Equal(opportunity, next.OpportunityId);
+        Assert.True(await CalledAsync(user, next.VisitId));
+    }
+
+    [Fact]
+    public async Task Two_calls_at_once_are_one()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        var visit = (await WalkInOkAsync(user, a, salespersonId: rep)).VisitId;
+
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = await SpidAsync(holder);
+        await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
+        var calls = Enumerable.Range(0, 2).Select(_ => CalledAsync(user, visit)).ToArray();
+        await BlockedByAsync(spid, calls);
+        await tx.CommitAsync();
+
+        Assert.Equal([false, true], (await Task.WhenAll(calls)).Order());
+        Assert.Single(await OutboxAsync(tenantId, CalledKey));
+        Assert.Single(await NotesAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task A_call_for_a_visit_with_no_salesperson_or_an_ended_visit_sends_nothing()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var nobodys = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, null, _api.Time.GetUtcNow().UtcDateTime));
+        var own = (await WalkInOkAsync(user, a, salespersonId: user.UserId)).VisitId;
+        var ended = (await WalkInOkAsync(user, a, salespersonId: await RepAsync(tenantId, Sales, a))).VisitId;
+        await JsonAsync(await DepartAsync(user, ended), HttpStatusCode.OK);
+        var written = await WrittenAsync(tenantId);
+
+        Assert.False(await CalledAsync(user, nobodys));
+        Assert.False(await CalledAsync(user, own)); // nobody calls themselves
+        await ProblemAsync(await CallAsync(user, ended), HttpStatusCode.Conflict, VisitAlreadyEnded);
+
+        Assert.Equal(written, await WrittenAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Hand_over_to_the_next_person_up_takes_that_persons_turn()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var first = await RepAsync(tenantId, Sales, a);
+        var second = await RepAsync(tenantId, Sales, a);
+        var third = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (first, UpQueueStatus.Available), (second, UpQueueStatus.Available), (third, UpQueueStatus.Available));
+        var (visit, customer, opportunity, taken) = await WalkInOkAsync(user, a); // now second, third, first
+        Assert.Equal(first, taken);
+        var before = (await EventsAsync(tenantId)).Count;
+
+        Assert.Equal(second, await HandedToAsync(user, visit, "next", first));
+
+        Assert.Equal((second, null), ((await VisitAsync(tenantId, visit)).SalespersonId, (await VisitAsync(tenantId, visit)).DepartedAt));
+        Assert.Equal([(third, 1, UpQueueStatus.Available), (first, 2, UpQueueStatus.Available), (second, 3, UpQueueStatus.WithCustomer)],
+            await QueueAsync(tenantId, a));
+        Assert.Equal(second, await ReadAsync(tenantId, db => db.Set<Opportunity>().Where(o => o.Id == opportunity).Select(o => o.SalespersonId).SingleAsync()));
+        Assert.Equal([HandedOverKey, "crm.upqueue.changed"], (await EventsAsync(tenantId)).Skip(before));
+        var handed = Assert.Single(await OutboxAsync(tenantId, HandedOverKey));
+        Assert.Equal(["actorUserId", "fromUserId", "rooftopId", "toUserId", "visitId"], handed.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal((visit, a, first, second, user.UserId), (handed.GetProperty("visitId").GetGuid(), handed.GetProperty("rooftopId").GetGuid(),
+            handed.GetProperty("fromUserId").GetGuid(), handed.GetProperty("toUserId").GetGuid(), handed.GetProperty("actorUserId").GetGuid()));
+        var note = Assert.Single(await NotesAsync(tenantId));
+        Assert.Equal($"The visit was handed from {{user:{first}}} to {{user:{second}}}.", note.Body);
+        Assert.Equal((customer, opportunity, null, "visit_handed_over"), (note.CustomerId, note.OpportunityId, note.UserId, note.Outcome));
+    }
+
+    [Fact]
+    public async Task Hand_over_keeps_an_earlier_salesperson_busy_with_another_customer()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var busy = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (busy, UpQueueStatus.Available), (next, UpQueueStatus.Available));
+        var visit = (await WalkInOkAsync(user, a, salespersonId: busy)).VisitId;
+        await WalkInOkAsync(user, a, salespersonId: busy);
+
+        Assert.Equal(next, await HandedToAsync(user, visit, "next", busy));
+
+        Assert.Equal([(busy, 1, UpQueueStatus.WithCustomer), (next, 2, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+    }
+
+    [Fact]
+    public async Task Hand_over_moves_the_opportunity_only_when_it_was_nobodys_or_the_earlier_salespersons_and_is_open()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var from = await RepAsync(tenantId, Sales, a);
+        var other = await RepAsync(tenantId, Sales, a);
+        foreach (var (owner, stage, moves) in new (Guid?, OpportunityStage, bool)[]
+                 {
+                     (from, OpportunityStage.Showed, true), (null, OpportunityStage.Showed, true), (other, OpportunityStage.Showed, false),
+                     (from, OpportunityStage.Sold, false), (from, OpportunityStage.Lost, false),
+                 })
+        {
+            var (visit, _, opportunity, _) = await WalkInOkAsync(user, a, salespersonId: from);
+            await using (var db = TenantScope.Create(Sql, tenantId))
+            {
+                var row = await db.Set<Opportunity>().SingleAsync(o => o.Id == opportunity);
+                (row.SalespersonId, row.Stage) = (owner, stage);
+                if (stage is OpportunityStage.Sold or OpportunityStage.Lost)
+                    row.ClosedAt = DateTime.UtcNow;
+                if (stage == OpportunityStage.Lost)
+                    row.LostReason = "gone";
+                await db.SaveChangesAsync();
+            }
+
+            Assert.Equal(user.UserId, await HandedToAsync(user, visit, "me", from));
+
+            Assert.Equal(moves ? user.UserId : owner,
+                await ReadAsync(tenantId, db => db.Set<Opportunity>().Where(o => o.Id == opportunity).Select(o => o.SalespersonId).SingleAsync()));
+        }
+    }
+
+    [Fact]
+    public async Task Hand_over_skips_the_visits_own_salesperson_and_people_who_cannot_take_customers()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var own = await RepAsync(tenantId, Sales, a);
+        var disabled = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        var reader = await RepAsync(tenantId, ReadOnly, a);
+        var away = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var visit = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, own, _api.Time.GetUtcNow().UtcDateTime));
+        await SeedQueueAsync(tenantId, a, (own, UpQueueStatus.Available), (disabled, UpQueueStatus.Available), (reader, UpQueueStatus.Available),
+            (away, UpQueueStatus.Away), (next, UpQueueStatus.Available));
+
+        Assert.Equal(next, await HandedToAsync(user, visit, "next", own));
+
+        Assert.Equal([own, disabled, reader, away, next], (await QueueAsync(tenantId, a)).Select(q => q.UserId));
+    }
+
+    [Fact]
+    public async Task Hand_over_with_nobody_available_changes_nothing()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var own = await RepAsync(tenantId, Sales, a);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var visit = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, own, _api.Time.GetUtcNow().UtcDateTime));
+
+        // An empty queue, then one with the visit's own salesperson only.
+        foreach (var seed in new[] { false, true })
+        {
+            if (seed)
+                await SeedQueueAsync(tenantId, a, (own, UpQueueStatus.Available));
+            var written = await WrittenAsync(tenantId);
+            await ProblemAsync(await HandOverAsync(user, visit, "next", own), HttpStatusCode.Conflict, NoSalespersonAvailable);
+            Assert.Equal(written, await WrittenAsync(tenantId));
+        }
+    }
+
+    [Fact]
+    public async Task A_salesperson_may_take_the_visit_and_no_turn_is_taken()
+    {
+        var (user, tenantId, a, _) = await SetupAsync(Sales);
+        var own = await RepAsync(tenantId, Sales, a);
+        var other = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (user.UserId, UpQueueStatus.Available), (other, UpQueueStatus.Available), (own, UpQueueStatus.WithCustomer));
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        var visit = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, own, now));
+
+        Assert.Equal(user.UserId, await HandedToAsync(user, visit, "me", own));
+
+        Assert.Equal([(user.UserId, 1, UpQueueStatus.WithCustomer), (other, 2, UpQueueStatus.Available), (own, 3, UpQueueStatus.Available)],
+            await QueueAsync(tenantId, a));
+        Assert.Equal([HandedOverKey, "crm.upqueue.changed"], await EventsAsync(tenantId));
+
+        // It is theirs, as they know: nothing to do.
+        var written = await WrittenAsync(tenantId);
+        Assert.Equal(user.UserId, await HandedToAsync(user, visit, "me", user.UserId));
+        // It is theirs, but they thought otherwise (the same request sent twice).
+        await ProblemAsync(await HandOverAsync(user, visit, "me", own), HttpStatusCode.Conflict, Conflict);
+        Assert.Equal(written, await WrittenAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task A_visit_with_no_salesperson_can_be_taken_by_someone_not_in_the_queue()
+    {
+        var (user, tenantId, a, _) = await SetupAsync(Sales);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var visit = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, null, _api.Time.GetUtcNow().UtcDateTime));
+
+        Assert.Equal(user.UserId, await HandedToAsync(user, visit, "me", null));
+
+        Assert.Empty(await QueueAsync(tenantId, a));
+        Assert.Equal([HandedOverKey], await EventsAsync(tenantId));
+        Assert.Equal(JsonValueKind.Null, Assert.Single(await OutboxAsync(tenantId, HandedOverKey)).GetProperty("fromUserId").ValueKind);
+        Assert.Equal($"The visit was handed to {{user:{user.UserId}}}.", Assert.Single(await NotesAsync(tenantId)).Body);
+    }
+
+    /// <summary>
+    /// The route asks for the same permission as the queue's own rule, so only a person whose permission was taken away a moment ago (the
+    /// request still sees it, for up to a minute) gets as far as this check.
+    /// </summary>
+    [Fact]
+    public async Task Someone_who_cannot_take_customers_here_cannot_take_the_visit()
+    {
+        var (user, tenantId, a, _) = await SetupAsync(Sales);
+        var own = await RepAsync(tenantId, Sales, a);
+        var visit = (await WalkInOkAsync(user, a, salespersonId: own)).VisitId; // their permissions are cached now
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<UserRooftopRole>().Where(r => r.UserId == user.UserId).ExecuteDeleteAsync();
+        var written = await WrittenAsync(tenantId);
+
+        var problem = await ProblemAsync(await HandOverAsync(user, visit, "me", own), HttpStatusCode.BadRequest, ValidationFailed);
+
+        Assert.Equal("You cannot take customers at this store.", problem.GetProperty("errors").GetProperty("to").GetString());
+        Assert.Equal(written, await WrittenAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Hand_over_of_a_visit_whose_salesperson_changed_is_a_conflict()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var own = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (next, UpQueueStatus.Available));
+        var visit = (await WalkInOkAsync(user, a, salespersonId: own)).VisitId;
+        var written = await WrittenAsync(tenantId);
+
+        foreach (var to in new[] { "next", "me" })
+        {
+            foreach (var expected in new Guid?[] { next, null })
+            {
+                var problem = await ProblemAsync(await HandOverAsync(user, visit, to, expected), HttpStatusCode.Conflict, Conflict);
+                Assert.Equal("The visit changed.", problem.GetProperty("title").GetString());
+            }
+        }
+        Assert.Equal(written, await WrittenAsync(tenantId));
+
+        // An ended visit is one too.
+        await JsonAsync(await DepartAsync(user, visit), HttpStatusCode.OK);
+        written = await WrittenAsync(tenantId);
+        foreach (var to in new[] { "next", "me" })
+            await ProblemAsync(await HandOverAsync(user, visit, to, own), HttpStatusCode.Conflict, Conflict);
+        Assert.Equal(written, await WrittenAsync(tenantId));
+    }
+
+    /// <summary>
+    /// The notes store ids; the timeline and the customer page answer names, somebody without a readable name included. What a person typed is
+    /// left as it is, even when it looks like such a note.
+    /// </summary>
+    [Fact]
+    public async Task The_notes_of_a_visit_are_read_with_names()
+    {
+        var (user, tenantId, a, _) = await SetupAsync([.. Desk, "customer.read", "customer.write"]);
+        var rep = await RepAsync(tenantId, Sales, a);
+        await RenameAsync(tenantId, user.UserId, "Riley Example");
+        await RenameAsync(tenantId, rep, "Avery Fictional");
+        var (visit, customer, _, _) = await WalkInOkAsync(user, a, salespersonId: rep);
+        Assert.True(await CalledAsync(user, visit));
+        _api.Time.Advance(TimeSpan.FromSeconds(1));
+        await HandedToAsync(user, visit, "me", rep);
+        _api.Time.Advance(TimeSpan.FromSeconds(1));
+        var typed = $"The visit was handed to {{user:{rep}}}.";
+        await JsonAsync(await user.Client.PostAsJsonAsync("/api/activities",
+            new { kind = "Note", outcome = "visit_handed_over", body = typed, customerId = customer }), HttpStatusCode.Created);
+
+        async Task<List<string?>> BodiesAsync(string path, string member) =>
+            [.. (await JsonAsync(await user.Client.GetAsync(path), HttpStatusCode.OK)).GetProperty(member).EnumerateArray()
+                .Where(i => i.GetProperty("kind").GetString() == "Note").Select(i => i.GetProperty("body").GetString())];
+        async Task ReadsAsync(string repName)
+        {
+            string?[] expected = [typed, $"The visit was handed from {repName} to Riley Example.", $"Riley Example asked {repName} to come back to the customer."];
+            Assert.Equal(expected, await BodiesAsync($"/api/customers/{customer}/timeline", "items"));
+            Assert.Equal(expected, await BodiesAsync($"/api/customers/{customer}", "activities"));
+        }
+
+        await ReadsAsync("Avery Fictional");
+        await TestPeople.BreakAsync(Sql, tenantId, rep);
+        await ReadsAsync("Name unavailable");
+        Assert.DoesNotContain(await NotesAsync(tenantId), n => n.Body!.Contains("Riley", StringComparison.Ordinal) || n.Body.Contains("Avery", StringComparison.Ordinal));
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("Riley", StringComparison.Ordinal) || e.AllText.Contains("Avery", StringComparison.Ordinal));
+    }
+
     // ---------------------------------------------------------------- people data encryption, Task 5
 
     /// <summary>

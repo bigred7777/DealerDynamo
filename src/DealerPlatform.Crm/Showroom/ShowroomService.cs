@@ -47,6 +47,9 @@ public sealed class ShowroomService(
     /// <summary>The outcome of a visit nobody ended, closed when the customer came back on a later store day. Nobody chose it, and it says so.</summary>
     public const string EndedByReturnOutcome = "Ended when the customer came back.";
 
+    /// <summary>A visit's salesperson is called at most once in this time.</summary>
+    public static readonly TimeSpan CallInterval = TimeSpan.FromMinutes(1);
+
     private const string ClientKeyIndex = "IX_ShowroomVisit_ClientKey";
 
     /// <summary>How many open visits <see cref="OpenVisitsAsync"/> answers: the newest, so today's customers are never the ones left out.</summary>
@@ -170,20 +173,7 @@ public sealed class ShowroomService(
         }
         else
         {
-            // In position order, the first Available member still eligible (active, lead.write at the rooftop, checked against the
-            // tables). Ineligible members are skipped and their rows left as they are; a manager removes them (UpQueueService.RemoveAsync).
-            taker = null;
-            foreach (var candidate in queue.Where(q => q.Status == UpQueueStatus.Available))
-            {
-                if (await LeadRouter.IsEligibleAsync(db, candidate.UserId, rooftopId, ct))
-                {
-                    taker = candidate;
-                    break;
-                }
-            }
-
-            if (taker is null)
-                throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.NoSalespersonAvailable));
+            taker = await NextUpAsync(queue, rooftopId, except: null, ct);
             salespersonId = taker.UserId;
         }
 
@@ -258,6 +248,36 @@ public sealed class ShowroomService(
         zone is not null && RooftopClock.ToLocal(zone, arrivedAt).Date < RooftopClock.ToLocal(zone, now).Date;
 
     /// <summary>
+    /// In position order, the first <c>Available</c> member still eligible (active, <c>lead.write</c> at the rooftop, checked against the tables)
+    /// other than <paramref name="except"/>. Ineligible members are skipped and their rows left as they are; a manager removes them
+    /// (<see cref="UpQueueService.RemoveAsync"/>). Nobody: the unit is refused (<see cref="ShowroomOutcome.NoSalespersonAvailable"/>).
+    /// </summary>
+    private async Task<UpQueue> NextUpAsync(List<UpQueue> queue, Guid rooftopId, Guid? except, CancellationToken ct)
+    {
+        foreach (var candidate in queue.Where(q => q.Status == UpQueueStatus.Available && q.UserId != except))
+        {
+            if (await LeadRouter.IsEligibleAsync(db, candidate.UserId, rooftopId, ct))
+                return candidate;
+        }
+
+        throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.NoSalespersonAvailable));
+    }
+
+    /// <summary>
+    /// Puts <paramref name="salespersonId"/>'s queue status right when <paramref name="exceptVisitId"/> stops being theirs: back to
+    /// <c>Available</c>, where they stand, only while they are a member in <c>WithCustomer</c> with no other open visit at the rooftop. True when
+    /// it changed.
+    /// </summary>
+    private async Task<bool> FreeIfIdleAsync(List<UpQueue> queue, Guid rooftopId, Guid salespersonId, Guid exceptVisitId, CancellationToken ct)
+    {
+        if (queue.FirstOrDefault(q => q.UserId == salespersonId && q.Status == UpQueueStatus.WithCustomer) is not { } member
+            || await UpQueueService.HasOpenVisitAsync(db, rooftopId, salespersonId, exceptVisitId, ct))
+            return false;
+        member.Status = UpQueueStatus.Available;
+        return true;
+    }
+
+    /// <summary>
     /// Ends <paramref name="visit"/> (tracked, locked, still open) inside the caller's transaction, which holds the rooftop's
     /// <paramref name="queue"/> lock: sets <c>DepartedAt</c> and the outcome, puts the salesperson's queue status right as
     /// <see cref="DepartAsync"/> says, and enqueues <c>crm.showroom.visit_ended</c>. True when the queue changed: the caller then enqueues
@@ -267,15 +287,7 @@ public sealed class ShowroomService(
     {
         visit.DepartedAt = now < visit.ArrivedAt ? visit.ArrivedAt : now;
         visit.Outcome = outcome;
-        var queueChanged = false;
-        if (visit.SalespersonId is { } salesperson
-            && queue.FirstOrDefault(q => q.UserId == salesperson && q.Status == UpQueueStatus.WithCustomer) is { } member
-            && !await UpQueueService.HasOpenVisitAsync(db, visit.RooftopId, salesperson, visit.Id, ct))
-        {
-            member.Status = UpQueueStatus.Available;
-            queueChanged = true;
-        }
-
+        var queueChanged = visit.SalespersonId is { } salesperson && await FreeIfIdleAsync(queue, visit.RooftopId, salesperson, visit.Id, ct);
         db.Outbox.Enqueue(ShowroomEvents.VisitEnded, new ShowroomVisitEndedEvent(visit.Id, visit.RooftopId, visit.SalespersonId), visit.RooftopId);
         return queueChanged;
     }
@@ -299,8 +311,7 @@ public sealed class ShowroomService(
             return await LeadTransaction.RunAsync(db, async token =>
             {
                 var queue = await UpQueueService.LockAsync(db, rooftopId, token);
-                var visit = await db.Set<ShowroomVisit>()
-                    .FromSql($"SELECT * FROM crm.ShowroomVisit WITH (UPDLOCK, ROWLOCK) WHERE Id = {visitId}").SingleAsync(token);
+                var visit = await LockVisitAsync(visitId, token);
                 if (visit.DepartedAt is not null)
                     throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.VisitAlreadyEnded));
 
@@ -314,6 +325,145 @@ public sealed class ShowroomService(
             return abort.Result;
         }
     }
+
+    private Task<ShowroomVisit> LockVisitAsync(Guid visitId, CancellationToken ct) =>
+        db.Set<ShowroomVisit>().FromSql($"SELECT * FROM crm.ShowroomVisit WITH (UPDLOCK, ROWLOCK) WHERE Id = {visitId}").SingleAsync(ct);
+
+    /// <summary>
+    /// Asks the visit's salesperson to come back to the customer (CRM return visits Task 2, design 4.4): a note on the customer's timeline
+    /// (<see cref="VisitNotes"/>) and <c>crm.showroom.visit_called</c>, which the realtime layer sends to them. The visit does not change.
+    /// <see cref="ShowroomResult.Called"/> is false, and nothing is written, when the visit was called for less than
+    /// <see cref="CallInterval"/> ago, has no salesperson, or is the caller's own. True says that they were sent a call, not that they saw it.
+    /// An ended visit is <see cref="ShowroomOutcome.VisitAlreadyEnded"/>; one outside <paramref name="allowedRooftops"/> is
+    /// <see cref="ShowroomOutcome.NotFound"/>.
+    /// </summary>
+    public Task<ShowroomResult> CallSalespersonAsync(Guid visitId, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct) =>
+        ChangeVisitAsync(visitId, allowedRooftops, async (at, actor, _, token) =>
+        {
+            var visit = await LockVisitAsync(visitId, token);
+            if (visit.DepartedAt is not null)
+                throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.VisitAlreadyEnded));
+            if (visit.SalespersonId is not { } salesperson || salesperson == actor)
+                return ShowroomResult.Ok;
+
+            // An activity has no visit id: this visit's calls are those about its opportunity since it began.
+            var now = time.GetUtcNow().UtcDateTime;
+            var since = now - CallInterval;
+            if (await db.Set<Activity>().AnyAsync(a => a.CustomerId == visit.CustomerId && a.OpportunityId == visit.OpportunityId && a.UserId == null
+                    && a.Outcome == VisitNotes.CalledOutcome && a.OccurredAt > since && a.OccurredAt >= visit.ArrivedAt, token))
+                return ShowroomResult.Ok;
+
+            AddNote(visit, VisitNotes.CalledOutcome, VisitNotes.Called(actor, salesperson), now);
+            db.Outbox.Enqueue(ShowroomEvents.VisitCalled, new ShowroomVisitCalledEvent(visitId, at.RooftopId, salesperson, actor), at.RooftopId);
+            return new ShowroomResult(ShowroomOutcome.Ok, Called: true);
+        }, ct);
+
+    /// <summary>
+    /// Gives an open visit to another salesperson (CRM return visits Task 2, design 4.5). <see cref="HandOverTo.Next"/>: the next person up, chosen
+    /// as a walk-in chooses but never the visit's own salesperson; they take the turn (<c>WithCustomer</c>, to the bottom); nobody is
+    /// <see cref="ShowroomOutcome.NoSalespersonAvailable"/>. <see cref="HandOverTo.Me"/>: the caller, who must be able to take customers at the
+    /// rooftop (<see cref="LeadRouter.IsEligibleAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/>, else
+    /// <see cref="ShowroomOutcome.Invalid"/>); a member becomes <c>WithCustomer</c> where they stand, so nobody's turn is taken.
+    /// <para>
+    /// The earlier salesperson is put right as when a visit ends. The visit's opportunity follows by the rule of a lead's assignment: when nobody
+    /// or the earlier salesperson owns it, and never once it is Sold or Lost. A note is left (<see cref="VisitNotes"/>) and
+    /// <c>crm.showroom.visit_handed_over</c> enqueued, then <c>crm.upqueue.changed</c> when the queue changed.
+    /// </para>
+    /// <para>
+    /// A visit that has ended, or whose salesperson is not <paramref name="expectedSalespersonId"/> (null: none), is
+    /// <see cref="ShowroomOutcome.VisitChanged"/>. One that is the caller's already, as they saw, stays as it is and nothing is written.
+    /// Whether the salesperson was called first is not judged here: that is a rule of the page.
+    /// </para>
+    /// </summary>
+    public Task<ShowroomResult> HandOverAsync(
+        Guid visitId, HandOverTo to, Guid? expectedSalespersonId, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct) =>
+        ChangeVisitAsync(visitId, allowedRooftops, async (at, actor, queue, token) =>
+        {
+            var opportunity = at.OpportunityId is { } opportunityId
+                ? await db.Set<Opportunity>().FromSql($"SELECT * FROM crm.Opportunity WITH (UPDLOCK, ROWLOCK) WHERE Id = {opportunityId}")
+                    .SingleOrDefaultAsync(token)
+                : null;
+            var visit = await LockVisitAsync(visitId, token);
+            var from = visit.SalespersonId;
+            if (visit.DepartedAt is not null || from != expectedSalespersonId)
+                throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.VisitChanged));
+
+            Guid taker;
+            var queueChanged = false;
+            if (to == HandOverTo.Next)
+            {
+                var next = await NextUpAsync(queue, at.RooftopId, except: from, token);
+                next.Status = UpQueueStatus.WithCustomer;
+                UpQueueService.MoveToBottom(queue, next);
+                taker = next.UserId;
+                queueChanged = true;
+            }
+            else
+            {
+                if (from == actor)
+                    return new ShowroomResult(ShowroomOutcome.Ok, SalespersonId: actor);
+                if (!await LeadRouter.IsEligibleAsync(db, actor, at.RooftopId, token))
+                    throw new ShowroomAbort(ShowroomResult.Invalid("to", "You cannot take customers at this store."));
+                taker = actor;
+                if (queue.FirstOrDefault(q => q.UserId == actor && q.Status != UpQueueStatus.WithCustomer) is { } member)
+                {
+                    member.Status = UpQueueStatus.WithCustomer;
+                    queueChanged = true;
+                }
+            }
+
+            if (from is { } earlier)
+                queueChanged |= await FreeIfIdleAsync(queue, at.RooftopId, earlier, visitId, token);
+            visit.SalespersonId = taker;
+            if (opportunity is not null && OpportunityService.IsOpen(opportunity.Stage)
+                && (opportunity.SalespersonId is null || opportunity.SalespersonId == from))
+                opportunity.SalespersonId = taker;
+
+            AddNote(visit, VisitNotes.HandedOverOutcome, VisitNotes.HandedOver(from, taker), time.GetUtcNow().UtcDateTime);
+            db.Outbox.Enqueue(ShowroomEvents.VisitHandedOver, new ShowroomVisitHandedOverEvent(visitId, at.RooftopId, from, taker, actor), at.RooftopId);
+            if (queueChanged)
+                UpQueueService.EnqueueChanged(db, at.RooftopId);
+            return new ShowroomResult(ShowroomOutcome.Ok, SalespersonId: taker);
+        }, ct);
+
+    /// <summary>What never changes about a visit, read before any lock.</summary>
+    private sealed record VisitPlace(Guid RooftopId, Guid CustomerId, Guid? OpportunityId);
+
+    /// <summary>
+    /// Runs <paramref name="change"/> on a visit in <paramref name="allowedRooftops"/> with the signed-in person as its actor, holding the queue
+    /// lock and then the customer's row; the change locks the opportunity, when it needs it, and then the visit.
+    /// </summary>
+    private async Task<ShowroomResult> ChangeVisitAsync(
+        Guid visitId, IReadOnlySet<Guid> allowedRooftops, Func<VisitPlace, Guid, List<UpQueue>, CancellationToken, Task<ShowroomResult>> change,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(allowedRooftops);
+        var place = await db.Set<ShowroomVisit>().AsNoTracking().Where(v => v.Id == visitId)
+            .Select(v => new VisitPlace(v.RooftopId, v.CustomerId, v.OpportunityId)).SingleOrDefaultAsync(ct);
+        if (place is null || !allowedRooftops.Contains(place.RooftopId) || db.Tenant.UserId is not { } actor)
+            return ShowroomResult.Of(ShowroomOutcome.NotFound);
+
+        try
+        {
+            return await LeadTransaction.RunAsync(db, async token =>
+            {
+                var queue = await UpQueueService.LockAsync(db, place.RooftopId, token);
+                await db.Database.ExecuteSqlAsync($"SELECT TOP (1) 1 FROM crm.Customer WITH (UPDLOCK, ROWLOCK) WHERE Id = {place.CustomerId}", token);
+                return await change(place, actor, queue, token);
+            }, ct);
+        }
+        catch (ShowroomAbort abort)
+        {
+            return abort.Result;
+        }
+    }
+
+    /// <summary>A system note about the visit on the customer's timeline (no user: see <see cref="VisitNotes"/>).</summary>
+    private void AddNote(ShowroomVisit visit, string outcome, string body, DateTime now) => db.Add(new Activity
+    {
+        TenantId = visit.TenantId, CustomerId = visit.CustomerId, OpportunityId = visit.OpportunityId, Kind = ActivityKind.Note, Direction = null,
+        Outcome = outcome, Body = body, OccurredAt = now,
+    });
 
     /// <summary>
     /// Every visit at the rooftop with no <c>DepartedAt</c>, whatever day it arrived (one left open overnight is on no "today" board), oldest

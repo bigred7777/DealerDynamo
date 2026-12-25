@@ -250,6 +250,58 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         Assert.False(await db.Set<ShowroomVisit>().AnyAsync());
     }
 
+    /// <summary>Return visits Task 2: the answers of the two writes on a visit, whose permission they need, and where.</summary>
+    [Fact]
+    public async Task A_call_and_a_handover_answer_ids_only_within_the_callers_stores()
+    {
+        var s = await StoreAsync("ShowroomHandOver");
+        await CrmTestData.GrantAsync(Sql, s.TenantId, s.First, Salesperson, s.A);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, s.Second, Salesperson, s.A);
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        var started = await user.Client.PostAsJsonAsync("/api/showroom/visits", new { rooftopId = s.A, customerId = customer, upType = "Fresh" });
+        Assert.Equal(HttpStatusCode.Created, started.StatusCode);
+        var visit = JsonDocument.Parse(await started.Content.ReadAsStringAsync()).RootElement.GetProperty("visitId").GetGuid();
+        Task<HttpResponseMessage> Call(SignedInUser by, Guid id) => by.Client.PostAsync(new Uri($"/api/showroom/visits/{id}/call", UriKind.Relative), null);
+        Task<HttpResponseMessage> HandOver(SignedInUser by, Guid id, object body) => by.Client.PostAsJsonAsync($"/api/showroom/visits/{id}/handover", body);
+
+        // lead.read is not enough; lead.write at another store, or in another dealership, sees no such visit.
+        var reader = await SignInAsync(s.TenantId, ["lead.read"], s.A);
+        await ProblemAsync(await Call(reader, visit), HttpStatusCode.Forbidden, "forbidden");
+        await ProblemAsync(await HandOver(reader, visit, new { to = "next", expectedSalespersonId = s.First }), HttpStatusCode.Forbidden, "forbidden");
+        var stranger = await StoreAsync("ShowroomHandOverOther");
+        foreach (var outside in new[] { await SignInAsync(s.TenantId, Manager, s.B), await SignInAsync(stranger.TenantId, Manager, stranger.A) })
+        {
+            await ProblemAsync(await Call(outside, visit), HttpStatusCode.NotFound, "not-found", "The visit was not found.");
+            foreach (var to in new[] { "next", "me" })
+                await ProblemAsync(await HandOver(outside, visit, new { to, expectedSalespersonId = s.First }), HttpStatusCode.NotFound, "not-found", "The visit was not found.");
+        }
+        await ProblemAsync(await Call(user, Guid.NewGuid()), HttpStatusCode.NotFound, "not-found");
+        await ProblemAsync(await HandOver(user, Guid.NewGuid(), new { to = "next" }), HttpStatusCode.NotFound, "not-found");
+
+        foreach (var body in new object[] { new { expectedSalespersonId = s.First }, new { to = "Next", expectedSalespersonId = s.First }, new { to = "you", expectedSalespersonId = s.First } })
+        {
+            var bad = await ProblemAsync(await HandOver(user, visit, body), HttpStatusCode.BadRequest, "validation-failed");
+            Assert.Equal("Must be next or me.", bad.GetProperty("errors").GetProperty("to").GetString());
+        }
+        await ProblemAsync(await HandOver(user, visit, new { to = "me", expectedSalespersonId = "x" }), HttpStatusCode.BadRequest, "validation-failed");
+
+        foreach (var called in new[] { "true", "false" })
+        {
+            var answer = await Call(user, visit);
+            Assert.Equal((HttpStatusCode.OK, $$"""{"called":{{called}}}"""), (answer.StatusCode, await answer.Content.ReadAsStringAsync()));
+        }
+
+        // A manager may hand over although the salesperson was told a moment ago, and so may anyone: when is the page's rule.
+        var manager = await SignInAsync(s.TenantId, Manager, s.A);
+        foreach (var (by, to, from, now) in new[] { (manager, "next", s.First, s.Second), (user, "me", s.Second, user.UserId) })
+        {
+            var answer = await HandOver(by, visit, new { to, expectedSalespersonId = from });
+            Assert.Equal((HttpStatusCode.OK, $$"""{"salespersonId":"{{now}}"}"""), (answer.StatusCode, await answer.Content.ReadAsStringAsync()));
+        }
+        await ProblemAsync(await HandOver(manager, visit, new { to = "next" }), HttpStatusCode.Conflict, "conflict", "The visit changed.");
+    }
+
     // ---- Helpers ----
 
     private sealed record Store(Guid TenantId, Guid A, Guid B, Guid First, Guid Second);

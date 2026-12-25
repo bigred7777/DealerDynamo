@@ -26,6 +26,12 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// before and this is the visit it logged then); 409 <c>no-salesperson-available</c>, <c>customer-already-in-showroom</c> (with <c>visitId</c>,
 /// <c>arrivedAt</c>, <c>salespersonId</c>), or <c>conflict</c> for a key of another store's, another customer's or a deleted visit. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
 /// <item><c>POST /api/showroom/visits/{id}/depart {outcome}</c> (<c>lead.write</c>) → 200; 409 <c>visit-already-ended</c>.</item>
+/// <item><c>POST /api/showroom/visits/{id}/call</c> (<c>lead.write</c>) → 200 <c>{called}</c>: asks the visit's salesperson to come back;
+/// <c>called</c> false when nothing was sent (called for less than a minute ago, no salesperson, or the caller is the salesperson); 409
+/// <c>visit-already-ended</c>. See <see cref="ShowroomService.CallSalespersonAsync"/>.</item>
+/// <item><c>POST /api/showroom/visits/{id}/handover {to: "next" | "me", expectedSalespersonId}</c> (<c>lead.write</c>) → 200
+/// <c>{salespersonId}</c>; 400 on <c>to</c> for a caller who cannot take customers there; 409 <c>no-salesperson-available</c>, or
+/// <c>conflict</c> when the visit ended or has another salesperson than the one expected. See <see cref="ShowroomService.HandOverAsync"/>.</item>
 /// <item><c>GET /api/showroom/{rooftopId}/board?date=yyyy-MM-dd</c> (<c>lead.read</c>): that rooftop-local day's visits (default today
 /// there), newest first; dates outside 1900-01-01..9998-12-31 are 400; 409 <c>no-time-zone</c> when the rooftop has no known time zone.</item>
 /// <item><c>GET /api/showroom/{rooftopId}/open-visits</c> (<c>lead.read</c>) → <c>{visits, more}</c>: every visit there that has not ended,
@@ -52,6 +58,12 @@ public static class ShowroomEndpoints
     public sealed record DepartRequest(string? Outcome);
 
     public sealed record DepartResponse(Guid VisitId);
+
+    public sealed record CallResponse(bool Called);
+
+    public sealed record HandOverRequest(string? To, Guid? ExpectedSalespersonId);
+
+    public sealed record HandOverResponse(Guid SalespersonId);
 
     public sealed record ReorderRequest(IReadOnlyList<Guid>? UserIds);
 
@@ -113,6 +125,14 @@ public static class ShowroomEndpoints
         showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write")
             .Documented().WithName("endShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<DepartResponse>()
             .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended).");
+        showroom.MapPost("/visits/{id:guid}/call", CallAsync).RequirePermission("lead.write")
+            .Documented().WithName("callShowroomVisitSalesperson").WithTags(OpenApiSetup.CrmTag).Produces<CallResponse>()
+            .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended). Nothing was sent.");
+        showroom.MapPost("/visits/{id:guid}/handover", HandOverAsync).RequirePermission("lead.write")
+            .Documented().WithName("handOverShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<HandOverResponse>()
+            .WithProblem(StatusCodes.Status409Conflict,
+                "Nobody else in the up queue is available and able to take customers (problem type no-salesperson-available); or the visit has ended, or "
+                + "its salesperson is not expectedSalespersonId (problem type conflict). Nothing changed.");
         showroom.MapGet("/{rooftop:guid}/board", BoardAsync).RequirePermission("lead.read")
             .Documented().WithName("getShowroomBoard").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<BoardVisit>>()
             .WithProblem(StatusCodes.Status409Conflict, "The store has no time zone, or not a known one, so its day cannot be worked out (problem type no-time-zone).")
@@ -254,6 +274,27 @@ public static class ShowroomEndpoints
         return result.Outcome == ShowroomOutcome.Ok ? TypedResults.Ok(new DepartResponse(id)) : Problem(result);
     }
 
+    private static async Task<IResult> CallAsync(Guid id, ShowroomService showroom, IRooftopScope scope, CancellationToken ct)
+    {
+        var result = await showroom.CallSalespersonAsync(id, scope.AllowedRooftops("lead.write"), ct);
+        return result.Outcome == ShowroomOutcome.Ok ? TypedResults.Ok(new CallResponse(result.Called)) : Problem(result);
+    }
+
+    private static async Task<IResult> HandOverAsync(
+        Guid id, HandOverRequest body, ShowroomService showroom, IRooftopScope scope, CancellationToken ct)
+    {
+        HandOverTo? to = body.To switch
+        {
+            "next" => HandOverTo.Next,
+            "me" => HandOverTo.Me,
+            _ => null,
+        };
+        if (to is not { } taker)
+            return PipelineHttp.Invalid(new() { ["to"] = "Must be next or me." });
+        var result = await showroom.HandOverAsync(id, taker, body.ExpectedSalespersonId, scope.AllowedRooftops("lead.write"), ct);
+        return result.Outcome == ShowroomOutcome.Ok ? TypedResults.Ok(new HandOverResponse(result.SalespersonId!.Value)) : Problem(result);
+    }
+
     private static async Task<IResult> BoardAsync(Guid rooftop, string? date, ShowroomService showroom, IRooftopScope scope, CancellationToken ct)
     {
         if (!scope.AllowedRooftops("lead.read").Contains(rooftop))
@@ -302,6 +343,8 @@ public static class ShowroomEndpoints
             }),
         ShowroomOutcome.Conflict => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict,
             "This walk-in's key belongs to another visit."),
+        ShowroomOutcome.VisitChanged => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The visit changed.",
+            "It has ended, or it has another salesperson now."),
         _ => throw new InvalidOperationException($"No answer for {result.Outcome}."),
     };
 }

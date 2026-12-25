@@ -26,6 +26,17 @@ public enum ShowroomOutcome
     CustomerAlreadyHere,
     /// <summary>A walk-in whose retry key belongs to another store's or another customer's visit, or to a deleted one (409 <c>conflict</c>).</summary>
     Conflict,
+    /// <summary>A handover of a visit that has ended, or that has another salesperson than the caller saw (409 <c>conflict</c>).</summary>
+    VisitChanged,
+}
+
+/// <summary>Whom <see cref="ShowroomService.HandOverAsync"/> gives a visit to.</summary>
+public enum HandOverTo
+{
+    /// <summary>The next person up, as a walk-in with no salesperson named would choose.</summary>
+    Next,
+    /// <summary>The caller.</summary>
+    Me,
 }
 
 /// <summary>The visit a walk-in logged.</summary>
@@ -46,8 +57,11 @@ public sealed record OpenVisitRef(Guid VisitId, DateTime ArrivedAt, Guid? Salesp
 /// <param name="Errors">Field errors for <see cref="ShowroomOutcome.Invalid"/>.</param>
 /// <param name="Visit">The visit a walk-in logged (<see cref="ShowroomService.StartVisitAsync"/> only).</param>
 /// <param name="OpenVisit">The visit behind <see cref="ShowroomOutcome.CustomerAlreadyHere"/>.</param>
+/// <param name="Called">Whether the visit's salesperson was called now (<see cref="ShowroomService.CallSalespersonAsync"/> only).</param>
+/// <param name="SalespersonId">Who has the visit after a handover (<see cref="ShowroomService.HandOverAsync"/> only).</param>
 public sealed record ShowroomResult(
-    ShowroomOutcome Outcome, IReadOnlyDictionary<string, string>? Errors = null, VisitStarted? Visit = null, OpenVisitRef? OpenVisit = null)
+    ShowroomOutcome Outcome, IReadOnlyDictionary<string, string>? Errors = null, VisitStarted? Visit = null, OpenVisitRef? OpenVisit = null,
+    bool Called = false, Guid? SalespersonId = null)
 {
     public static readonly ShowroomResult Ok = new(ShowroomOutcome.Ok);
 

@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Reporting;
+using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Crm;
@@ -235,9 +236,6 @@ public static class CustomerEndpoints
             .OrderByDescending(o => o.CreatedAt).ThenBy(o => o.Id)
             .Select(o => new { o.Id, o.RooftopId, o.LeadId, o.Stage, o.SalespersonId, o.ExpectedCloseDate, o.DealId })
             .ToListAsync(ct);
-        // The people the lead and opportunity rows name (only rows at the caller's lead.read stores), in one read (CRM daily work Task 3).
-        var names = await people.NamesAsync(db,
-            [.. leads.Select(l => l.AssignedUserId).Concat(opportunities.Select(o => o.SalespersonId)).OfType<Guid>()], ct);
 
         // Activities on the customer or on its leads/opportunities; one tied to a lead or opportunity at a rooftop outside the
         // user's lead.read scope is hidden like the lead itself.
@@ -252,6 +250,13 @@ public static class CustomerEndpoints
             .OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.Id)
             .Take(ActivityLimit)
             .ToListAsync(ct);
+        // The people the lead and opportunity rows and the showroom notes name (only rows at the caller's lead.read stores), in one read (CRM
+        // daily work Task 3).
+        var names = await people.NamesAsync(db,
+        [
+            .. leads.Select(l => l.AssignedUserId).Concat(opportunities.Select(o => o.SalespersonId)).OfType<Guid>(),
+            .. activities.SelectMany(a => VisitNotes.PeopleIn(a.UserId, a.Outcome, a.Body)),
+        ], ct);
 
         // Last four only: the encrypted columns are never selected here.
         var sensitive = await db.Set<CustomerSensitive>().AsNoTracking().Where(s => s.CustomerId == id)
@@ -279,7 +284,8 @@ public static class CustomerEndpoints
             [.. opportunities.Select(o => new OpportunityView(o.Id, o.RooftopId, o.LeadId, o.Stage.ToString(), o.SalespersonId, o.ExpectedCloseDate, o.DealId,
                 LeadEndpoints.NameOf(names, o.SalespersonId)))],
             deals, repairOrders,
-            [.. activities.Select(a => new ActivityView(a.Id, a.Kind.ToString(), a.Direction?.ToString(), a.Outcome, a.Body, a.LeadId, a.OpportunityId, a.UserId, a.OccurredAt))]));
+            [.. activities.Select(a => new ActivityView(a.Id, a.Kind.ToString(), a.Direction?.ToString(), a.Outcome,
+                VisitNotes.Read(a.UserId, a.Outcome, a.Body, names), a.LeadId, a.OpportunityId, a.UserId, a.OccurredAt))]));
     }
 
     /// <summary>

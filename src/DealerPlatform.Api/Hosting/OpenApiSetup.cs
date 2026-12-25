@@ -240,6 +240,7 @@ public static class OpenApiSetup
         [typeof(BoardVisit)] = new() { ["upType"] = UpTypes },
         [typeof(ShowroomEndpoints.StartVisitRequest)] = new() { ["upType"] = UpTypes },
         [typeof(ShowroomEndpoints.MoveRequest)] = new() { ["direction"] = ["up", "down"] },
+        [typeof(ShowroomEndpoints.HandOverRequest)] = new() { ["to"] = ["next", "me"] },
     };
 
     /// <summary>CRM daily work Task 6: what a screen must know about an answer that its members' types do not say.</summary>

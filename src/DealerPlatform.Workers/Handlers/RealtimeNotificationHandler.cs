@@ -15,10 +15,12 @@ namespace DealerPlatform.Workers.Handlers;
 /// <summary>
 /// Pushes CRM and sales events to the browsers of the event's tenant: <c>notify(type, payload)</c> to group <c>t:{TenantId}</c>, and
 /// the personal copy <c>assigned(type, payload)</c> (a distinct client method, so that person sees one notify plus one "assigned to
-/// you" signal, never two notifies; ruling R15) to <c>u:{userId}</c> of the person the event is for (<see cref="PersonalUserId"/>: the
-/// payload's <c>assignedUserId</c>, or a started showroom visit's <c>salespersonId</c>) when that user belongs to the event's tenant (checked
+/// you" signal, never two notifies; ruling R15) to <c>u:{userId}</c> of the person the event is for (<see cref="PersonalCopies"/>: the
+/// payload's <c>assignedUserId</c>, or the salesperson of a showroom visit that was started, called for or handed to them) when that user belongs to the event's tenant (checked
 /// as the tenant, under RLS: an id from another tenant is never notified). Someone who caused the event themselves gets it too; the payload's
-/// <c>actorUserId</c> lets the client tell. Writes no rows (the host's inbox row only).
+/// <c>actorUserId</c> lets the client tell. A visit that was called for or handed over is different: its actor gets no personal copy; the
+/// earlier salesperson hears of a handover through <c>handedOver(type, payload)</c>; and a call goes to its salesperson only, never to the
+/// tenant, since nothing on a screen changes. Writes no rows (the host's inbox row only).
 /// <para>
 /// The payload sent is the event payload's identifiers only (top-level <c>id</c>/<c>…Id</c> properties holding a GUID): every user of the tenant
 /// is in <c>t:</c> whatever their permissions, so names, addresses and amounts stay behind the permission-checked API, which the
@@ -66,16 +68,18 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         var payload = Payload(e.Type, e.Payload);
 
         // Before any send: a failing lookup retries the message without having notified anyone yet.
-        Guid? person = null;
-        if (PersonalUserId(e.Type, e.Payload) is { } candidate
-            && await db.Set<User>().AsNoTracking().AnyAsync(u => u.TenantId == e.TenantId && u.Id == candidate, ct))
-            person = candidate;
+        var copies = PersonalCopies(e.Type, payload);
+        var candidates = copies.Select(c => c.UserId).ToList();
+        HashSet<Guid> people = candidates.Count == 0
+            ? []
+            : [.. await db.Set<User>().AsNoTracking().Where(u => u.TenantId == e.TenantId && candidates.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct)];
 
         try
         {
-            await hub.Clients.Group(NotificationsHub.TenantGroup(e.TenantId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
-            if (person is { } userId)
-                await hub.Clients.Group(NotificationsHub.UserGroup(userId)).SendAsync(NotificationsHub.AssignedMethod, e.Type, payload, ct);
+            if (e.Type != ShowroomEvents.VisitCalled)
+                await hub.Clients.Group(NotificationsHub.TenantGroup(e.TenantId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
+            foreach (var copy in copies.Where(c => people.Contains(c.UserId)))
+                await hub.Clients.Group(NotificationsHub.UserGroup(copy.UserId)).SendAsync(copy.Method, e.Type, copy.Payload, ct);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
@@ -116,17 +120,44 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         return result;
     }
 
+    /// <summary>One personal copy: who gets it, through which client method, with what.</summary>
+    private sealed record PersonalCopy(Guid UserId, string Method, Dictionary<string, JsonElement> Payload);
+
     /// <summary>
-    /// The person the event is for. By type, not by any <c>salespersonId</c>: a visit's end or an opportunity's stage change carries one too and
-    /// is no news addressed to them.
+    /// The people the event is for (not yet checked against the tenant). By type, not by any <c>salespersonId</c>: a visit's end or an
+    /// opportunity's stage change carries one too and is no news addressed to them. <paramref name="payload"/>: the ids that are sent.
     /// </summary>
-    private static Guid? PersonalUserId(string type, JsonElement payload) =>
-        payload.ValueKind == JsonValueKind.Object
-        && payload.TryGetProperty(type == ShowroomEvents.VisitStarted ? "salespersonId" : "assignedUserId", out var value)
-        && value.ValueKind == JsonValueKind.String
-        && value.TryGetGuid(out var id)
-            ? id
-            : null;
+    private static List<PersonalCopy> PersonalCopies(string type, Dictionary<string, JsonElement> payload)
+    {
+        Guid? Id(string name) => payload.TryGetValue(name, out var value) && value.TryGetGuid(out var id) ? id : null;
+        var copies = new List<PersonalCopy>();
+        switch (type)
+        {
+            case ShowroomEvents.VisitStarted:
+                Add(Id("salespersonId"), NotificationsHub.AssignedMethod, payload);
+                break;
+            case ShowroomEvents.VisitCalled:
+                Add(NotActor("salespersonId"), NotificationsHub.AssignedMethod, payload);
+                break;
+            case ShowroomEvents.VisitHandedOver:
+                Add(NotActor("toUserId"), NotificationsHub.AssignedMethod, payload);
+                Add(NotActor("fromUserId"), NotificationsHub.HandedOverMethod,
+                    payload.Where(p => p.Key is "visitId" or "rooftopId" or "toUserId").ToDictionary(StringComparer.Ordinal));
+                break;
+            default:
+                Add(Id("assignedUserId"), NotificationsHub.AssignedMethod, payload);
+                break;
+        }
+
+        return copies;
+
+        Guid? NotActor(string name) => Id(name) is { } id && id != Id("actorUserId") ? id : null;
+        void Add(Guid? user, string method, Dictionary<string, JsonElement> sent)
+        {
+            if (user is { } id)
+                copies.Add(new PersonalCopy(id, method, sent));
+        }
+    }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Real-time notification {EventType} dropped: the backplane is unavailable ({ErrorType})")]
     private static partial void LogDropped(ILogger logger, string errorType, string eventType);
