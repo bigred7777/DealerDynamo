@@ -101,7 +101,7 @@ public static class ShowroomEndpoints
             .Documented().WithName("startShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<StartVisitResponse>(StatusCodes.Status201Created)
             .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).")
             .WithProblem(StatusCodes.Status409Conflict,
-                "No salesperson was named and nobody in the up queue can take the customer (problem type no-salesperson-available).");
+                "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available).");
         showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write")
             .Documented().WithName("endShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<DepartResponse>()
             .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended).");
@@ -277,7 +277,7 @@ public static class ShowroomEndpoints
         ShowroomOutcome.NotFound => PipelineHttp.NotFound("The visit was not found."),
         ShowroomOutcome.Invalid => PipelineHttp.Invalid(result.Errors!.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal)),
         ShowroomOutcome.NoSalespersonAvailable => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.NoSalespersonAvailable,
-            "No salesperson is available.", "Every member of the up queue is with a customer or away."),
+            "No salesperson is available.", "Nobody in the up queue is available and able to take customers."),
         ShowroomOutcome.VisitAlreadyEnded => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.VisitAlreadyEnded, "The visit has already ended."),
         ShowroomOutcome.AlreadyInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are already in the up queue."),
         ShowroomOutcome.NotInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are not in the up queue."),

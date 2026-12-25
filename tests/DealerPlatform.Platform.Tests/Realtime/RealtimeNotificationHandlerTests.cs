@@ -61,6 +61,24 @@ public sealed class RealtimeNotificationHandlerTests(PlatformFixture platform)
         }
     }
 
+    /// <summary>
+    /// The handler's own check of the tenant, apart from row-level security: here the database shows the other tenant's user (its scope is that
+    /// tenant's), so only the comparison with the event's tenant keeps the personal copy from them.
+    /// </summary>
+    [Fact]
+    public async Task Visit_started_goes_not_to_a_user_of_another_tenant_even_when_the_database_shows_them()
+    {
+        var (tenantId, _) = await PersonAsync();
+        var (otherTenant, stranger) = await PersonAsync();
+        var visit = new { visitId = Guid.NewGuid(), rooftopId = Guid.NewGuid(), salespersonId = stranger };
+
+        var sent = await HandleAsync(tenantId, VisitStarted, visit, scope: otherTenant);
+
+        Assert.Equal((NotificationsHub.TenantGroup(tenantId), "notify"), Assert.Single(sent.Select(s => (s.Group, s.Method))));
+        // The scope does show them: for an event of their own tenant they are told.
+        Assert.Equal(["notify", "assigned"], (await HandleAsync(otherTenant, VisitStarted, visit, scope: otherTenant)).Select(s => s.Method));
+    }
+
     /// <summary>Only a started visit is news for its salesperson; other events that carry one stay as they were.</summary>
     [Theory]
     [InlineData("crm.showroom.visit_ended")]
@@ -93,10 +111,11 @@ public sealed class RealtimeNotificationHandlerTests(PlatformFixture platform)
         return (tenantId, await TestPeople.AddAsync(platform.Sql, tenantId, $"riley.{Guid.NewGuid():N}@example.com", "Riley Example", UserStatus.Active));
     }
 
-    private async Task<List<Sent>> HandleAsync(Guid tenantId, string type, object payload)
+    /// <param name="scope">The tenant the database context is scoped to; the event's own unless given.</param>
+    private async Task<List<Sent>> HandleAsync(Guid tenantId, string type, object payload, Guid? scope = null)
     {
         var hub = new RecordingHub();
-        await using var db = TenantScope.Create(platform.Sql, tenantId);
+        await using var db = TenantScope.Create(platform.Sql, scope ?? tenantId);
         await new RealtimeNotificationHandler(hub, NullLogger<RealtimeNotificationHandler>.Instance).HandleAsync(
             new IntegrationEvent(Guid.NewGuid(), type, type, tenantId, null, Guid.NewGuid(), DateTime.UtcNow,
                 JsonSerializer.SerializeToElement(payload, IntegrationEvent.JsonOptions)),

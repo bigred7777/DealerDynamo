@@ -12053,7 +12053,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No salesperson was named and nobody in the up queue can take the customer (problem type no-salesperson-available). */
+            /** @description No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available). */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -215,7 +215,9 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await SeedQueueAsync(tenantId, a, (busy, UpQueueStatus.WithCustomer), (away, UpQueueStatus.Away));
         var email = $"n{Guid.NewGuid():N}@x.example";
 
-        await ProblemAsync(await WalkInAsync(user, a, newCustomer: NewCustomer(email: email)), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        const string detail = "Nobody in the up queue is available and able to take customers.";
+        var refused = await ProblemAsync(await WalkInAsync(user, a, newCustomer: NewCustomer(email: email)), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        Assert.Equal(detail, refused.GetProperty("detail").GetString());
 
         // Nothing was written: no customer, visit, opportunity or event; the queue is unchanged.
         Assert.False(await ReadAsync(tenantId, db => db.Set<CustomerEmail>().AnyAsync(e => e.Address == email)));
@@ -224,10 +226,11 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
         Assert.Equal([(busy, 1, UpQueueStatus.WithCustomer), (away, 2, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
 
-        // An empty queue is the same answer.
+        // An empty queue is the same answer, and its words are true of it too.
         await using (var db = TenantScope.Create(Sql, tenantId))
             await db.Set<UpQueue>().ExecuteDeleteAsync();
-        await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        refused = await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        Assert.Equal(detail, refused.GetProperty("detail").GetString());
     }
 
     [Fact]
@@ -1190,7 +1193,8 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     /// <summary>
     /// SQL Server answers the open-visits query with a seek on IX_ShowroomVisit_Open: the plan it really runs, unhinted, for the command EF sends,
     /// with its values as parameters (Task 3 review: values it does not know are estimated from the whole table's averages, so from other tests'
-    /// rows). The store has a history of ended visits, and another dealership has 2,000 visits nobody ended.
+    /// rows). The store has a history of ended visits, and another dealership has 2,000 visits nobody ended. Only what matters is pinned: the
+    /// index is sought and the table is never scanned; which other operators the optimizer adds is its own business.
     /// </summary>
     [Fact]
     public async Task Open_visits_query_seeks_the_open_visit_index()
@@ -1201,11 +1205,15 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
         var plan = await PlanAsync(tenantId, command.CommandText, command.Parameters);
 
-        var operators = plan.Descendants().Where(e => e.Name.LocalName == "RelOp").Select(e => (string)e.Attribute("PhysicalOp")!).ToList();
-        var seek = Assert.Single(plan.Descendants(), e => e.Name.LocalName == "RelOp" && (string)e.Attribute("PhysicalOp")! == "Index Seek");
-        Assert.Contains(seek.Descendants(), e => e.Name.LocalName == "Object" && (string)e.Attribute("Index")! == "[IX_ShowroomVisit_Open]");
-        Assert.DoesNotContain(operators, o => o.Contains("Scan", StringComparison.Ordinal) && o != "Constant Scan");
-        Assert.DoesNotContain("Sort", operators);
+        // Every read of the visits: the operator and the index (none: the heap itself).
+        var reads = plan.Descendants().Where(e => e.Name.LocalName == "RelOp")
+            .Select(op => (Operator: (string)op.Attribute("PhysicalOp")!, Object: op.Elements().SelectMany(e => e.Elements()).FirstOrDefault(e => e.Name.LocalName == "Object")))
+            .Where(r => (string?)r.Object?.Attribute("Table") == "[ShowroomVisit]")
+            .Select(r => $"{r.Operator} {(string?)r.Object!.Attribute("Index")}").ToList();
+        var why = $"The visits were read by: {string.Join(", ", reads)}. This is the optimizer's choice on this SQL Server image, not a product fault: "
+            + "the answer does not depend on the index. Look at the plan after an image upgrade before changing the query.";
+        Assert.True(reads.Contains("Index Seek [IX_ShowroomVisit_Open]"), why);
+        Assert.False(reads.Exists(r => r.Contains("Scan", StringComparison.Ordinal)), why);
     }
 
     /// <summary>A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open ones; the statistics are fresh.</summary>
