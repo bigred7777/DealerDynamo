@@ -9,6 +9,7 @@ import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { BoardVisit, OpenVisits, StartVisitRequest, StartVisitResponse } from "../crmTypes";
 import { readAgain } from "../readAgain";
+import { isSavingAt, useSavingAt } from "./storeSaves";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -26,7 +27,8 @@ export type EndVisitOutcome =
   | { kind: "notEnded"; line: string };
 
 /**
- * Ends visits at one store (`endShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back. A visit that
+ * Ends visits at one store (`endShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back (`busy`), and
+ * not while any other save runs at the store (`waits`). A visit that
  * ended leaves the open visits on screen at once; then the open visits, every day's list and the up queue (its salesperson may be free
  * again) are read again, for the store it was sent for. A refusal because it had ended, and an unclear outcome, read them again too.
  * Nothing is sent again by itself. A 403 or 404 reads `/api/me` again: no visit is ever deleted, so a 404 means the right to it went.
@@ -38,6 +40,7 @@ export function useEndVisit(storeId: string) {
   const [running, setRunning] = useState(false);
   const mutationKey = [...crmKeys.openVisits(storeId), "end"];
   const busy = useIsMutating({ mutationKey }) > 0 || running;
+  const waits = useSavingAt(storeId) || running;
 
   /** Reads the store's days and queue again, without waiting for them. */
   const readTheRest = (store: string) => {
@@ -87,7 +90,7 @@ export function useEndVisit(storeId: string) {
   const end = async (visitId: string, outcome: string): Promise<EndVisitOutcome> => {
     let result: EndVisitOutcome = { kind: "ignored" };
     await runOnce(async () => {
-      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      if (isSavingAt(queryClient, storeId)) return;
       setRunning(true);
       try {
         await mutation.mutateAsync({ store: storeId, visitId, outcome });
@@ -102,7 +105,7 @@ export function useEndVisit(storeId: string) {
     return result;
   };
 
-  return { end, busy };
+  return { end, busy, waits };
 }
 
 export type EndVisits = ReturnType<typeof useEndVisit>;
@@ -130,7 +133,8 @@ export type StartVisitOutcome =
   | { kind: "notLogged"; line: string };
 
 /**
- * Logs walk-ins at one store (`startShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back. Once logged,
+ * Logs walk-ins at one store (`startShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back (`busy`),
+ * and not while any other save runs at the store (`waits`). Once logged,
  * the open visits are read again, for the store it was sent for, before it says so; the up queue, the days' lists and what the CRM shows
  * of the customer are marked to be read again. Nothing is sent again by itself. After an unclear outcome the same request with the same
  * `clientKey` may be sent again: the server answers the first try's visit when there is one (CRM return visits design 4.1).
@@ -142,6 +146,7 @@ export function useStartVisit(storeId: string) {
   const [running, setRunning] = useState(false);
   const mutationKey = [...crmKeys.openVisits(storeId), "start"];
   const busy = useIsMutating({ mutationKey }) > 0 || running;
+  const waits = useSavingAt(storeId) || running;
   const openKey = crmKeys.openVisits(storeId);
 
   const readTheRest = () => {
@@ -199,7 +204,7 @@ export function useStartVisit(storeId: string) {
   const start = async (body: StartVisitRequest): Promise<StartVisitOutcome> => {
     let result: StartVisitOutcome = { kind: "ignored" };
     await runOnce(async () => {
-      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      if (isSavingAt(queryClient, storeId)) return;
       setRunning(true);
       try {
         const answer = await mutation.mutateAsync(body);
@@ -215,5 +220,5 @@ export function useStartVisit(storeId: string) {
     return result;
   };
 
-  return { start, busy };
+  return { start, busy, waits };
 }

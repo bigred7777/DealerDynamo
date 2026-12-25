@@ -21,6 +21,8 @@ export interface CrmAreaValue {
   setStore: (id: string) => void;
   /** Whether the person holds `code` at `rooftopId` (default: the selected store). Controls are shown only when this says yes. */
   can: (code: string, rooftopId?: string) => boolean;
+  /** As `can`, as things stand at the moment of the call, also asked by a component that has gone (an answer that came after its store went). */
+  canNow: (code: string, rooftopId: string) => boolean;
   /** Whether the person holds `code` at any store (Customers, Tasks). */
   canAnywhere: (code: string) => boolean;
   /** The clock: read the time only from here. */

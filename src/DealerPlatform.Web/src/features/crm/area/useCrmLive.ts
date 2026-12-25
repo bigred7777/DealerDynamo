@@ -1,4 +1,4 @@
-import { useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { CancelledError, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { ApiError } from "../../../api/problem";
 import { currentSessionGeneration } from "../../../api/queryClient";
@@ -10,6 +10,7 @@ import { crmKeys } from "../crmKeys";
 import type { OpenVisits, UpQueueEntry } from "../crmTypes";
 import { mayBeAccessChange } from "../crmProblems";
 import { crmWords } from "../crmWords";
+import { readAgain } from "../readAgain";
 import { openVisitsRead } from "../showroom/showroomQueries";
 import type { CrmAreaValue } from "./crmAreaContext";
 import { createLiveQueue, type LiveQueue, type LiveSchedule } from "./crmLiveQueue";
@@ -102,6 +103,8 @@ export function liveKeysFor(nudge: CrmNudge): QueryKey[] | undefined {
 
 const visitKey = (type: CrmNudge["type"], visitId: string) => `${type}:${visitId.toLowerCase()}`;
 const handedAwayKey = (visitId: string) => `handedAway:${visitId}`;
+/** Whether something last done `at` counts as just done. Not when the clock was set back since: then nobody knows how long ago it was. */
+const within = (at: number | undefined, now: number, ms: number) => at !== undefined && now - at >= 0 && now - at < ms;
 /** What calls a person to a visit, and who that is. */
 const calledTo = (nudge: CrmNudge) => (nudge.type === "crm.showroom.visit_handed_over" ? nudge.toUserId : nudge.salespersonId);
 
@@ -166,6 +169,7 @@ export interface UseCrmLiveOptions {
  *   store. There is one for each visit. A visit's start raises it once; being asked to come back, or handed the visit, raises it again. Its
  *   link selects the visit's store, since the Showroom page shows the selected one;
  * - whose visit was handed to somebody else is told so in an ordinary toast. The push has no names: they are read from the open visits;
+ * - "You're up" for a handover is checked against the open visits, because the push can come late, after the visit was handed on;
  * - after a reconnect (not the first connect) every CRM query is read again through the same queue, since pushes may have been missed, and
  *   the open visits of each "You're up" are read at once, to close one whose visit has ended or is somebody else's;
  * - leaving the area closes the area's toasts and marks what was still waiting stale.
@@ -264,6 +268,31 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     ownToasts.current.add(toast.show(crmWords.live.handedAway(customer === "" ? undefined : customer, name === "" ? undefined : name)));
   };
 
+  /** Whether the open visits say that the visit is not this person's: with somebody else, or ended. A list that is cut off may just lack it. */
+  const isOthers = ({ visits, more }: OpenVisits, visitId: string) => {
+    const visit = visits.find((v) => same(v.id, visitId));
+    return visit === undefined ? !more : !same(visit.salespersonId ?? undefined, latest.current.me.userId);
+  };
+
+  /**
+   * A handover can be told late, or again, after the visit was handed on: closes the "You're up" (`shown`) it raised once the open visits,
+   * read now, say so. A read that was under way already may be from before the handover, so only a second one is believed.
+   */
+  const closeUnlessMine = async (storeId: string, visitId: string, shown: number) => {
+    const read = openVisitsRead(storeId);
+    try {
+      if (!isOthers(await queryClient.query({ ...read, staleTime: 0 }), visitId)) return;
+    } catch (error) {
+      if (!(error instanceof CancelledError)) return;
+    }
+    if (calls.current.get(visitId)?.toast !== shown || !(await readAgain(queryClient, read.queryKey))) return;
+    const list = queryClient.getQueryData<OpenVisits>(crmKeys.openVisits(storeId));
+    // Something newer may have replaced it, or closed it, meanwhile.
+    if (list === undefined || !isOthers(list, visitId) || calls.current.get(visitId)?.toast !== shown) return;
+    toast.dismiss(shown);
+    calls.current.delete(visitId);
+  };
+
   useCrmNudge((nudge) => {
     const queue = queueRef.current;
     if (queue === undefined) return;
@@ -284,16 +313,14 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
       }
     }
     if (!nudge.personal) {
-      const read = readAt.current.get(twinKey(nudge));
-      if (read !== undefined && now - read >= 0 && now - read < liveTwinDropMs) return;
+      if (within(readAt.current.get(twinKey(nudge)), now, liveTwinDropMs)) return;
     }
     if (nudge.handedAway === true) {
       const { rooftopId, toUserId } = nudge;
       readAt.current.set(twinKey(nudge), now);
       queue.urgent(keys);
       if (visitId === undefined || toUserId === undefined || !area.can("lead.read", rooftopId)) return;
-      const last = shownAt.current.get(handedAwayKey(visitId));
-      if (last !== undefined && now - last < liveRepeatMs) return;
+      if (within(shownAt.current.get(handedAwayKey(visitId)), now, liveRepeatMs)) return;
       shownAt.current.set(handedAwayKey(visitId), now);
       void sayHandedAway(rooftopId, visitId, toUserId);
       return;
@@ -305,9 +332,8 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
       queue.urgent(keys);
       return;
     }
-    const last = raised === undefined ? undefined : shownAt.current.get(raised.key);
     const repeatMs = raised?.visitId === undefined || nudge.type === "crm.showroom.visit_started" ? liveToastRepeatMs : liveRepeatMs;
-    const repeated = last !== undefined && now - last < repeatMs;
+    const repeated = raised !== undefined && within(shownAt.current.get(raised.key), now, repeatMs);
     // A visit starts once, so whatever comes again about its start is the same news.
     const known = raised?.visitId !== undefined && (over.current.has(raised.visitId) || (nudge.type === "crm.showroom.visit_started" && calls.current.has(raised.visitId)));
     if (raised === undefined || repeated || known) {
@@ -332,6 +358,7 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     const shown = toast.show(raised.message, { link: { ...raised.link, onFollow: follow }, stays: true });
     ownToasts.current.add(shown);
     calls.current.set(raised.visitId, { toast: shown, storeId: rooftopId });
+    if (nudge.type === "crm.showroom.visit_handed_over") void closeUnlessMine(rooftopId, raised.visitId, shown);
   });
 
   // Read everything again after a reconnect: a push sent while the connection was down is never sent again.
@@ -353,14 +380,8 @@ export function useCrmLive({ schedule }: UseCrmLiveOptions = {}): void {
     for (const storeId of new Set(called.values())) {
       const mine = [...called].filter(([, at]) => at === storeId).map(([visitId]) => visitId);
       void queryClient.query({ ...openVisitsRead(storeId), staleTime: 0 }).then(
-        ({ visits, more }) => {
-          const me = latest.current.me.userId;
-          mine
-            .filter((visitId) => {
-              const visit = visits.find((v) => same(v.id, visitId));
-              return visit === undefined ? !more : !same(visit.salespersonId ?? undefined, me);
-            })
-            .forEach(gone);
+        (list) => {
+          mine.filter((visitId) => isOthers(list, visitId)).forEach(gone);
         },
         (error: unknown) => {
           if (error instanceof ApiError && error.status === 404) mine.forEach(gone);

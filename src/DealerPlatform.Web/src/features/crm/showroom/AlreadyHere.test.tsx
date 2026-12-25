@@ -209,10 +209,14 @@ describe("The customer is here: telling the salesperson", () => {
     expect(inside().queryByText(/in the last minute/)).not.toBeInTheDocument();
   });
 
-  it("Not_sent_because_somebody_else_has_the_visit_now", async () => {
+  // The server calls whoever has the visit, and its answer does not say who that is.
+  it.each([
+    ["was_told", []],
+    ["had_been_told_a_moment_ago", [{ visitId: visit.id, salespersonId: p.avery, at: "2026-12-18T14:59:30Z" }]],
+  ])("Somebody_else_has_the_visit_by_now_and_%s_so_nothing_is_said_of_the_first", async (_what, calls) => {
     const app = await openStop();
     app.crm.state.showroom.visits[storeId] = [{ ...visit, salespersonId: p.avery, salespersonName: "Avery Fictional" }];
-    app.crm.state.showroom.calls = [{ visitId: visit.id, salespersonId: p.riley, at: "2026-12-18T14:59:30Z" }];
+    app.crm.state.showroom.calls = calls;
     await press(tell);
     expect(await inside().findByText("Avery Fictional has been with this customer since 9:50 AM.")).toBeInTheDocument();
     expect(button("Tell Avery Fictional the customer is waiting")).toBeInTheDocument();
@@ -411,7 +415,7 @@ describe("The customer is here: handing over", () => {
     await u.type(inside().getByRole("searchbox"), "Sample");
     await u.click(button("Search"));
     await u.click(await inside().findByRole("button", { name: /^Jordan Sample/ }));
-    const waits = "A change to a visit is still being saved.";
+    const waits = "Another change at this store is still being saved.";
     expect(await inside().findByText(waits)).toBeInTheDocument();
     for (const name of [tell, next, mine]) expect(button(name)).toHaveAttribute("aria-disabled", "true");
     expect(await axe(document.body)).toHaveNoViolations();
@@ -425,7 +429,7 @@ describe("The customer is here: handing over", () => {
   });
 
   it.each([
-    ["saved", [], "Example Motors: Jordan Sample's visit is now with Morgan Example."],
+    ["saved", [], "Example Motors: A customer's visit was handed over."],
     ["unclear", [failure("POST", "/handover", 500, "server-error")], "Example Motors: We could not tell whether the visit was handed over."],
     ["refused", [failure("POST", "/handover", 409, "no-salesperson-available")], "Example Motors: The visit was not handed over. Nobody else is available to take the customer."],
   ])("When_the_dialog_has_gone_a_toast_says_it_was_%s", async (_what, failing, text) => {

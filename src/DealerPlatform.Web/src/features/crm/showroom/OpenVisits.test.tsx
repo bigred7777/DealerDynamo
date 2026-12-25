@@ -174,7 +174,8 @@ describe("In the showroom now", () => {
     });
     app.crm.state.showroom.visits[exampleStore.rooftopId] = [taylor];
     await returnToWindow();
-    expect(endButton("Taylor Mock")).toHaveFocus();
+    // Never on another customer's button.
+    expect(hereHeading()).toHaveFocus();
     app.crm.state.showroom.visits[exampleStore.rooftopId] = [];
     await returnToWindow();
     expect(hereHeading()).toHaveFocus();
@@ -425,6 +426,123 @@ describe("In the showroom now: handing a visit over", () => {
     expect(handovers(app)).toHaveLength(1);
   });
 
+  // Task 4 review, I1.
+  it("When_the_row_goes_the_focus_is_never_on_another_customer_s_button", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    act(() => {
+      button(next).focus();
+    });
+    app.crm.state.showroom.visits[storeId] = [taylor];
+    await returnToWindow();
+    expect(hereHeading()).toHaveFocus();
+  });
+
+  it("Enter_twice_on_a_visit_that_has_ended_hands_nobody_else_s_visit_over", async () => {
+    const user = userEvent.setup();
+    const app = await open(undefined, { stores: [manager] });
+    app.crm.state.showroom.visits[storeId] = [{ ...jordan, departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" }, taylor];
+    act(() => {
+      button(next).focus();
+    });
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("The visit changed.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(visitors(here())).toEqual(["Taylor Mock"]);
+    });
+    expect(hereHeading()).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await appSettled();
+    expect(writes(app).map((r) => r.path)).toEqual([handOverPath]);
+    expect(rowOf(here(), "Taylor Mock")).toHaveTextContent("With Morgan Example");
+  });
+
+  // Task 4 review, I2: one save at a time at a store.
+  it("During_a_handover_the_queue_cannot_be_changed", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    const held = app.crm.hold("POST", handOverPath);
+    await press(next);
+    await held.arrived;
+    const away = screen.getByRole("button", { name: "Step away" });
+    expect(away).toHaveAttribute("aria-disabled", "true");
+    await userEvent.setup().click(away);
+    held.release();
+    await waitFor(() => {
+      expect(away).not.toHaveAttribute("aria-disabled");
+    });
+    expect(writes(app).map((r) => r.path)).toEqual([handOverPath]);
+  });
+
+  it("During_a_change_of_the_queue_no_visit_is_handed_over_or_ended", async () => {
+    const user = userEvent.setup();
+    const app = await open(undefined, { stores: [manager] });
+    const held = app.crm.hold("POST", `${paths.queue}/away`);
+    await user.click(screen.getByRole("button", { name: "Step away" }));
+    await held.arrived;
+    expect(button(next)).toHaveAttribute("aria-disabled", "true");
+    await press(next);
+    await press(mine);
+    await user.click(endButton("Jordan Sample"));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Another change at this store is still being saved.")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "End visit" })).toHaveAttribute("aria-disabled", "true");
+    await user.type(dialog.getByRole("textbox", { name: /Outcome/ }), "Sold{Enter}");
+    expect(writes(app).map((r) => r.path)).toEqual([`${paths.queue}/away`]);
+    expect(await axe(document.body)).toHaveNoViolations();
+    held.release();
+    await waitFor(() => {
+      expect(dialog.getByRole("button", { name: "End visit" })).not.toHaveAttribute("aria-disabled");
+    });
+    expect(dialog.queryByText("Another change at this store is still being saved.")).not.toBeInTheDocument();
+  });
+
+  it("A_slow_End_visit_still_counts_after_a_store_switch_and_back", async () => {
+    const user = userEvent.setup();
+    const other = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" });
+    const app = await open(undefined, { stores: [manager, other] });
+    await user.click(endButton("Jordan Sample"));
+    await user.click(screen.getByRole("button", { name: "Sold" }));
+    const held = app.crm.hold("POST", paths.end(jordan));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "End visit" }));
+    await held.arrived;
+    const chooseStore = (value: string) => {
+      // Behind the dialog, which holds the pointer: the selector's own change.
+      fireEvent.change(screen.getByRole("combobox", { name: "Store", hidden: true }), { target: { value } });
+    };
+    chooseStore(other.rooftopId);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    chooseStore(storeId);
+    await waitFor(() => {
+      expect(button(next, "Taylor Mock")).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(screen.getByRole("button", { name: "Step away" })).toHaveAttribute("aria-disabled", "true");
+    await press(next, "Taylor Mock");
+    await user.click(screen.getByRole("button", { name: "Step away" }));
+    held.release();
+    await waitFor(() => {
+      expect(button(next, "Taylor Mock")).not.toHaveAttribute("aria-disabled");
+    });
+    expect(writes(app).map((r) => r.path)).toEqual([paths.end(jordan)]);
+  });
+
+  // Task 4 review, m1.
+  it("Whoever_joined_the_queue_since_is_named_from_the_list", async () => {
+    const app = await open(undefined, { stores: [manager], showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"]) } } });
+    app.crm.state.showroom.queues[storeId] = queueOf([p.riley, "WithCustomer"], p.avery);
+    await press(next);
+    expect(await toast("Jordan Sample's visit is now with Avery Fictional.")).not.toHaveLength(0);
+  });
+
+  it("When_nothing_names_them_the_sentence_names_nobody", async () => {
+    const app = await open(undefined, { stores: [manager], showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"]) } } });
+    app.crm.state.showroom.queues[storeId] = queueOf([p.riley, "WithCustomer"], p.avery);
+    app.crm.state.showroom.failing = ["/open-visits", "/up-queue"].map((path) => failure("GET", path, 503, "service-unavailable", { times: 9 }));
+    await press(next);
+    expect(await toast("Jordan Sample's visit was handed over.")).not.toHaveLength(0);
+    expect(screen.queryByText(/Name unavailable/)).not.toBeInTheDocument();
+  });
+
   it("Somebody_was_faster_it_says_the_visit_changed_and_shows_who_has_it", async () => {
     const app = await open(undefined, { stores: [manager] });
     app.crm.state.showroom.visits[storeId] = [{ ...jordan, salespersonId: p.morgan, salespersonName: "Morgan Example" }, taylor];
@@ -488,7 +606,7 @@ describe("In the showroom now: handing a visit over", () => {
   });
 
   it.each([
-    ["saved", [], "Example Motors: Jordan Sample's visit is now with Avery Fictional."],
+    ["saved", [], "Example Motors: A customer's visit was handed over."],
     ["unclear", [failure("POST", "/handover", 500, "server-error")], "Example Motors: We could not tell whether the visit was handed over."],
     ["refused", [failure("POST", "/handover", 409, "no-salesperson-available")], "Example Motors: The visit was not handed over. Nobody else is available to take the customer."],
   ])("When_the_page_has_gone_a_toast_says_it_was_%s", async (_what, failing, text) => {

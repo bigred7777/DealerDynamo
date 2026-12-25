@@ -7,7 +7,7 @@ import { fakeRealtime } from "../../../test/fakeRealtime";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
 import { comeBack, failure, floorShown, gets, here, hereHeading, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
-import { appointment, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
+import { appointment, crmStore, crmStoreIds, exampleStore, managerCodes, salespersonCodes } from "../../../test/fixtures/crm";
 import { customer360 } from "../../../test/fixtures/crmCustomers";
 import { queueOf, showroomPeople as p, visitOf, type BoardVisit, type QueueMember, type ShowroomState } from "../../../test/fixtures/crmShowroom";
 import { appSettled } from "../../../test/settled";
@@ -28,6 +28,7 @@ const hintText = "Jordan Sample has an appointment today at 2:00 PM with Riley E
 const unclear = "We could not tell whether the walk-in was logged.";
 const nobody = "Nobody is available. A walk-in needs a named salesperson.";
 const forbidden = "You no longer have access to this.";
+const earlierTry = "That is about an earlier try, before you changed the walk-in. Check who is in the showroom before you log it again.";
 const notRead = "We could not read the list again. Check your connection before you try again.";
 const visitOfJordan = (over: Partial<BoardVisit> = {}) => visitOf(1, { customerId: jordan.id, customerName: "Jordan Sample", arrivedAt: "2026-12-18T14:50:00Z", ...over });
 
@@ -843,7 +844,7 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
     expect(await inside().findByText("DealerDynamo is busy. Try again in a minute.")).toBeInTheDocument();
     // The first try is still open, and it says which one is meant.
     expect(inside().getByText(unclear)).toBeInTheDocument();
-    expect(inside().getByText("That is about an earlier try, before you changed the walk-in.")).toBeInTheDocument();
+    expect(inside().getByText(earlierTry)).toBeInTheDocument();
     await noAxeViolations();
     await user().clear(field("Phone"));
     expect(inside().getByText(again)).toBeInTheDocument();
@@ -854,6 +855,44 @@ describe("Log a walk-in: an unclear outcome and the retry key", () => {
     expect(sent).toHaveLength(3);
     expect(sent[2]).toBe(sent[0]);
     expect(sent[1]).not.toBe(sent[0]);
+  });
+
+  // Task 4 review, m5.
+  it("Beside_a_refused_later_try_it_says_that_the_list_could_not_be_read", async () => {
+    await openDialog({ failing: [never(), failure("GET", "/open-visits", 503, "service-unavailable", { times: 9 }), failure("POST", start, 503, "service-unavailable")] });
+    await typeNew({ "First name": "Alex" });
+    await save();
+    expect(await inside().findByText(notRead)).toBeInTheDocument();
+    await user().type(field("Phone"), "(555) 010-0077");
+    await save();
+    expect(await inside().findByText("The walk-in was not logged.")).toBeInTheDocument();
+    for (const text of [unclear, earlierTry, notRead]) expect(inside().getByText(text)).toBeInTheDocument();
+    await noAxeViolations();
+  });
+
+  // Task 4 review, m4.
+  it("During_a_handover_started_from_the_list_it_says_why_it_waits", async () => {
+    const manager = crmStore({ ...exampleStore, permissions: managerCodes });
+    const app = openFloor([visitOfJordan()], { stores: [manager], crm: { customers: [jordan, casey] }, showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"], p.morgan, p.avery) } } });
+    await floorShown();
+    const held = app.crm.hold("POST", `/api/showroom/visits/${visitOfJordan().id}/handover`);
+    await user().click(screen.getByRole("button", { name: "Hand to the next person up: Jordan Sample" }));
+    await held.arrived;
+    await user().click(opener());
+    await typeNew({ "First name": "Alex" });
+    const waits = "Another change at this store is still being saved.";
+    expect(inside().getByText(waits)).toBeInTheDocument();
+    expect(press("Log walk-in")).toHaveAttribute("aria-disabled", "true");
+    await save();
+    expect(await axe(document.body)).toHaveNoViolations();
+    held.release();
+    await waitFor(() => {
+      expect(inside().queryByText(waits)).not.toBeInTheDocument();
+    });
+    expect(posts(app)).toEqual([]);
+    await save();
+    await closed();
+    expect(posts(app)).toHaveLength(1);
   });
 
   it("Two_unclear_tries_each_keep_their_key", async () => {

@@ -170,9 +170,9 @@ describe("End visit", () => {
     expect(outcome()).toHaveAttribute("readonly");
     await onlyClose();
     await u.click(press("Close"));
-    // The row went: the next one's button.
+    // The row went, and the next one is another customer's: the heading.
     await waitFor(() => {
-      expect(opener("Taylor Mock")).toHaveFocus();
+      expect(hereHeading()).toHaveFocus();
     });
     expect(visitors(here())).toEqual(["Taylor Mock"]);
     expect(visitors(left())).toEqual(["Jordan Sample"]);

@@ -64,7 +64,7 @@ export interface AlreadyHereProps {
  */
 export function AlreadyHere(props: AlreadyHereProps) {
   const { store, visit, customerName, typed, now, zone, queue, listReadAt, nameOf, canTake, canAssign, onBusy, onShowVisit, onDone } = props;
-  const { me, now: clock } = useCrmArea();
+  const { me, canNow, now: clock } = useCrmArea();
   const toast = useToast();
   const nextId = useId();
   const calling = useCallSalesperson(store.rooftopId);
@@ -120,7 +120,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
 
   /** Runs one action for the visit on screen and says how it went. */
   const act = async (action: Action) => {
-    if (visit === undefined || underWay.current || calling.busy || handing.busy) return;
+    if (visit === undefined || underWay.current || handing.waits) return;
     const { visitId } = visit;
     const pressedAt = clock().getTime();
     // They were told a moment ago: what is on screen says so, and the server would send nothing.
@@ -139,16 +139,19 @@ export function AlreadyHere(props: AlreadyHereProps) {
     if (session !== currentSessionGeneration()) return;
     setRunning(undefined);
     onBusy(false);
+    // Nobody is named to whoever may not see the store any more.
+    const sees = canNow("lead.read", store.rooftopId);
+    const who = sees ? name : words.theirSalesperson;
     const elsewhere = (text: string) => toast.show(change.elsewhere(store.name, text));
 
     if (outcome.kind === "called") {
       const answeredAt = clock().getTime();
       note(answeredAt, outcome.byAnother);
-      if (!onScreen.current) elsewhere(outcome.byAnother ? words.toldByAnother(name) : words.told(name, formatStoreTime(new Date(answeredAt).toISOString(), zone)));
+      if (!onScreen.current) elsewhere(outcome.byAnother ? words.toldByAnother(who) : words.told(who, formatStoreTime(new Date(answeredAt).toISOString(), zone)));
       return;
     }
     if (outcome.kind === "handedOver") {
-      const text = change.handedOver(visit.customerName ?? customerName, nameOf(outcome.salespersonId) ?? showroomWords.visits.nameUnavailable);
+      const text = sees ? change.handedOver(visit.customerName ?? customerName, outcome.salespersonName ?? nameOf(outcome.salespersonId)) : change.handedOver(undefined, undefined);
       if (!onScreen.current) {
         elsewhere(text);
         return;
@@ -161,12 +164,12 @@ export function AlreadyHere(props: AlreadyHereProps) {
       setProblem({ action, visitId, name, refusal: outcome });
       return;
     }
-    const text = refusalElsewhere(outcome, toldName(action, name), store.name);
+    const text = refusalElsewhere(outcome, toldName(action, who), store.name);
     if (text !== undefined) toast.show(text, { tone: "bad" });
   };
 
-  /** Another change at the store is under way, from before this was on screen: a press would be ignored. */
-  const waiting = running === undefined && (calling.busy || handing.busy);
+  /** Another save at the store is under way, from before this was on screen: a press would be ignored. */
+  const waiting = running === undefined && handing.waits;
   const said = visit !== undefined && problem !== undefined && same(problem.visitId, visit.visitId) ? refusalWords(problem.refusal, toldName(problem.action, problem.name), listReadAt) : undefined;
   // A list whose names cannot be read, or a customer with none, tells nobody anything.
   const matched = typed && visit?.customerName !== undefined && visit.customerName.trim() !== "" && !sameName(visit.customerName, customerName) ? visit.customerName : undefined;
@@ -197,7 +200,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
               {/* Never earlier than it is: up to the next whole minute. */}
               {can.tell && !can.next && opensAt !== undefined && <p>{words.opensAt(time(Math.ceil(opensAt / minute) * minute))}</p>}
               {can.next && queue !== undefined && <p id={nextId}>{nextLine}</p>}
-              {waiting && <p>{words.underWay}</p>}
+              {waiting && <p>{showroomWords.stillSaving}</p>}
             </div>
           </Banner>
         )}

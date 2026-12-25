@@ -24,8 +24,8 @@ export interface OpenVisitsProps {
   queue: readonly UpQueueEntry[] | undefined;
   /** The page's time. */
   now: Date;
-  /** Opens the End visit dialog (the page holds it, so it outlives the row), for the visit in place `index`. */
-  onEnd: (visit: BoardVisit, index: number) => void;
+  /** Opens the End visit dialog (the page holds it, so it outlives the row). */
+  onEnd: (visit: BoardVisit) => void;
   /** The section, for where focus goes when the page's dialog closes. */
   partRef: RefObject<HTMLElement | null>;
 }
@@ -36,11 +36,12 @@ export interface OpenVisitsProps {
  *
  * A visit from today that is not one's own can be handed over with one press (CRM return visits design 5.3): to the next person up by a
  * manager (`lead.assign`, and `lead.write`, which the server asks for), or to oneself by whoever can take customers. Until the list has been
- * read again nothing else here can be pressed, so that a second press does not hand the visit on once more. It went through: a toast. It did
+ * read again nothing else here can be pressed, so that a second press does not hand the visit on once more; nor is one handed over while
+ * another save runs at the store. It went through: a toast. It did
  * not, or nobody can tell: that is said above the list, or in a toast that names the store when this has gone meanwhile.
  */
 export function OpenVisits({ store, query, queue, now, onEnd, partRef }: OpenVisitsProps) {
-  const { me, can, storeZone, storeHasZone } = useCrmArea();
+  const { me, can, canNow, storeZone, storeHasZone } = useCrmArea();
   const storeId = store.rooftopId;
   const toast = useToast();
   const headingId = useId();
@@ -48,7 +49,7 @@ export function OpenVisits({ store, query, queue, now, onEnd, partRef }: OpenVis
   const ends = can("lead.write", storeId);
   const { data } = query;
 
-  const { handOver, busy: changing } = useHandOver(storeId);
+  const { handOver, busy: changing, waits: savingHere } = useHandOver(storeId);
   const [running, setRunning] = useState<{ visitId: string; to: HandOver["to"] } | undefined>(undefined);
   const underWay = useRef(false);
   const [problem, setProblem] = useState<{ customer: string; refusal: VisitChangeRefusal } | undefined>(undefined);
@@ -59,7 +60,9 @@ export function OpenVisits({ store, query, queue, now, onEnd, partRef }: OpenVis
       onScreen.current = false;
     };
   }, []);
-  const waits = changing || running !== undefined;
+  const underWayHere = changing || running !== undefined;
+  /** A save of any kind at the store, also one of the queue: it can change who is next up. */
+  const waits = savingHere || running !== undefined;
   const takes = ends && queue?.find((m) => same(m.userId, me.userId))?.canTakeCustomers !== false;
   const handsOn = ends && can("lead.assign", storeId);
 
@@ -74,10 +77,11 @@ export function OpenVisits({ store, query, queue, now, onEnd, partRef }: OpenVis
     // Nothing is said to whoever signs in next.
     if (session !== currentSessionGeneration()) return;
     if (outcome.kind === "handedOver") {
-      const name = nameOfSalesperson(outcome.salespersonId, { me, queue, people: undefined }) ?? showroomWords.visits.nameUnavailable;
-      const text = change.handedOver(visit.customerName?.trim() ? visit.customerName : undefined, name);
+      // Nobody is named to whoever may not see the store any more.
+      const sees = canNow("lead.read", storeId);
+      const name = outcome.salespersonName ?? nameOfSalesperson(outcome.salespersonId, { me, queue, people: undefined });
+      const text = sees ? change.handedOver(visit.customerName?.trim() ? visit.customerName : undefined, name) : change.handedOver(undefined, undefined);
       toast.show(onScreen.current ? text : change.elsewhere(store.name, text));
-      await outcome.read;
     } else if (onScreen.current) {
       setProblem({ customer: customerOf(visit), refusal: outcome });
     } else {
@@ -105,7 +109,7 @@ export function OpenVisits({ store, query, queue, now, onEnd, partRef }: OpenVis
     );
   };
 
-  const row = (visit: BoardVisit, index: number) => {
+  const row = (visit: BoardVisit) => {
     const since = sinceEarlierDay(visit.arrivedAt, now, storeZone);
     // From an earlier day the customer has most likely gone: it is to be ended. With no time zone the store has no day to go by.
     const canHand = !(storeHasZone && since !== undefined) && !same(visit.salespersonId, me.userId);
@@ -123,10 +127,10 @@ export function OpenVisits({ store, query, queue, now, onEnd, partRef }: OpenVis
             variant="secondary"
             data-control="end"
             aria-label={words.endOf(customerOf(visit))}
-            aria-disabled={waits ? true : undefined}
+            aria-disabled={underWayHere ? true : undefined}
             onClick={() => {
               setProblem(undefined);
-              onEnd(visit, index);
+              onEnd(visit);
             }}
           >
             {words.end}

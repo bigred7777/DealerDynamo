@@ -12,6 +12,8 @@ const startWithCapital = (text: string) => text.charAt(0).toUpperCase() + text.s
  */
 export const showroomWords = {
   title: "Showroom",
+  /** Why a dialog's button waits: one save at a time at a store, also one from before the dialog was opened. */
+  stillSaving: "Another change at this store is still being saved.",
   queue: {
     heading: "Up queue",
     list: "Up queue, in order",
@@ -181,7 +183,7 @@ export const showroomWords = {
     unclearAgain: "The list was read again. You can press Log walk-in again: the visit is not logged twice.",
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
     /** Beside how a later, changed try went. */
-    unclearEarlier: "That is about an earlier try, before you changed the walk-in.",
+    unclearEarlier: "That is about an earlier try, before you changed the walk-in. Check who is in the showroom before you log it again.",
     elsewhere,
   },
   /** Telling a visit's salesperson and handing a visit over, in the walk-in dialog and in the open visits: the actions and how they went. */
@@ -189,7 +191,8 @@ export const showroomWords = {
     next: "Hand to the next person up",
     me: "Take this customer myself",
     of: (action: string, customer: string) => `${action}: ${customer}`,
-    handedOver: (customer: string | undefined, name: string) => `${customer ?? "A customer"}'s visit is now with ${name}.`,
+    /** `name`: undefined when nothing names whoever has it now. */
+    handedOver: (customer: string | undefined, name: string | undefined) => `${customer ?? "A customer"}'s visit ${name === undefined ? "was handed over" : `is now with ${name}`}.`,
     notHandedOver: "The visit was not handed over.",
     notTold: (name: string) => `${startWithCapital(name)} was not told.`,
     unclearHandOver: "We could not tell whether the visit was handed over.",
@@ -219,7 +222,5 @@ export const showroomWords = {
     toldBefore: (name: string, time: string) => `${startWithCapital(name)} was told just before ${time}.`,
     opensAt: (time: string) => `You can hand the customer to the next person up at ${time}.`,
     show: "Show the visit",
-    /** One from before this dialog was opened. */
-    underWay: "A change to a visit is still being saved.",
   },
 } as const;

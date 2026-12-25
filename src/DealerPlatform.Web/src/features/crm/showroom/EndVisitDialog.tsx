@@ -68,6 +68,8 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
   const [everUnclear, setEverUnclear] = useState(false);
 
   const busy = saving || ending.busy;
+  /** Another save at the store, from before this dialog was opened. */
+  const waits = !busy && ending.waits;
   /** As the list has it now, while it does: the visit can be handed to somebody else meanwhile. */
   const shown = open.data?.visits.find((v) => same(v.id, visit.id)) ?? visit;
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
@@ -106,7 +108,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A second press can come before the busy state is on screen.
-    if (underWay.current || busy || final) return;
+    if (underWay.current || busy || waits || final) return;
     const text = outcome.trim();
     const found = check(text);
     setProblem(found);
@@ -163,7 +165,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
             <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
               {words.cancel}
             </Button>
-            <Button variant="primary" type="submit" form={formId} busy={busy}>
+            <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={waits ? true : undefined}>
               {words.save}
             </Button>
           </>
@@ -181,6 +183,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
               {said.line !== undefined && <p>{said.line}</p>}
             </Banner>
           )}
+          {waits && !final && <p className={styles.line}>{showroomWords.stillSaving}</p>}
         </div>
         {!final && (
           <div role="group" aria-label={words.quick} className={styles.quick}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { systemNow } from "../../../app/clock";
 import { can as canAt, crmStores } from "../../../app/crmAccess";
 import { readStoreChoice, writeStoreChoice } from "../../../app/crmStoreChoice";
@@ -130,6 +130,18 @@ function CrmAreaState({ now = systemNow, viewerZone: givenZone, children }: CrmA
     };
   });
 
+  const [latestMe] = useState(() => memoryBox(me));
+  useLayoutEffect(() => {
+    latestMe.keep(me);
+  }, [latestMe, me]);
+  const canNow = useCallback(
+    (code: string, rooftopId: string) => {
+      const person = latestMe.read();
+      return person !== undefined && canAt(person, code, rooftopId);
+    },
+    [latestMe],
+  );
+
   const viewerZone = givenZone ?? browserZone();
   const value = useMemo<CrmAreaValue | undefined>(() => {
     if (me === undefined || store === undefined) return undefined;
@@ -140,6 +152,7 @@ function CrmAreaState({ now = systemNow, viewerZone: givenZone, children }: CrmA
       stores: crmStores(me),
       setStore,
       can: (code, rooftopId = store.rooftopId) => canAt(me, code, rooftopId),
+      canNow,
       canAnywhere: (code) => me.rooftops.some((s) => s.permissions.includes(code)),
       now,
       storeZone: storeHasZone ? store.timeZone : viewerZone,
@@ -155,7 +168,7 @@ function CrmAreaState({ now = systemNow, viewerZone: givenZone, children }: CrmA
       showroomDay,
       openHistories,
     };
-  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, taskFilters, appointmentFilters, dashboardRange, showroomDay, openHistories]);
+  }, [me, store, setStore, canNow, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, taskFilters, appointmentFilters, dashboardRange, showroomDay, openHistories]);
 
   if (value === undefined) {
     // Only between a lost right and the guard taking the person away.

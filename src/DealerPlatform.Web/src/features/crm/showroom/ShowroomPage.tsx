@@ -75,7 +75,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
   }, [chosenDay, showroomDay, storeId]);
 
   const ending = useEndVisit(storeId);
-  const [endingVisit, setEndingVisit] = useState<{ visit: BoardVisit; index: number } | undefined>(undefined);
+  const [endingVisit, setEndingVisit] = useState<BoardVisit | undefined>(undefined);
   const openRef = useRef<HTMLElement>(null);
   /** An ended visit is listed under the day it began, which need not be the day on screen. */
   const savedWords = (visit: BoardVisit) => {
@@ -115,9 +115,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
           queue={queue.data}
           now={now}
           partRef={openRef}
-          onEnd={(visit, index) => {
-            setEndingVisit({ visit, index });
-          }}
+          onEnd={setEndingVisit}
         />
         <LeftOnDay
           storeId={storeId}
@@ -135,7 +133,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
           onClose={onLoggingDone}
           returnFocusTo={(how) => {
             if (openRef.current === null) return null;
-            if (how.kind === "shown" || how.kind === "handedOver") return visitTarget(openRef.current, { row: { id: how.visitId, index: 0 }, control: "end" });
+            if (how.kind === "shown" || how.kind === "handedOver") return visitTarget(openRef.current, { row: how.visitId, control: "end" });
             // The button goes with the right to log one.
             return (how.kind === "cancelled" ? logButton.current : null) ?? visitTarget(openRef.current, { row: undefined, control: undefined });
           }}
@@ -144,17 +142,17 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
       {endingVisit !== undefined && (
         <EndVisitDialog
           store={store}
-          visit={endingVisit.visit}
+          visit={endingVisit}
           open={open}
           ending={ending}
-          savedWords={savedWords(endingVisit.visit)}
+          savedWords={savedWords(endingVisit)}
           onClose={() => {
             setEndingVisit(undefined);
           }}
           returnFocusTo={(saved) =>
             openRef.current === null
               ? null
-              : visitTarget(openRef.current, saved ? { row: undefined, control: undefined } : { row: { id: endingVisit.visit.id, index: endingVisit.index }, control: "end" })
+              : visitTarget(openRef.current, saved ? { row: undefined, control: undefined } : { row: endingVisit.id, control: "end" })
           }
         />
       )}

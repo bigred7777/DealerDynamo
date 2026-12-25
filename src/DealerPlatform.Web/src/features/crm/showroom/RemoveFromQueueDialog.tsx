@@ -28,6 +28,8 @@ export function RemoveFromQueueDialog({ storeId, member, query, changes, onClose
   const { can } = useCrmArea();
   const [refusal, setRefusal] = useState<QueueRefusal | undefined>(undefined);
   const { busy } = changes;
+  /** Another save at the store, from before this dialog was opened. */
+  const waits = !busy && changes.waits;
   // The queue could not be read again then, and has been since: the words and the queue are the newer ones.
   const later = refusal?.notRead !== undefined && query.dataUpdatedAt > refusal.notRead.since ? refusal.notRead.then : undefined;
   const queue = later === undefined ? refusal?.queue : query.data;
@@ -37,6 +39,7 @@ export function RemoveFromQueueDialog({ storeId, member, query, changes, onClose
   const said = lost ? { title: crmWords.problems.forbidden, line: undefined } : (later ?? refusal);
 
   const remove = async () => {
+    if (waits) return;
     setRefusal(undefined);
     const outcome = await changes.run({ kind: "remove", userId: member.userId });
     if (outcome.kind === "refused") setRefusal(outcome);
@@ -58,7 +61,7 @@ export function RemoveFromQueueDialog({ storeId, member, query, changes, onClose
             <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
               {words.cancel}
             </Button>
-            <Button variant="danger" busy={busy} onClick={() => void remove()}>
+            <Button variant="danger" busy={busy} aria-disabled={waits ? true : undefined} onClick={() => void remove()}>
               {words.remove}
             </Button>
           </>
@@ -70,6 +73,7 @@ export function RemoveFromQueueDialog({ storeId, member, query, changes, onClose
           {said.line !== undefined && <p>{said.line}</p>}
         </Banner>
       )}
+      <div role="status">{waits && !final && <p>{showroomWords.stillSaving}</p>}</div>
       {!final && <p>{words.body}</p>}
     </Dialog>
   );

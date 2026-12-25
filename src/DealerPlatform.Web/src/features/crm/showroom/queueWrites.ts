@@ -13,6 +13,7 @@ import { crmWords } from "../crmWords";
 import { readAgain } from "../readAgain";
 import { isNamesOutage } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
+import { isSavingAt, useSavingAt } from "./storeSaves";
 
 /** A change to the up queue: one's own place, or a manager's change to someone else's. A move names the neighbour the screen showed. */
 export type QueueChange =
@@ -67,7 +68,8 @@ async function send(api: ApiClient, storeId: string, change: QueueChange): Promi
 
 /**
  * Changes to one store's up queue, one at a time (`running` says which; a second is ignored). One still under way from before the person
- * went to another store or page and came back counts too: `busy` says so, and nothing is sent until it has ended. The answer replaces the queue on screen; a
+ * went to another store or page and came back counts too: `busy` says so, and nothing is sent until it has ended; nor while something is
+ * done to a visit at the store (`waits`: any of these). The answer replaces the queue on screen; a
  * read already on its way is cancelled before the change is sent and again before its answer is kept, so an older queue never lands on
  * top. A refusal because the queue moved meanwhile (every 409 `conflict`; 404 on a move or a removal) reads the queue again and says so;
  * nothing is sent again by itself. An unclear outcome reads it again too. A 403 or 404 also reads `/api/me` again: a 404 may mean the
@@ -80,6 +82,7 @@ export function useQueueChange(storeId: string) {
   const [running, setRunning] = useState<QueueChange | undefined>(undefined);
   const mutationKey = crmKeys.upQueue(storeId);
   const busy = useIsMutating({ mutationKey }) > 0 || running !== undefined;
+  const waits = useSavingAt(storeId) || running !== undefined;
   const mutation = useAppMutation({
     mutationKey,
     gcTime: 0,
@@ -120,7 +123,7 @@ export function useQueueChange(storeId: string) {
   const run = async (change: QueueChange): Promise<QueueOutcome> => {
     let outcome: QueueOutcome = { kind: "ignored" };
     await runOnce(async () => {
-      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      if (isSavingAt(queryClient, storeId)) return;
       setRunning(change);
       try {
         const queue = await mutation.mutateAsync({ store: storeId, change });
@@ -136,7 +139,7 @@ export function useQueueChange(storeId: string) {
     return outcome;
   };
 
-  return { run, running, busy };
+  return { run, running, busy, waits };
 }
 
 export type QueueChanges = ReturnType<typeof useQueueChange>;

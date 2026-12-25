@@ -9,7 +9,6 @@ import { formatStoreDate, formatStoreTime, isKnownZone, storeToday } from "../cr
 import type { MeRooftop } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { AlreadyHere, type HereNow } from "./AlreadyHere";
-import { useVisitChanging } from "./handOver";
 import { useOpenVisits, useTodaysAppointments, useUpQueue } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { useTickingNow } from "./useTickingNow";
@@ -154,9 +153,9 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const [changing, setChanging] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [refused, setRefused] = useState<Partial<Record<WalkInField, string>>>({});
-  // One save at a time for the store: a call or a handover counts, also one from before this dialog was opened.
-  const visitChanging = useVisitChanging(storeId) || changing;
   const busy = saving || starting.busy;
+  /** One save at a time for the store: another one runs there, also one from before this dialog was opened. */
+  const otherSaving = !busy && (starting.waits || changing);
   const holding = saving || changing;
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
 
@@ -266,7 +265,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A second press can come before the busy state is on screen.
-    if (underWay.current || busy || visitChanging || checking || lost || stop !== undefined) return;
+    if (underWay.current || busy || otherSaving || checking || lost || stop !== undefined) return;
     setPressed(true);
     setRefused({});
     const first = fieldOrder.find((field) => wrong[field] !== undefined);
@@ -341,8 +340,8 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
     const lines = retrying && refusedWhat === what && said?.line !== undefined ? [said.line] : [];
     if (retrying) said = undefined;
     if (said !== undefined) lines.push(words.unclearEarlier);
-    else if (unread) lines.push(words.unclearNotRead);
-    else if (retrying && !saving) lines.push(words.unclearAgain);
+    if (unread) lines.push(words.unclearNotRead);
+    else if (said === undefined && retrying && !saving) lines.push(words.unclearAgain);
     notKnown = { title: words.unclear, lines };
   }
 
@@ -367,7 +366,7 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
               {words.cancel}
             </Button>
             {stop === undefined && !givenGone && (
-              <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={checking || visitChanging ? true : undefined}>
+              <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={checking || otherSaving ? true : undefined}>
                 {words.save}
               </Button>
             )}
@@ -391,6 +390,8 @@ export function LogWalkInDialog({ store, customer, onLogged, onClose, returnFocu
             </Banner>
           )}
           {stop === undefined && hasEnded && notKnown === undefined && !saving && !lost && <Banner tone="info" title={showroomWords.alreadyHere.ended} live={false} />}
+          {/* The stop says it itself. */}
+          {otherSaving && stop === undefined && !lost && <p className={styles.line}>{showroomWords.stillSaving}</p>}
           {namesake !== undefined && (
             <p className={styles.line} dir="auto">
               {words.sameName(customerOf(namesake))}

@@ -846,6 +846,17 @@ describe("Called for, handed a visit, and a visit handed away", () => {
       expect(await texts()).toEqual([youAreUp]);
     });
 
+    // Task 4 review, m6.
+    it("comes through after the clock was set back", async () => {
+      clock.at = 3_600_000;
+      await open([], undefined, movingNow);
+      call();
+      close();
+      clock.at = 0;
+      call();
+      expect(await texts()).toEqual([youAreUp]);
+    });
+
     it("comes for a visit I logged myself, and its start, late, does not say it twice", async () => {
       await open();
       emit("assigned", "crm.showroom.visit_started", { salespersonId: fakeMe.userId, actorUserId: fakeMe.userId });
@@ -884,8 +895,44 @@ describe("Called for, handed a visit, and a visit handed away", () => {
   });
 
   describe("a visit handed to me", () => {
+    // Task 4 review, m2.
+    it.each([
+      ["somebody else has it", (): BoardVisit[] => [morgans]],
+      ["it has ended", (): BoardVisit[] => []],
+    ])("told late, when %s, it does not stay", async (_what, visits) => {
+      const app = await open(visits());
+      handAway();
+      await settle();
+      handToMe();
+      await settle();
+      await waitFor(() => {
+        expect(screen.queryByText(youAreUp)).not.toBeInTheDocument();
+      });
+      expect(openReads(app)).toBeGreaterThan(1);
+    });
+
+    it("stays when the list cannot be read", async () => {
+      const app = await open([morgans]);
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status: 500, slug: "server-error", times: 9 }];
+      handToMe();
+      await advance(10_000);
+      expect(await texts()).toEqual([youAreUp]);
+    });
+
+    it("a read from before the handover does not close it", async () => {
+      const app = await open([morgans]);
+      const held = app.crm.hold("GET", `/api/showroom/${store}/open-visits`);
+      handToMe();
+      await held.arrived;
+      held.release();
+      app.crm.state.showroom.visits[store] = [mine];
+      await settle();
+      await advance(1000);
+      expect(await texts()).toEqual([youAreUp]);
+    });
+
     it("says You're up", async () => {
-      await open();
+      await open([mine]);
       handToMe();
       expect(await texts()).toEqual([youAreUp]);
       await appSettled();
@@ -900,7 +947,7 @@ describe("Called for, handed a visit, and a visit handed away", () => {
     });
 
     it("sent twice is said once", async () => {
-      await open();
+      await open([mine]);
       handToMe();
       close();
       handToMe();

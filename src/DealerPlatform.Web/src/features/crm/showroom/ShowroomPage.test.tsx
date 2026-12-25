@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderCrmArea, type CrmAreaOptions } from "../../../test/crmArea";
 import { crmStore, crmStoreIds, exampleStore, managerCodes } from "../../../test/fixtures/crm";
-import { queueOf, showroomPeople as p, walkIn, type QueueMember, type ShowroomFailure } from "../../../test/fixtures/crmShowroom";
+import { queueOf, showroomPeople as p, visitOf, walkIn, type QueueMember, type ShowroomFailure } from "../../../test/fixtures/crmShowroom";
 import { appSettled } from "../../../test/settled";
 
 /**
@@ -830,6 +830,26 @@ describe("Showroom: Remove", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(writes(app)).toEqual([{ method: "DELETE", path: `${queuePath}/${p.morgan}`, body: undefined }]);
     await noAxeViolations();
+  });
+
+  it("While_something_else_is_saved_at_the_store_Remove_waits_and_says_so", async () => {
+    const user = userEvent.setup();
+    const visit = visitOf(1);
+    const queue = queueOf([p.riley, "WithCustomer"], p.morgan, p.me);
+    const app = openAsManager(queue, { crm: { showroom: { queues: { [storeId]: queue }, visits: { [storeId]: [visit] } } } });
+    await list();
+    const held = app.crm.hold("POST", `/api/showroom/visits/${visit.id}/handover`);
+    await user.click(await screen.findByRole("button", { name: "Hand to the next person up: Jordan Sample" }));
+    await held.arrived;
+    await user.click(button("Remove: Riley Example"));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Another change at this store is still being saved.")).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Remove" }));
+    expect(writes(app)).toHaveLength(1);
+    held.release();
+    await waitFor(() => {
+      expect(dialog.getByRole("button", { name: "Remove" })).not.toHaveAttribute("aria-disabled");
+    });
   });
 
   it("Someone_already_gone_is_said_in_the_dialog_which_leaves_only_Close", async () => {

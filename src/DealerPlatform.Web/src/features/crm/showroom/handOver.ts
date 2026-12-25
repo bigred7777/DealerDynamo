@@ -7,8 +7,9 @@ import { useAuth } from "../../../app/useAuth";
 import { useSingleFlight } from "../../../app/useSingleFlight";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
-import type { HandOverRequest, OpenVisits } from "../crmTypes";
+import type { HandOverRequest, OpenVisits, UpQueueEntry } from "../crmTypes";
 import { readAgain } from "../readAgain";
+import { isSavingAt, useSavingAt } from "./storeSaves";
 
 /** Why a call or a handover did not go through. `ignored`: another one was running, or the session ended; nothing is said. */
 export type VisitChangeRefusal =
@@ -27,8 +28,11 @@ export type VisitChangeRefusal =
 
 /** `byAnother`: nothing was sent, because they had been told less than a minute before. */
 export type CallOutcome = { kind: "called"; byAnother: boolean } | VisitChangeRefusal;
-/** `read`: settles once the open visits, asked for again, have answered or cannot be read. */
-export type HandOverOutcome = { kind: "handedOver"; salespersonId: string; read: Promise<unknown> } | VisitChangeRefusal;
+/**
+ * Told once the open visits, asked for again, have answered or cannot be read. `salespersonName`: who has the visit now, from that list, or
+ * from the queue; undefined when neither names them.
+ */
+export type HandOverOutcome = { kind: "handedOver"; salespersonId: string; salespersonName: string | undefined } | VisitChangeRefusal;
 
 /** Which visit, to whom, and the salesperson the person saw on it (null: none). */
 export interface HandOver {
@@ -42,12 +46,10 @@ const isConflict = (error: unknown, slug: string) => error instanceof ApiError &
 /** The key of every call and handover at a store, whichever dialog or list sent it. */
 const changeKey = (storeId: string) => [...crmKeys.openVisits(storeId), "change"];
 
-/** Whether a call or a handover at the store is under way, also one from before the person went elsewhere and came back. */
-export function useVisitChanging(storeId: string): boolean {
-  return useIsMutating({ mutationKey: changeKey(storeId) }) > 0;
-}
-
-/** What calling and handing over share: one of either at a time for each store, also across a store switch and back, and their refusals. */
+/**
+ * What calling and handing over share: one of either at a time for each store, also across a store switch and back (`busy`), none while any
+ * other save runs there (`waits`), and their refusals.
+ */
 function useVisitChange(storeId: string) {
   const queryClient = useQueryClient();
   const auth = useAuth();
@@ -56,6 +58,7 @@ function useVisitChange(storeId: string) {
   const openKey = crmKeys.openVisits(storeId);
   const mutationKey = changeKey(storeId);
   const busy = useIsMutating({ mutationKey }) > 0 || running;
+  const waits = useSavingAt(storeId) || running;
 
   const readTheRest = () => {
     void queryClient.invalidateQueries({ queryKey: crmKeys.showroomBoards(storeId) });
@@ -103,7 +106,7 @@ function useVisitChange(storeId: string) {
   const run = async <T,>(write: () => Promise<T>): Promise<T | VisitChangeRefusal> => {
     let outcome: T | VisitChangeRefusal = { kind: "ignored" };
     await runOnce(async () => {
-      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      if (isSavingAt(queryClient, storeId)) return;
       setRunning(true);
       try {
         outcome = await write();
@@ -116,7 +119,7 @@ function useVisitChange(storeId: string) {
     return outcome;
   };
 
-  return { queryClient, mutationKey, busy, run, readOpen, readTheRest, readHistory, listed };
+  return { queryClient, mutationKey, busy, waits, run, readOpen, readTheRest, readHistory, listed };
 }
 
 /**
@@ -124,7 +127,7 @@ function useVisitChange(storeId: string) {
  * nothing about the visit. That it was sent does not say that they saw it.
  */
 export function useCallSalesperson(storeId: string) {
-  const { mutationKey, busy, run, readOpen, readHistory, listed } = useVisitChange(storeId);
+  const { mutationKey, busy, waits, run, readOpen, readHistory, listed } = useVisitChange(storeId);
   const mutation = useAppMutation({
     mutationKey,
     gcTime: 0,
@@ -143,17 +146,18 @@ export function useCallSalesperson(storeId: string) {
     run<CallOutcome>(async () => {
       try {
         const { called } = await mutation.mutateAsync(visitId);
-        if (called) return { kind: "called", byAnother: false };
-        // Why it was not sent is not in the answer: the visit may have somebody else by now, whom nobody told.
+        // The answer does not say whom it was about: the visit may have somebody else by now than the person on screen.
         const readSince = await readOpen();
+        const holder = readSince === undefined ? listed(visitId)?.salespersonId?.toLowerCase() : undefined;
+        const theirs = holder === salespersonId.toLowerCase();
+        if (called) return holder === undefined || theirs ? { kind: "called", byAnother: false } : { kind: "changed", readSince };
         if (readSince !== undefined) return { kind: "unclear", readSince };
-        const theirs = listed(visitId)?.salespersonId?.toLowerCase() === salespersonId.toLowerCase();
         return theirs ? { kind: "called", byAnother: true } : { kind: "changed", readSince };
       } finally {
         mutation.reset();
       }
     });
-  return { call, busy };
+  return { call, busy, waits };
 }
 
 /**
@@ -162,7 +166,7 @@ export function useCallSalesperson(storeId: string) {
  * can follow the visit). Nothing is sent again by itself: sent twice, the second answer is that the visit changed.
  */
 export function useHandOver(storeId: string) {
-  const { queryClient, mutationKey, busy, run, readOpen, readTheRest, readHistory, listed } = useVisitChange(storeId);
+  const { queryClient, mutationKey, busy, waits, run, readOpen, readTheRest, readHistory, listed } = useVisitChange(storeId);
   const mutation = useAppMutation({
     mutationKey,
     gcTime: 0,
@@ -185,10 +189,16 @@ export function useHandOver(storeId: string) {
     run<HandOverOutcome>(async () => {
       try {
         const { salespersonId } = await mutation.mutateAsync(change);
-        return { kind: "handedOver", salespersonId, read: readOpen() };
+        // Whoever was next up may have joined after the queue on screen was read: the list names them.
+        await readOpen();
+        const theirs = (userId: string | null) => userId?.toLowerCase() === salespersonId.toLowerCase();
+        const visit = listed(change.visitId);
+        const inQueue = queryClient.getQueryData<UpQueueEntry[]>(crmKeys.upQueue(storeId))?.find((m) => theirs(m.userId));
+        const name = (theirs(visit?.salespersonId ?? null) ? visit?.salespersonName?.trim() : undefined) ?? inQueue?.displayName.trim();
+        return { kind: "handedOver", salespersonId, salespersonName: name === "" ? undefined : name };
       } finally {
         mutation.reset();
       }
     });
-  return { handOver, busy };
+  return { handOver, busy, waits };
 }

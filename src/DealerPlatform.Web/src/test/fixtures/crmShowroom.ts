@@ -491,7 +491,7 @@ export function showroomHandlers(
         const { id: visitId, departedAt, salespersonId } = found.visit;
         if (departedAt !== null) return problemResponse(409, "visit-already-ended", "The visit has already ended.");
         const now = Date.parse(state.clock);
-        const lately = state.calls.some((c) => same(c.visitId, visitId) && same(c.salespersonId, salespersonId) && now - Date.parse(c.at) < 60_000);
+        const lately = state.calls.some((c) => same(c.visitId, visitId) && c.salespersonId.toLowerCase() === salespersonId?.toLowerCase() && now - Date.parse(c.at) < 60_000);
         if (salespersonId === null || same(salespersonId, options.userId()) || lately) return HttpResponse.json({ called: false });
         state.calls.push({ visitId, salespersonId, at: state.clock });
         return HttpResponse.json({ called: true });
