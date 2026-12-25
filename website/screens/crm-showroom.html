@@ -69,7 +69,7 @@
       </div>
 
       <section class="screen-group" id="crm-showroom" aria-labelledby="crm-showroom-title">
-        <h2>15 screens</h2>
+        <h2>20 screens</h2>
         <article class="screen" id="crm-showroom-queue">
           <div class="screen-text">
             <h3>The showroom floor for a salesperson</h3>
@@ -145,10 +145,55 @@
         <article class="screen" id="crm-showroom-walk-in-already-here">
           <div class="screen-text">
             <h3>A customer who is in the showroom already</h3>
-            <p>Two people can greet the same customer. The dialog says who the customer is with and since when, and offers the visit instead of logging another.</p>
+            <p>Two people can greet the same customer. The dialog says who the customer is with and since when, and no second visit is logged. A manager can tell that salesperson, hand the visit to the next person up at once, or take it.</p>
           </div>
           <a class="screen-shot" href="../images/mockups/crm-showroom-walk-in-already-here.jpg">
-            <img src="../images/mockups/thumbs/crm-showroom-walk-in-already-here.jpg" alt="The Log a walk-in dialog warning that Jordan Sample is already in the showroom with Riley Example since 9:05 AM, with Show the visit and Cancel." width="640" height="494" loading="lazy" decoding="async">
+            <img src="../images/mockups/thumbs/crm-showroom-walk-in-already-here.jpg" alt="The Log a walk-in dialog for a sales manager: Riley Example has been with this customer since 9:05 AM, next up is Morgan Example, with the buttons Tell Riley Example the customer is waiting, Hand to the next person up, Take this customer myself and Show the visit." width="640" height="494" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-showroom-walk-in-here-salesperson">
+          <div class="screen-text">
+            <h3>The same, for a salesperson</h3>
+            <p>Somebody who is not a manager tells the customer&#x27;s salesperson first. Anyone who can take customers at the store may also take this one themselves.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-showroom-walk-in-here-salesperson.jpg">
+            <img src="../images/mockups/thumbs/crm-showroom-walk-in-here-salesperson.jpg" alt="The Log a walk-in dialog for a salesperson: Riley Example has been with this customer since 9:05 AM, with the buttons Tell Riley Example the customer is waiting, Take this customer myself and Show the visit." width="640" height="494" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-showroom-walk-in-here-told">
+          <div class="screen-text">
+            <h3>The salesperson was told</h3>
+            <p>The dialog says when the salesperson was told that their customer waits, and when the visit can be handed to the next person up if they do not come: two minutes later.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-showroom-walk-in-here-told.jpg">
+            <img src="../images/mockups/thumbs/crm-showroom-walk-in-here-told.jpg" alt="The Log a walk-in dialog saying Riley Example was told at 10:00 AM and You can hand the customer to the next person up at 10:02 AM." width="640" height="494" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-showroom-walk-in-here-hand-over">
+          <div class="screen-text">
+            <h3>Handing the customer to the next person up</h3>
+            <p>When two minutes have passed, the visit can be handed on. The dialog names who is next up, that person is given the visit, and the change is noted in the customer&#x27;s history.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-showroom-walk-in-here-hand-over.jpg">
+            <img src="../images/mockups/thumbs/crm-showroom-walk-in-here-hand-over.jpg" alt="The Log a walk-in dialog two minutes after Riley Example was told: next up is Morgan Example, and Hand to the next person up is offered beside Take this customer myself." width="640" height="494" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-showroom-walk-in-here-nobody">
+          <div class="screen-text">
+            <h3>An open visit with no salesperson</h3>
+            <p>When nobody has the customer there is nobody to tell, so the visit can be handed to the next person up or taken at once.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-showroom-walk-in-here-nobody.jpg">
+            <img src="../images/mockups/thumbs/crm-showroom-walk-in-here-nobody.jpg" alt="The Log a walk-in dialog saying This customer has an open visit since 9:05 AM, with Hand to the next person up, Take this customer myself and Show the visit." width="640" height="494" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="crm-showroom-walk-in-came-back">
+          <div class="screen-text">
+            <h3>A customer who came back on another day</h3>
+            <p>A return is always logged as a visit of its own, so the customer has a history of visits. If nobody ended their visit of an earlier day, it is ended now, and the page says so.</p>
+          </div>
+          <a class="screen-shot" href="../images/mockups/crm-showroom-walk-in-came-back.jpg">
+            <img src="../images/mockups/thumbs/crm-showroom-walk-in-came-back.jpg" alt="The Showroom page with a note saying Walk-in logged for Morgan Example. Their visit of 17 Dec 2026 was still open and has been ended. Jordan Sample is in the showroom now since 10:00 AM." width="640" height="494" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="crm-showroom-customer-log-visit">
@@ -163,7 +208,7 @@
         <article class="screen" id="crm-showroom-customer-here">
           <div class="screen-text">
             <h3>The customer is in the showroom</h3>
-            <p>While a customer has an open visit at the store, their page and their lead&#x27;s page say In the showroom now instead, with a link to the showroom. A customer found by search is checked against the showroom before a visit is logged. Somebody typed in as new cannot always be, so a second visit is still possible and is ended by hand.</p>
+            <p>While a customer has been in the store&#x27;s showroom since earlier today, their page and their lead&#x27;s page say In the showroom now instead, with a link to the showroom. A second visit is not logged for them. Only somebody typed in as new with no phone or email cannot be recognized; the dialog then warns when the name is the same as that of someone who is here.</p>
           </div>
           <a class="screen-shot" href="../images/mockups/crm-showroom-customer-here.jpg">
             <img src="../images/mockups/thumbs/crm-showroom-customer-here.jpg" alt="A demo customer&#x27;s History tab with an In the showroom now link at the top right, where Log a showroom visit is otherwise." width="640" height="880" loading="lazy" decoding="async">
