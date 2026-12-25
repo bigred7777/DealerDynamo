@@ -12312,7 +12312,7 @@ export interface operations {
                     "application/json": components["schemas"]["ShowroomHandOverResponse"];
                 };
             };
-            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            /** @description The request is not valid (problem type validation-failed, field messages in errors): to is neither next nor me; or it is me and the caller cannot take customers at the store any more (errors.to: You cannot take customers at this store.). Or the antiforgery token is missing or invalid. */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -955,6 +955,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      ("removeFromUpQueue", "404", ["not-found", "member"]), ("startShowroomVisit", "404", ["not-found"]),
                      ("startShowroomVisit", "409", ["no-salesperson-available", "customer-already-in-showroom", "conflict", "clientKey"]), ("endShowroomVisit", "409", ["visit-already-ended"]),
                      ("callShowroomVisitSalesperson", "409", ["visit-already-ended"]),
+                     ("handOverShowroomVisit", "400", ["validation-failed", "antiforgery", "You cannot take customers at this store."]),
                      ("handOverShowroomVisit", "409", ["no-salesperson-available", "conflict", "expectedSalespersonId"]),
                      ("getShowroomBoard", "409", ["no-time-zone"]), ("getUpQueue", "503", ["service-unavailable"]),
                      ("getOpenShowroomVisits", "503", ["service-unavailable"]),

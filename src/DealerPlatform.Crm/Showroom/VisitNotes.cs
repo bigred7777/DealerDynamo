@@ -22,7 +22,10 @@ public static partial class VisitNotes
     /// <summary>The <see cref="Activity.Outcome"/> of the note a handover leaves.</summary>
     public const string HandedOverOutcome = "visit_handed_over";
 
-    public static string Called(Guid actor, Guid salesperson) => $"{Token(actor)} asked {Token(salesperson)} to come back to the customer.";
+    public static string Called(Guid actor, Guid salesperson) => Token(actor) + CalledEnding(salesperson);
+
+    /// <summary>How the stored body of every call to <paramref name="salesperson"/> ends, whoever made it.</summary>
+    public static string CalledEnding(Guid salesperson) => $" asked {Token(salesperson)} to come back to the customer.";
 
     /// <param name="from">Null: the visit had no salesperson.</param>
     /// <param name="to">Who has the visit now.</param>

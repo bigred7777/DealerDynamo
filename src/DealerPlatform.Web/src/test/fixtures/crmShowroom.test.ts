@@ -401,6 +401,15 @@ describe("the showroom fixture: calling and handing over", () => {
     expect(fake.state.showroom.calls.map((c) => c.salespersonId)).toEqual([p.riley, p.riley]);
   });
 
+  it("A_call_after_a_handover_is_sent_to_the_new_salesperson", async () => {
+    const fake = startWith();
+    expect((await call()).data).toEqual({ called: true });
+    expect((await handOver("next")).data).toEqual({ salespersonId: p.morgan });
+    expect((await call()).data).toEqual({ called: true });
+    expect((await call()).data).toEqual({ called: false });
+    expect(fake.state.showroom.calls.map((c) => c.salespersonId)).toEqual([p.riley, p.morgan]);
+  });
+
   it("A_call_with_no_salesperson_or_by_the_visit_s_own_is_not_sent_and_an_ended_visit_is_409", async () => {
     startWith({ salespersonId: null, salespersonName: null });
     expect((await call()).data).toEqual({ called: false });

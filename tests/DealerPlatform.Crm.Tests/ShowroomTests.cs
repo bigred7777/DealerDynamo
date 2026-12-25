@@ -1783,6 +1783,27 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Single(await NotesAsync(tenantId));
     }
 
+    /// <summary>Task 3 review, m2: "not sent" says that the person who has the visit now was told within the minute, not somebody before them.</summary>
+    [Fact]
+    public async Task A_call_after_a_handover_tells_the_new_salesperson_at_once()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var first = await RepAsync(tenantId, Sales, a);
+        var second = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (second, UpQueueStatus.Available));
+        var visit = (await WalkInOkAsync(user, a, salespersonId: first)).VisitId;
+        Assert.True(await CalledAsync(user, visit));
+        _api.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(second, await HandedToAsync(user, visit, "next", first));
+
+        Assert.True(await CalledAsync(user, visit));
+
+        Assert.Equal([first, second], (await OutboxAsync(tenantId, CalledKey)).Select(e => e.GetProperty("salespersonId").GetGuid()));
+        _api.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(await CalledAsync(user, visit));
+        Assert.Equal(2, (await OutboxAsync(tenantId, CalledKey)).Count);
+    }
+
     [Fact]
     public async Task A_call_for_a_visit_with_no_salesperson_or_an_ended_visit_sends_nothing()
     {
@@ -1952,6 +1973,65 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal([HandedOverKey], await EventsAsync(tenantId));
         Assert.Equal(JsonValueKind.Null, Assert.Single(await OutboxAsync(tenantId, HandedOverKey)).GetProperty("fromUserId").ValueKind);
         Assert.Equal($"The visit was handed to {{user:{user.UserId}}}.", Assert.Single(await NotesAsync(tenantId)).Body);
+    }
+
+    /// <summary>Task 2 review, m3: the expected salesperson is judged on the locked visit, so of two presses at once one goes through.</summary>
+    [Fact]
+    public async Task Two_handovers_at_once_are_one()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var own = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        var other = await RepAsync(tenantId, Sales, a);
+        var visit = (await WalkInOkAsync(user, a, salespersonId: own)).VisitId;
+        await SeedQueueAsync(tenantId, a, (next, UpQueueStatus.Available), (other, UpQueueStatus.Available));
+
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = await SpidAsync(holder);
+        await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
+        var presses = Enumerable.Range(0, 2).Select(_ => HandOverAsync(user, visit, "next", own)).ToArray();
+        await BlockedByAsync(spid, presses);
+        await tx.CommitAsync();
+        var answers = (await Task.WhenAll(presses)).OrderBy(r => r.StatusCode).ToList();
+
+        Assert.Equal(next, (await JsonAsync(answers[0], HttpStatusCode.OK)).GetProperty("salespersonId").GetGuid());
+        await ProblemAsync(answers[1], HttpStatusCode.Conflict, Conflict);
+        Assert.Equal(next, (await VisitAsync(tenantId, visit)).SalespersonId);
+        Assert.Single(await OutboxAsync(tenantId, HandedOverKey));
+        Assert.Single(await NotesAsync(tenantId));
+        Assert.Equal([(other, 1, UpQueueStatus.Available), (next, 2, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+    }
+
+    /// <summary>The same for an end of the visit: whichever comes first, nobody is left with a customer who has gone.</summary>
+    [Fact]
+    public async Task A_handover_and_an_end_of_the_visit_at_once_take_turns()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var own = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (own, UpQueueStatus.Available), (next, UpQueueStatus.Available));
+        var visit = (await WalkInOkAsync(user, a, salespersonId: own)).VisitId;
+
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = await SpidAsync(holder);
+        await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
+        var handOver = HandOverAsync(user, visit, "next", own);
+        var depart = DepartAsync(user, visit);
+        await BlockedByAsync(spid, handOver, depart);
+        await tx.CommitAsync();
+
+        await JsonAsync(await depart, HttpStatusCode.OK);
+        var handedOver = (await handOver).StatusCode == HttpStatusCode.OK;
+        if (!handedOver)
+            await ProblemAsync(await handOver, HttpStatusCode.Conflict, Conflict); // it had ended
+        var ended = await VisitAsync(tenantId, visit);
+        Assert.NotNull(ended.DepartedAt);
+        Assert.Equal(handedOver ? next : own, ended.SalespersonId);
+        Assert.Equal(ended.SalespersonId, Assert.Single(await OutboxAsync(tenantId, "crm.showroom.visit_ended")).GetProperty("salespersonId").GetGuid());
+        Assert.Equal(handedOver ? 1 : 0, (await OutboxAsync(tenantId, HandedOverKey)).Count);
+        Assert.All(await QueueAsync(tenantId, a), q => Assert.Equal(UpQueueStatus.Available, q.Status));
     }
 
     /// <summary>

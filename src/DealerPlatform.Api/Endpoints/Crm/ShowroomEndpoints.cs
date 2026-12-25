@@ -130,6 +130,9 @@ public static class ShowroomEndpoints
             .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended). Nothing was sent.");
         showroom.MapPost("/visits/{id:guid}/handover", HandOverAsync).RequirePermission("lead.write")
             .Documented().WithName("handOverShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<HandOverResponse>()
+            .WithProblem(StatusCodes.Status400BadRequest,
+                "The request is not valid (problem type validation-failed, field messages in errors): to is neither next nor me; or it is me and the caller "
+                + "cannot take customers at the store any more (errors.to: You cannot take customers at this store.). Or the antiforgery token is missing or invalid.")
             .WithProblem(StatusCodes.Status409Conflict,
                 "Nobody else in the up queue is available and able to take customers (problem type no-salesperson-available); or the visit has ended, or "
                 + "its salesperson is not expectedSalespersonId (problem type conflict). Nothing changed.");

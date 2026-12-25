@@ -47,7 +47,7 @@ public sealed class ShowroomService(
     /// <summary>The outcome of a visit nobody ended, closed when the customer came back on a later store day. Nobody chose it, and it says so.</summary>
     public const string EndedByReturnOutcome = "Ended when the customer came back.";
 
-    /// <summary>A visit's salesperson is called at most once in this time.</summary>
+    /// <summary>The same salesperson is called to a visit at most once in this time.</summary>
     public static readonly TimeSpan CallInterval = TimeSpan.FromMinutes(1);
 
     private const string ClientKeyIndex = "IX_ShowroomVisit_ClientKey";
@@ -332,8 +332,8 @@ public sealed class ShowroomService(
     /// <summary>
     /// Asks the visit's salesperson to come back to the customer (CRM return visits Task 2, design 4.4): a note on the customer's timeline
     /// (<see cref="VisitNotes"/>) and <c>crm.showroom.visit_called</c>, which the realtime layer sends to them. The visit does not change.
-    /// <see cref="ShowroomResult.Called"/> is false, and nothing is written, when the visit was called for less than
-    /// <see cref="CallInterval"/> ago, has no salesperson, or is the caller's own. True says that they were sent a call, not that they saw it.
+    /// <see cref="ShowroomResult.Called"/> is false, and nothing is written, when its present salesperson was
+    /// called less than <see cref="CallInterval"/> ago, when it has none, or when it is the caller's own. True says that they were sent a call, not that they saw it.
     /// An ended visit is <see cref="ShowroomOutcome.VisitAlreadyEnded"/>; one outside <paramref name="allowedRooftops"/> is
     /// <see cref="ShowroomOutcome.NotFound"/>.
     /// </summary>
@@ -346,11 +346,14 @@ public sealed class ShowroomService(
             if (visit.SalespersonId is not { } salesperson || salesperson == actor)
                 return ShowroomResult.Ok;
 
-            // An activity has no visit id: this visit's calls are those about its opportunity since it began.
+            // An activity has no visit id: this visit's calls are those about its opportunity since it began. Only those to the person who has
+            // it now count: after a handover the new one has not been told.
             var now = time.GetUtcNow().UtcDateTime;
             var since = now - CallInterval;
+            var toThem = VisitNotes.CalledEnding(salesperson);
             if (await db.Set<Activity>().AnyAsync(a => a.CustomerId == visit.CustomerId && a.OpportunityId == visit.OpportunityId && a.UserId == null
-                    && a.Outcome == VisitNotes.CalledOutcome && a.OccurredAt > since && a.OccurredAt >= visit.ArrivedAt, token))
+                    && a.Outcome == VisitNotes.CalledOutcome && a.OccurredAt > since && a.OccurredAt >= visit.ArrivedAt
+                    && a.Body!.EndsWith(toThem), token))
                 return ShowroomResult.Ok;
 
             AddNote(visit, VisitNotes.CalledOutcome, VisitNotes.Called(actor, salesperson), now);

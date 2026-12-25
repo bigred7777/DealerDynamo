@@ -21,8 +21,8 @@ import { customer360, emailPoint, normalizeEmail, normalizePhone, phonePoint, ty
  * owner, the activities, and phone rules beyond ten digits.
  *
  * And return visits (CRM return visits design 4): a retry key answers the visit it logged; an open visit from an earlier store day is ended
- * when the customer comes back; one from today refuses (at a store with no time zone, one of any day); calling a visit's salesperson, at
- * most once a minute; and handing a visit to the next person up or to the caller. A refusal writes nothing.
+ * when the customer comes back; one from today refuses (at a store with no time zone, one of any day); calling a visit's salesperson, the
+ * same one at most once a minute; and handing a visit to the next person up or to the caller. A refusal writes nothing.
  */
 type Schemas = components["schemas"];
 type MeRooftop = Schemas["MeRooftop"];
@@ -491,7 +491,7 @@ export function showroomHandlers(
         const { id: visitId, departedAt, salespersonId } = found.visit;
         if (departedAt !== null) return problemResponse(409, "visit-already-ended", "The visit has already ended.");
         const now = Date.parse(state.clock);
-        const lately = state.calls.some((c) => same(c.visitId, visitId) && now - Date.parse(c.at) < 60_000);
+        const lately = state.calls.some((c) => same(c.visitId, visitId) && same(c.salespersonId, salespersonId) && now - Date.parse(c.at) < 60_000);
         if (salespersonId === null || same(salespersonId, options.userId()) || lately) return HttpResponse.json({ called: false });
         state.calls.push({ visitId, salespersonId, at: state.clock });
         return HttpResponse.json({ called: true });
