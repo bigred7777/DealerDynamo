@@ -17,12 +17,16 @@ export function placeIn(part: HTMLElement, element: Element): VisitPlace {
   };
 }
 
-/** The same visit's same control; else that of the row now in its place (or the last one); else the part's heading. */
+/**
+ * The same visit's same control; else its End visit (a handover's buttons go when the visit is one's own); else that control, or End visit, of
+ * the row now in its place (or the last one); else the part's heading.
+ */
 export function visitTarget(part: HTMLElement, { row, control }: VisitPlace): HTMLElement | null {
   const heading = part.querySelector<HTMLElement>("h2");
   if (row === undefined || control === undefined) return heading;
   const rows = rowsIn(part);
-  const inRow = (element: HTMLElement | undefined) => element?.querySelector<HTMLElement>(`[data-control="${control}"]`) ?? null;
+  const inRow = (element: HTMLElement | undefined) =>
+    element?.querySelector<HTMLElement>(`[data-control="${control}"]`) ?? element?.querySelector<HTMLElement>('[data-control="end"]') ?? null;
   return inRow(rows.find((r) => r.dataset["row"] === row.id)) ?? inRow(rows[row.index] ?? rows.at(-1)) ?? heading;
 }
 

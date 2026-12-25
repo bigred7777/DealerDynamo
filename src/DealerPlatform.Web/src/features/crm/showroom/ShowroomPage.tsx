@@ -110,8 +110,9 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
       />
       <div className={styles.visits}>
         <OpenVisits
-          storeId={storeId}
+          store={store}
           query={open}
+          queue={queue.data}
           now={now}
           partRef={openRef}
           onEnd={(visit, index) => {

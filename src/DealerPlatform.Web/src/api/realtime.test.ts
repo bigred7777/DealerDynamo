@@ -604,10 +604,37 @@ describe("createRealtime", () => {
       await realtime.stop();
     });
 
+    it("accepts a call for a visit's salesperson and both sides of a handover, with their ids only", async () => {
+      const { r, realtime, heard } = await connected();
+      const [visitId, salespersonId, actorUserId, fromUserId, toUserId] = [messageId, userId, leadId, customerId, userId];
+      const called = { visitId, rooftopId, salespersonId, actorUserId };
+      const handed = { visitId, rooftopId, fromUserId, toUserId, actorUserId };
+      r.last().receive("assigned", ["crm.showroom.visit_called", { ...called, customerName: "Jordan Sample" }]);
+      r.last().receive("notify", ["crm.showroom.visit_handed_over", { ...handed, note: "Jordan Sample" }]);
+      r.last().receive("assigned", ["crm.showroom.visit_handed_over", handed]);
+      r.last().receive("handedOver", ["crm.showroom.visit_handed_over", { visitId, rooftopId, toUserId, customerName: "Jordan Sample" }]);
+      expect(heard).toEqual([
+        { type: "crm.showroom.visit_called", personal: true, ...called },
+        { type: "crm.showroom.visit_handed_over", personal: false, ...handed },
+        { type: "crm.showroom.visit_handed_over", personal: true, ...handed },
+        { type: "crm.showroom.visit_handed_over", personal: true, handedAway: true, visitId, rooftopId, toUserId },
+      ]);
+      await realtime.stop();
+    });
+
+    it("takes nothing but a handover from handedOver", async () => {
+      const { r, realtime, heard } = await connected();
+      r.last().receive("handedOver", ["crm.showroom.visit_started", { visitId: messageId, rooftopId, salespersonId: userId }]);
+      r.last().receive("handedOver", ["crm.lead.assigned", { leadId, rooftopId, assignedUserId: userId }]);
+      expect(heard).toEqual([]);
+      await realtime.stop();
+    });
+
     it("a staff connection drops notify and assigned", async () => {
       const { r, realtime, heard } = await connected("staff");
       r.last().receive("notify", ["crm.lead.created", { leadId, rooftopId }]);
       r.last().receive("assigned", ["crm.lead.assigned", { leadId, rooftopId }]);
+      r.last().receive("handedOver", ["crm.showroom.visit_handed_over", { visitId: messageId, rooftopId, toUserId: userId }]);
       expect(heard).toEqual([]);
       await realtime.stop();
     });

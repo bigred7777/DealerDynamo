@@ -5,16 +5,17 @@ import { Banner, Button, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { formatStoreTime } from "../crmTime";
 import type { MeRooftop, UpQueueEntry } from "../crmTypes";
-import { crmWords } from "../crmWords";
 import styles from "./AlreadyHere.module.css";
 import { useCallSalesperson, useHandOver, type HandOver, type VisitChangeRefusal } from "./handOver";
 import { CALL_INTERVAL_MS, HAND_OVER_WAIT_MS } from "./showroomTiming";
 import { showroomWords } from "./showroomWords";
+import { refusalElsewhere, refusalWords } from "./visitChangeWords";
 import { useVisitCall, type VisitCall } from "./visitCalls";
 import { whoHasThem } from "./visitNames";
 import { nextUp, sameName } from "./walkInRules";
 
 const words = showroomWords.alreadyHere;
+const change = showroomWords.visitChange;
 const same = (a: string | null, b: string | null) => a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
 const minute = 60_000;
 
@@ -112,29 +113,10 @@ export function AlreadyHere(props: AlreadyHereProps) {
     me: visit !== undefined && !own && canTake && inQueue(me.userId)?.canTakeCustomers !== false,
   };
   const taker = queue && nextUp(queue.filter((m) => !same(m.userId, salespersonId)));
-  const nextLine = taker === undefined ? words.nobodyElse : showroomWords.queue.nextUp(taker.displayName);
+  const nextLine = taker === undefined ? change.nobodyElse : showroomWords.queue.nextUp(taker.displayName);
 
-  /** What a refusal says: `line` as it stands now (a list that could not be read may have been since). */
-  const refusalWords = (action: Action, who: string, refusal: VisitChangeRefusal): { title: string; line?: string | undefined } | undefined => {
-    const notDone = action === "tell" ? words.notTold(who) : words.notHandedOver;
-    const read = (since: number | undefined) => (since !== undefined && listReadAt <= since ? words.notRead : words.readAgain);
-    switch (refusal.kind) {
-      case "ignored":
-        return undefined;
-      case "changed":
-        return { title: words.changed, line: read(refusal.readSince) };
-      case "unclear":
-        return { title: action === "tell" ? words.unclearTold(who) : words.unclearHandOver, line: read(refusal.readSince) };
-      case "nobodyAvailable":
-        return { title: notDone, line: words.nobodyElse };
-      case "cannotTake":
-        return { title: notDone, line: words.cannotTake };
-      case "lostAccess":
-        return { title: crmWords.problems.forbidden };
-      case "notDone":
-        return { title: notDone, line: refusal.line };
-    }
-  };
+  /** Whom an action was to tell; undefined for a handover. */
+  const toldName = (action: Action, who: string) => (action === "tell" ? who : undefined);
 
   /** Runs one action for the visit on screen and says how it went. */
   const act = async (action: Action) => {
@@ -157,7 +139,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
     if (session !== currentSessionGeneration()) return;
     setRunning(undefined);
     onBusy(false);
-    const elsewhere = (text: string, bad = false) => toast.show(words.elsewhere(store.name, text), bad ? { tone: "bad" } : undefined);
+    const elsewhere = (text: string) => toast.show(change.elsewhere(store.name, text));
 
     if (outcome.kind === "called") {
       const answeredAt = clock().getTime();
@@ -166,7 +148,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
       return;
     }
     if (outcome.kind === "handedOver") {
-      const text = words.handedOver(visit.customerName ?? customerName, nameOf(outcome.salespersonId) ?? showroomWords.visits.nameUnavailable);
+      const text = change.handedOver(visit.customerName ?? customerName, nameOf(outcome.salespersonId) ?? showroomWords.visits.nameUnavailable);
       if (!onScreen.current) {
         elsewhere(text);
         return;
@@ -179,13 +161,13 @@ export function AlreadyHere(props: AlreadyHereProps) {
       setProblem({ action, visitId, name, refusal: outcome });
       return;
     }
-    const said = refusalWords(action, name, outcome);
-    if (said !== undefined) elsewhere(outcome.kind === "nobodyAvailable" || outcome.kind === "cannotTake" || outcome.kind === "notDone" ? `${said.title} ${said.line ?? ""}`.trim() : said.title, true);
+    const text = refusalElsewhere(outcome, toldName(action, name), store.name);
+    if (text !== undefined) toast.show(text, { tone: "bad" });
   };
 
   /** Another change at the store is under way, from before this was on screen: a press would be ignored. */
   const waiting = running === undefined && (calling.busy || handing.busy);
-  const said = visit !== undefined && problem !== undefined && same(problem.visitId, visit.visitId) ? refusalWords(problem.action, problem.name, problem.refusal) : undefined;
+  const said = visit !== undefined && problem !== undefined && same(problem.visitId, visit.visitId) ? refusalWords(problem.refusal, toldName(problem.action, problem.name), listReadAt) : undefined;
   // A list whose names cannot be read, or a customer with none, tells nobody anything.
   const matched = typed && visit?.customerName !== undefined && visit.customerName.trim() !== "" && !sameName(visit.customerName, customerName) ? visit.customerName : undefined;
   const time = (ms: number) => formatStoreTime(new Date(ms).toISOString(), zone);
@@ -230,12 +212,12 @@ export function AlreadyHere(props: AlreadyHereProps) {
           )}
           {can.next && (
             <Button variant={can.tell && told === undefined ? "secondary" : "primary"} aria-describedby={queue === undefined ? undefined : nextId} {...doing("next")} onClick={() => void act("next")}>
-              {words.next}
+              {change.next}
             </Button>
           )}
           {can.me && (
             <Button variant="secondary" {...doing("me")} onClick={() => void act("me")}>
-              {words.me}
+              {change.me}
             </Button>
           )}
           <Button

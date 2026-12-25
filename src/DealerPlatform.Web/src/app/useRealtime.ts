@@ -37,7 +37,7 @@ export function useRealtimeEvent<T extends ChatNudgeType>(type: T, handler: (pay
 }
 
 /**
- * Calls `handler` with each CRM nudge (`notify` and `assigned` from the dealership hub, ids only). As `useRealtimeEvent`: the latest
+ * Calls `handler` with each CRM nudge (from the dealership hub, ids only). As `useRealtimeEvent`: the latest
  * handler is called, and a new session's connection is subscribed afresh. Staff connections never deliver one.
  */
 export function useCrmNudge(handler: (nudge: CrmNudge) => void): void {

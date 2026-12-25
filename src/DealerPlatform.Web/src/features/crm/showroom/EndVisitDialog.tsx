@@ -68,6 +68,8 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
   const [everUnclear, setEverUnclear] = useState(false);
 
   const busy = saving || ending.busy;
+  /** As the list has it now, while it does: the visit can be handed to somebody else meanwhile. */
+  const shown = open.data?.visits.find((v) => same(v.id, visit.id)) ?? visit;
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
   const ended = !saving && (refusal?.kind === "alreadyEnded" || hasLeft(open.data, visit));
   const final = lost || ended;
@@ -170,7 +172,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
     >
       <form id={formId} className={styles.endForm} noValidate onSubmit={(event) => void submit(event)}>
         <p className={styles.line} dir="auto">
-          {words.who(customerOf(visit), salespersonOf(visit))}
+          {words.who(customerOf(shown), salespersonOf(shown))}
         </p>
         {/* Always present, so what happened to the visit is announced also when nobody pressed anything. */}
         <div role="status" className={styles.notice}>

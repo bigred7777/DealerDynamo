@@ -184,6 +184,25 @@ export const showroomWords = {
     unclearEarlier: "That is about an earlier try, before you changed the walk-in.",
     elsewhere,
   },
+  /** Telling a visit's salesperson and handing a visit over, in the walk-in dialog and in the open visits: the actions and how they went. */
+  visitChange: {
+    next: "Hand to the next person up",
+    me: "Take this customer myself",
+    of: (action: string, customer: string) => `${action}: ${customer}`,
+    handedOver: (customer: string | undefined, name: string) => `${customer ?? "A customer"}'s visit is now with ${name}.`,
+    notHandedOver: "The visit was not handed over.",
+    notTold: (name: string) => `${startWithCapital(name)} was not told.`,
+    unclearHandOver: "We could not tell whether the visit was handed over.",
+    unclearTold: (name: string) => `We could not tell whether ${name} was told.`,
+    changed: "The visit changed.",
+    readAgain: "The list was read again. Check who has the customer before you try again.",
+    notRead: "We could not read the list again. Check your connection before you try again.",
+    cannotTake: "You cannot take customers at this store.",
+    nobodyElse: "Nobody else is available to take the customer.",
+    /** In the list, which visit an outcome is about. */
+    about: (customer: string) => `This is about ${customer}.`,
+    elsewhere,
+  },
   /** The customer is in the showroom today, so the walk-in is not logged a second time (CRM return visits design 5.1). */
   alreadyHere: {
     /** A salesperson whose name cannot be read, where a sentence needs one. */
@@ -199,22 +218,8 @@ export const showroomWords = {
     /** The same, once that minute has passed: only the end of it is known. */
     toldBefore: (name: string, time: string) => `${startWithCapital(name)} was told just before ${time}.`,
     opensAt: (time: string) => `You can hand the customer to the next person up at ${time}.`,
-    next: "Hand to the next person up",
-    nobodyElse: "Nobody else is available to take the customer.",
-    me: "Take this customer myself",
     show: "Show the visit",
     /** One from before this dialog was opened. */
     underWay: "A change to a visit is still being saved.",
-    // How it went.
-    handedOver: (customer: string, name: string) => `${customer}'s visit is now with ${name}.`,
-    notHandedOver: "The visit was not handed over.",
-    notTold: (name: string) => `${startWithCapital(name)} was not told.`,
-    unclearHandOver: "We could not tell whether the visit was handed over.",
-    unclearTold: (name: string) => `We could not tell whether ${name} was told.`,
-    changed: "The visit changed.",
-    readAgain: "The list was read again. Check who has the customer before you try again.",
-    notRead: "We could not read the list again. Check your connection before you try again.",
-    cannotTake: "You cannot take customers at this store.",
-    elsewhere,
   },
 } as const;

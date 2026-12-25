@@ -2,10 +2,12 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
-import { crmStore, crmStoreIds, exampleStore } from "../../../test/fixtures/crm";
-import { maxOpenVisits, queueOf, showroomPeople as p, visitOf } from "../../../test/fixtures/crmShowroom";
+import { crmStore, crmStoreIds, exampleStore, managerCodes } from "../../../test/fixtures/crm";
+import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, type BoardVisit, type ShowroomState } from "../../../test/fixtures/crmShowroom";
+import { ReadMeAgain } from "../../../test/ReadMeAgain";
+import type { CrmAreaResult } from "../../../test/crmArea";
 import { appSettled } from "../../../test/settled";
-import { failure, floorShown, gets, here, hereHeading, left, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, rowOf, rowsOf, visitors } from "../../../test/crmShowroomPage";
+import { failure, floorShown, gets, here, hereHeading, left, meReads, movingClock, noAxeViolations, noZoneStore, openFloor, paths, returnToWindow, rowOf, rowsOf, storeId, visitors, writes } from "../../../test/crmShowroomPage";
 
 /** "In the showroom now" (CRM showroom design 5.2): every open visit at the store, whatever day it began. All people are made up. */
 const jordan = visitOf(1); // 9:25 AM
@@ -292,5 +294,219 @@ describe("Showroom: each part on its own", () => {
     await returnToWindow();
     await returnToWindow();
     expect(meReads(app)).toBe(before + 1);
+  });
+});
+
+// CRM return visits design 5.3.
+describe("In the showroom now: handing a visit over", () => {
+  const manager = crmStore({ ...exampleStore, permissions: managerCodes });
+  const next = "Hand to the next person up";
+  const mine = "Take this customer myself";
+  const own = visitOf(4, { salespersonId: p.me, salespersonName: "Dana Example" });
+  const listReadAgain = "The list was read again. Check who has the customer before you try again.";
+  const listNotRead = "We could not read the list again. Check your connection before you try again.";
+  const handOverPath = `/api/showroom/visits/${jordan.id}/handover`;
+  const button = (action: string, name = "Jordan Sample") => screen.getByRole("button", { name: `${action}: ${name}` });
+  const offered = (name = "Jordan Sample") =>
+    within(rowOf(here(), name))
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+  const press = (action: string, name?: string) => userEvent.setup().click(button(action, name));
+  const toast = (text: string) => screen.findAllByText(text);
+  const handovers = (app: CrmAreaResult) => writes(app).map((r) => r.body);
+
+  type Options = NonNullable<Parameters<typeof openFloor>[1]>;
+  async function open(visits: BoardVisit[] = [jordan, taylor], { showroom, ...options }: Options = {}) {
+    const app = openFloor(visits, { ...options, showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"], p.avery, p.me) }, ...showroom } });
+    await floorShown();
+    return app;
+  }
+  const fail = (app: CrmAreaResult, ...failing: ShowroomState["failing"]) => {
+    app.crm.state.showroom.failing = failing;
+  };
+
+  it("A_salesperson_may_take_a_colleague_s_customer_and_not_hand_on", async () => {
+    await open([jordan, own]);
+    expect(offered()).toEqual(["End visit", mine]);
+    // One's own visit is only ended.
+    expect(offered("Sam Placeholder")).toEqual(["End visit"]);
+    await noAxeViolations();
+  });
+
+  it("A_manager_may_do_both_but_not_with_their_own", async () => {
+    await open([jordan, own], { stores: [manager] });
+    expect(offered()).toEqual(["End visit", next, mine]);
+    expect(offered("Sam Placeholder")).toEqual(["End visit"]);
+    await noAxeViolations();
+  });
+
+  it("A_visit_with_no_salesperson_can_be_handed_on_and_taken", async () => {
+    const app = await open([visitOf(1, { salespersonId: null, salespersonName: null })], { stores: [manager] });
+    expect(offered()).toEqual(["End visit", next, mine]);
+    await press(next);
+    expect(await toast("Jordan Sample's visit is now with Avery Fictional.")).not.toHaveLength(0);
+    expect(handovers(app)).toEqual([{ to: "next", expectedSalespersonId: null }]);
+  });
+
+  it.each<[string, string[], string[]]>([
+    ["only_reads", ["lead.read", "customer.read"], []],
+    ["assigns_but_may_not_write", ["lead.read", "lead.assign"], []],
+  ])("Nothing_is_offered_to_someone_who_%s", async (_who, permissions, buttons) => {
+    await open([jordan], { stores: [crmStore({ ...exampleStore, permissions })] });
+    expect(within(rowOf(here(), "Jordan Sample")).queryAllByRole("button")).toEqual(buttons);
+  });
+
+  it("Someone_the_queue_says_cannot_take_customers_is_not_offered_them", async () => {
+    await open([jordan], { stores: [manager], showroom: { people: { [p.me]: { displayName: "Dana Example", canTakeCustomers: false }, [p.riley]: { displayName: "Riley Example", canTakeCustomers: true } } } });
+    expect(offered()).toEqual(["End visit", next]);
+  });
+
+  it("A_visit_from_an_earlier_day_can_only_be_ended", async () => {
+    await open([overnight, jordan], { stores: [manager] });
+    expect(offered("Drew Sample")).toEqual(["End visit"]);
+    expect(offered()).toEqual(["End visit", next, mine]);
+  });
+
+  it("At_a_store_with_no_time_zone_nobody_knows_the_day_and_both_stay", async () => {
+    await open([overnight], { stores: [crmStore({ ...noZoneStore, permissions: managerCodes })] });
+    expect(offered("Drew Sample")).toEqual(["End visit", next, mine]);
+  });
+
+  it("Handed_to_the_next_person_up_it_is_said_and_everything_is_read_again", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    const before = [paths.open, paths.board, paths.queue].map((path) => gets(app, path).length);
+    await press(next);
+    expect(await toast("Jordan Sample's visit is now with Avery Fictional.")).not.toHaveLength(0);
+    await appSettled();
+    expect(handovers(app)).toEqual([{ to: "next", expectedSalespersonId: p.riley }]);
+    expect(rowOf(here(), "Jordan Sample")).toHaveTextContent("With Avery Fictional");
+    expect([paths.open, paths.board, paths.queue].map((path) => gets(app, path).length)).toEqual(before.map((n) => n + 1));
+    expect(button(next)).toHaveFocus();
+    await noAxeViolations();
+  });
+
+  it("Taken_by_me_the_focus_goes_to_End_visit_of_the_same_row", async () => {
+    const app = await open();
+    await press(mine);
+    expect(await toast("Jordan Sample's visit is now with Dana Example.")).not.toHaveLength(0);
+    await appSettled();
+    expect(handovers(app)).toEqual([{ to: "me", expectedSalespersonId: p.riley }]);
+    expect(offered()).toEqual(["End visit"]);
+    expect(endButton("Jordan Sample")).toHaveFocus();
+  });
+
+  it("A_customer_with_no_name_is_a_customer", async () => {
+    await open([visitOf(1, { customerName: null })]);
+    await press(mine, "Customer with no name");
+    expect(await toast("A customer's visit is now with Dana Example.")).not.toHaveLength(0);
+  });
+
+  it("Until_the_list_was_read_again_nothing_can_be_pressed_and_one_is_sent", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    const [write, read] = [app.crm.hold("POST", handOverPath), app.crm.hold("GET", paths.open)];
+    const all = [button(next), button(mine), endButton("Jordan Sample"), button(next, "Taylor Mock"), button(mine, "Taylor Mock"), endButton("Taylor Mock")];
+    act(() => {
+      for (const one of [button(next), button(next), button(mine), button(next, "Taylor Mock")]) one.click();
+    });
+    await write.arrived;
+    for (const one of all) expect(one).toHaveAttribute("aria-disabled", "true");
+    write.release();
+    await read.arrived;
+    act(() => {
+      button(next).click();
+      endButton("Taylor Mock").click();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    read.release();
+    await appSettled();
+    await waitFor(() => {
+      expect(button(next)).not.toHaveAttribute("aria-disabled");
+    });
+    expect(handovers(app)).toHaveLength(1);
+  });
+
+  it("Somebody_was_faster_it_says_the_visit_changed_and_shows_who_has_it", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    app.crm.state.showroom.visits[storeId] = [{ ...jordan, salespersonId: p.morgan, salespersonName: "Morgan Example" }, taylor];
+    await press(next);
+    const said = within(here());
+    expect(await said.findByText("The visit changed.")).toBeInTheDocument();
+    expect(said.getByText("This is about Jordan Sample.")).toBeInTheDocument();
+    expect(said.getByText(listReadAgain)).toBeInTheDocument();
+    expect(rowOf(here(), "Jordan Sample")).toHaveTextContent("With Morgan Example");
+    expect(button(next)).toHaveFocus();
+    await noAxeViolations();
+    // The next press says whom it saw, and what was said goes.
+    await press(next);
+    expect(await toast("Jordan Sample's visit is now with Avery Fictional.")).not.toHaveLength(0);
+    expect(said.queryByText("The visit changed.")).not.toBeInTheDocument();
+  });
+
+  it("A_list_that_could_not_be_read_is_not_said_to_be_read", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    fail(app, failure("POST", "/handover", 409, "conflict"), failure("GET", "/open-visits", 503, "service-unavailable"));
+    await press(next);
+    expect(await screen.findByText(listNotRead)).toBeInTheDocument();
+    await returnToWindow();
+    expect(screen.getByText(listReadAgain)).toBeInTheDocument();
+    expect(screen.queryByText(listNotRead)).not.toBeInTheDocument();
+  });
+
+  it("Nobody_can_tell_whether_it_was_handed_over_and_the_list_shows_who_has_it", async () => {
+    const app = await open(undefined, { stores: [manager] });
+    fail(app, failure("POST", "/handover", 0, "", { afterCommit: true }));
+    await press(next);
+    expect(await screen.findByText("We could not tell whether the visit was handed over.")).toBeInTheDocument();
+    expect(screen.getByText(listReadAgain)).toBeInTheDocument();
+    expect(rowOf(here(), "Jordan Sample")).toHaveTextContent("With Avery Fictional");
+    expect(handovers(app)).toHaveLength(1);
+    await noAxeViolations();
+  });
+
+  it.each([
+    ["nobody_else", failure("POST", "/handover", 409, "no-salesperson-available"), "Nobody else is available to take the customer."],
+    ["cannot_take", failure("POST", "/handover", 400, "validation-failed", { errors: { to: "You cannot take customers at this store." } }), "You cannot take customers at this store."],
+    ["busy", failure("POST", "/handover", 503, "service-unavailable"), "DealerDynamo is busy. Try again in a minute."],
+  ])("Refused_%s_it_says_why", async (_what, failing, line) => {
+    const app = await open(undefined, { stores: [manager] });
+    fail(app, failing);
+    await press(next);
+    expect(await screen.findByText("The visit was not handed over.")).toBeInTheDocument();
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(button(next)).toHaveFocus();
+  });
+
+  it("A_lost_right_is_said_and_the_buttons_go", async () => {
+    const app = await open([jordan], { stores: [manager] });
+    app.setStores([crmStore({ ...exampleStore, permissions: ["lead.read", "customer.read"] })]);
+    await press(next);
+    expect(await screen.findByText("You no longer have access to this.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(rowOf(here(), "Jordan Sample")).queryAllByRole("button")).toEqual([]);
+    });
+    expect(hereHeading()).toHaveFocus();
+  });
+
+  it.each([
+    ["saved", [], "Example Motors: Jordan Sample's visit is now with Avery Fictional."],
+    ["unclear", [failure("POST", "/handover", 500, "server-error")], "Example Motors: We could not tell whether the visit was handed over."],
+    ["refused", [failure("POST", "/handover", 409, "no-salesperson-available")], "Example Motors: The visit was not handed over. Nobody else is available to take the customer."],
+  ])("When_the_page_has_gone_a_toast_says_it_was_%s", async (_what, failing, text) => {
+    const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
+    const app = await open(undefined, { stores: [manager], extra: <ReadMeAgain /> });
+    fail(app, ...failing);
+    const held = app.crm.hold("POST", handOverPath);
+    await press(next);
+    await held.arrived;
+    app.account.state.stores = [bay];
+    act(() => {
+      screen.getByText("Test: read who I am again").click();
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Jordan Sample")).not.toBeInTheDocument();
+    });
+    app.crm.state.stores = [manager, bay];
+    held.release();
+    expect(await toast(text)).not.toHaveLength(0);
   });
 });

@@ -27,7 +27,8 @@ export type VisitChangeRefusal =
 
 /** `byAnother`: nothing was sent, because they had been told less than a minute before. */
 export type CallOutcome = { kind: "called"; byAnother: boolean } | VisitChangeRefusal;
-export type HandOverOutcome = { kind: "handedOver"; salespersonId: string } | VisitChangeRefusal;
+/** `read`: settles once the open visits, asked for again, have answered or cannot be read. */
+export type HandOverOutcome = { kind: "handedOver"; salespersonId: string; read: Promise<unknown> } | VisitChangeRefusal;
 
 /** Which visit, to whom, and the salesperson the person saw on it (null: none). */
 export interface HandOver {
@@ -115,7 +116,7 @@ function useVisitChange(storeId: string) {
     return outcome;
   };
 
-  return { queryClient, mutationKey, openKey, busy, run, readOpen, readTheRest, readHistory, listed };
+  return { queryClient, mutationKey, busy, run, readOpen, readTheRest, readHistory, listed };
 }
 
 /**
@@ -161,7 +162,7 @@ export function useCallSalesperson(storeId: string) {
  * can follow the visit). Nothing is sent again by itself: sent twice, the second answer is that the visit changed.
  */
 export function useHandOver(storeId: string) {
-  const { queryClient, mutationKey, openKey, busy, run, readTheRest, readHistory, listed } = useVisitChange(storeId);
+  const { queryClient, mutationKey, busy, run, readOpen, readTheRest, readHistory, listed } = useVisitChange(storeId);
   const mutation = useAppMutation({
     mutationKey,
     gcTime: 0,
@@ -172,9 +173,10 @@ export function useHandOver(storeId: string) {
     },
     onSuccess: (_answer, { visitId }) => {
       const customerId = listed(visitId)?.customerId;
-      void queryClient.invalidateQueries({ queryKey: openKey });
       readTheRest();
       readHistory(customerId);
+      // Whoever has the visit now has not been told by anybody, even if they had it before.
+      queryClient.removeQueries({ queryKey: crmKeys.visitCalls(visitId) });
       for (const queryKey of [crmKeys.opportunityRecords(), ...(customerId === undefined ? [] : [crmKeys.customer(customerId)])]) void queryClient.invalidateQueries({ queryKey });
     },
   });
@@ -183,7 +185,7 @@ export function useHandOver(storeId: string) {
     run<HandOverOutcome>(async () => {
       try {
         const { salespersonId } = await mutation.mutateAsync(change);
-        return { kind: "handedOver", salespersonId };
+        return { kind: "handedOver", salespersonId, read: readOpen() };
       } finally {
         mutation.reset();
       }

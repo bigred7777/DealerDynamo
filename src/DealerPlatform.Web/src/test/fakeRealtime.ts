@@ -29,8 +29,8 @@ export interface FakeRealtime {
   pendingRetries(): number;
   /** The server sends `chat(type, payload)` on every live connection. */
   emit(type: string, payload: unknown): void;
-  /** The server sends a CRM event, `notify(type, payload)` or `assigned(type, payload)`, on every live connection. */
-  emitCrm(method: "notify" | "assigned", type: string, payload: unknown): void;
+  /** The server sends a CRM event, `notify(type, payload)`, `assigned(type, payload)` or `handedOver(type, payload)`, on every live connection. */
+  emitCrm(method: "notify" | "assigned" | "handedOver", type: string, payload: unknown): void;
   /** The server invokes `method(...args)` on every live connection (for malformed input). */
   emitRaw(method: string, ...args: unknown[]): void;
   /** The server closes every live connection; the next connects succeed (unless refused). */

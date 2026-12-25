@@ -6,12 +6,12 @@ import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
 import { fakeMe } from "../../../test/fakeAccount";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { crmId, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
-import { maxOpenVisits, visitOf } from "../../../test/fixtures/crmShowroom";
+import { maxOpenVisits, queueOf, showroomPeople, visitOf, type BoardVisit } from "../../../test/fixtures/crmShowroom";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { appSettled } from "../../../test/settled";
 import { crmKeys } from "../crmKeys";
 import type { CrmNudge } from "../../../api/realtime";
-import { liveKeysFor, liveToastRepeatMs, liveTwinDropMs } from "./useCrmLive";
+import { liveKeysFor, liveRepeatMs, liveToastRepeatMs, liveTwinDropMs } from "./useCrmLive";
 import type { MeRooftop } from "../crmTypes";
 
 const store = exampleStore.rooftopId;
@@ -90,6 +90,12 @@ describe("liveKeysFor", () => {
     { type: "crm.upqueue.changed", ids: {}, keys: [crmKeys.upQueue(store)] },
     { type: "crm.showroom.visit_started", ids: { visitId }, keys: [crmKeys.upQueue(store), crmKeys.openVisits(store), crmKeys.showroomBoards(store)] },
     { type: "crm.showroom.visit_ended", ids: { visitId }, keys: [crmKeys.upQueue(store), crmKeys.openVisits(store), crmKeys.showroomBoards(store)] },
+    { type: "crm.showroom.visit_called", ids: { visitId, salespersonId: colleague }, keys: [] },
+    {
+      type: "crm.showroom.visit_handed_over",
+      ids: { visitId, toUserId: colleague },
+      keys: [crmKeys.upQueue(store), crmKeys.openVisits(store), crmKeys.showroomBoards(store), crmKeys.opportunityRecords()],
+    },
   ] as const)("$type with $ids makes exactly its queries stale", ({ type, ids, keys }) => {
     expect(liveKeysFor(nudge(type, ids))).toEqual(keys);
   });
@@ -106,6 +112,9 @@ describe("liveKeysFor", () => {
     { type: "crm.appointment.changed", ids: { customerId } },
     { type: "crm.showroom.visit_started", ids: { salespersonId: colleague } },
     { type: "crm.showroom.visit_ended", ids: { salespersonId: colleague } },
+    { type: "crm.showroom.visit_called", ids: { salespersonId: colleague } },
+    { type: "crm.showroom.visit_handed_over", ids: { toUserId: colleague } },
+    { type: "crm.showroom.visit_handed_over", ids: { visitId } },
   ] as const)("$type without the id it needs ($ids only) is dropped", ({ type, ids }) => {
     expect(liveKeysFor(nudge(type, ids))).toBeUndefined();
   });
@@ -554,7 +563,7 @@ describe("You're up", () => {
   });
 
   describe("after a reconnect", () => {
-    const [first, second] = [visitOf(1, { id: visitId }), visitOf(2, { id: secondVisit })];
+    const [first, second] = [visitOf(1, { id: visitId, salespersonId: fakeMe.userId }), visitOf(2, { id: secondVisit, salespersonId: fakeMe.userId })];
     const reconnect = async () => {
       act(() => {
         fakeRealtime().drop();
@@ -741,5 +750,332 @@ describe("You're up", () => {
     const said = calls.flatMap((spy) => spy.mock.calls.flat().map((arg) => String(arg)));
     expect([document.body.textContent, ...app.locations, JSON.stringify(app.states), ...kept, ...said].filter((text) => /Jordan|5550100123/.test(text))).toEqual([]);
     expect(calls.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+});
+
+// CRM return visits design 4.4, 4.5 and the brief of its Task 4.
+describe("Called for, handed a visit, and a visit handed away", () => {
+  const youAreUp = "You're up: a customer is waiting in the showroom.";
+  const { morgan, riley } = showroomPeople;
+  const mine = visitOf(1, { id: visitId, salespersonId: fakeMe.userId, salespersonName: fakeMe.displayName });
+  const morgans = { ...mine, salespersonId: morgan, salespersonName: "Morgan Example" };
+  const emit = (method: "notify" | "assigned" | "handedOver", type: string, payload: object) => {
+    act(() => {
+      fakeRealtime().emitCrm(method, type, { visitId, rooftopId: store, ...payload });
+    });
+  };
+  const begin = () => {
+    emit("assigned", "crm.showroom.visit_started", { salespersonId: fakeMe.userId, actorUserId: colleague });
+  };
+  const call = (extra: object = {}) => {
+    emit("assigned", "crm.showroom.visit_called", { salespersonId: fakeMe.userId, actorUserId: colleague, ...extra });
+  };
+  const handToMe = (extra: object = {}) => {
+    const payload = { fromUserId: riley, toUserId: fakeMe.userId, actorUserId: colleague, ...extra };
+    emit("notify", "crm.showroom.visit_handed_over", payload);
+    emit("assigned", "crm.showroom.visit_handed_over", payload);
+  };
+  /** Everyone's copy, then mine, as the server sends them. */
+  const handAway = (toUserId: string = morgan, extra: object = {}) => {
+    emit("notify", "crm.showroom.visit_handed_over", { fromUserId: fakeMe.userId, toUserId, actorUserId: colleague, ...extra });
+    emit("handedOver", "crm.showroom.visit_handed_over", { toUserId, ...extra });
+  };
+  const end = () => {
+    emit("notify", "crm.showroom.visit_ended", { salespersonId: fakeMe.userId });
+  };
+  const close = () => {
+    act(() => {
+      screen.getByRole("button", { name: "Close" }).click();
+    });
+  };
+  const texts = async () => (await toastItems()).map((item) => item.querySelector("p")?.textContent);
+  const settle = async () => {
+    await advance(50);
+    await appSettled();
+  };
+  const noToast = async () => {
+    await settle();
+    expect(toasts()).not.toBeInTheDocument();
+  };
+  const handedTo = (name: string, customer = "Jordan Sample") => `${customer}'s visit was handed to ${name}.`;
+  async function open(visits: BoardVisit[] = [], ...given: Parameters<typeof openArea>) {
+    const app = await openArea(...given);
+    app.crm.state.showroom.visits[store] = visits;
+    return app;
+  }
+  const openReads = (app: CrmAreaResult) => app.crm.showroomRequests.filter((r) => r.path === `/api/showroom/${store}/open-visits`).length;
+
+  beforeEach(() => {
+    clock.at = 0;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("a call", () => {
+    it("says You're up again after I closed it", async () => {
+      await open();
+      begin();
+      close();
+      expect(toasts()).not.toBeInTheDocument();
+      call();
+      expect(await texts()).toEqual([youAreUp]);
+      expect(screen.getByRole("link", { name: "Open the showroom" })).toHaveAttribute("href", "/crm/showroom");
+    });
+
+    it("beside one still showing there is one, announced anew", async () => {
+      await open();
+      begin();
+      const [first] = await toastItems();
+      call();
+      const [second, ...more] = await toastItems();
+      expect(more).toEqual([]);
+      expect(second).not.toBe(first);
+    });
+
+    it("sent twice is one call for half a minute, and the next one comes through", async () => {
+      await open([], undefined, movingNow);
+      call();
+      close();
+      clock.at = liveRepeatMs - 1;
+      call();
+      await noToast();
+      clock.at = liveRepeatMs;
+      call();
+      expect(await texts()).toEqual([youAreUp]);
+    });
+
+    it("comes for a visit I logged myself, and its start, late, does not say it twice", async () => {
+      await open();
+      emit("assigned", "crm.showroom.visit_started", { salespersonId: fakeMe.userId, actorUserId: fakeMe.userId });
+      await noToast();
+      call();
+      begin();
+      expect(await texts()).toEqual([youAreUp]);
+    });
+
+    it("says nothing for somebody else, from myself, at a store without lead.read, or once the visit has ended", async () => {
+      const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors", permissions: ["customer.read"] });
+      await open([], [exampleStore, bay]);
+      call({ salespersonId: colleague });
+      call({ actorUserId: fakeMe.userId });
+      call({ rooftopId: bay.rooftopId });
+      call({ rooftopId: otherStore });
+      end();
+      call();
+      await noToast();
+    });
+
+    it("reads nothing again: nothing on a screen changed", async () => {
+      const app = await open();
+      call();
+      await advance(16_000);
+      expect(app.crm.showroomRequests).toEqual([]);
+    });
+
+    it("goes when the visit ends", async () => {
+      await open();
+      call();
+      expect(await toastItems()).toHaveLength(1);
+      end();
+      expect(toasts()).not.toBeInTheDocument();
+    });
+  });
+
+  describe("a visit handed to me", () => {
+    it("says You're up", async () => {
+      await open();
+      handToMe();
+      expect(await texts()).toEqual([youAreUp]);
+      await appSettled();
+      expect(await axe(document.body)).toHaveNoViolations();
+    });
+
+    it("says nothing when I took it, or for the copy everyone gets", async () => {
+      await open();
+      emit("assigned", "crm.showroom.visit_handed_over", { fromUserId: riley, toUserId: fakeMe.userId, actorUserId: fakeMe.userId });
+      emit("notify", "crm.showroom.visit_handed_over", { fromUserId: riley, toUserId: fakeMe.userId, actorUserId: colleague });
+      await noToast();
+    });
+
+    it("sent twice is said once", async () => {
+      await open();
+      handToMe();
+      close();
+      handToMe();
+      await noToast();
+    });
+
+    it("handed away and back to me it is said again, and a late start of an ended one is not", async () => {
+      await open([mine]);
+      handToMe();
+      handAway();
+      await settle();
+      expect(toasts()).not.toBeInTheDocument();
+      handToMe({ fromUserId: morgan });
+      expect(await texts()).toEqual([youAreUp]);
+      end();
+      handToMe({ fromUserId: morgan });
+      begin();
+      await noToast();
+    });
+  });
+
+  describe("a visit handed away from me", () => {
+    it("says to whom, once, in a toast that goes by itself, and closes You're up", async () => {
+      await open([morgans]);
+      begin();
+      expect(await texts()).toEqual([youAreUp]);
+      handAway();
+      handAway();
+      await settle();
+      expect(await texts()).toEqual([handedTo("Morgan Example")]);
+      expect(screen.queryByRole("link", { name: "Open the showroom" })).not.toBeInTheDocument();
+      expect(await axe(document.body)).toHaveNoViolations();
+      await advance(7000);
+      expect(toasts()).not.toBeInTheDocument();
+    });
+
+    it("closes You're up also when I handed it on in another tab", async () => {
+      await open([morgans]);
+      begin();
+      expect(await toastItems()).toHaveLength(1);
+      emit("notify", "crm.showroom.visit_handed_over", { fromUserId: fakeMe.userId, toUserId: morgan, actorUserId: fakeMe.userId });
+      await noToast();
+    });
+
+    it("a start that comes after it calls nobody", async () => {
+      await open([morgans]);
+      handAway();
+      begin();
+      await settle();
+      expect(await texts()).toEqual([handedTo("Morgan Example")]);
+    });
+
+    it.each<[string, BoardVisit[], string]>([
+      ["the customer has no name", [{ ...morgans, customerName: null }], handedTo("Morgan Example", "A customer")],
+      ["the new salesperson's name cannot be read", [{ ...morgans, salespersonName: null }], handedTo("somebody else")],
+      ["it was handed on again", [{ ...morgans, salespersonId: riley, salespersonName: "Riley Example" }], handedTo("somebody else")],
+      ["the visit is not listed", [], handedTo("somebody else", "A customer")],
+    ])("when %s it says what it can", async (_why, visits, text) => {
+      await open(visits);
+      handAway();
+      await settle();
+      expect(await texts()).toEqual([text]);
+    });
+
+    it("uses what the page has when the list cannot be read", async () => {
+      const app = renderCrmArea("/crm/showroom", { crm: { showroom: { visits: { [store]: [mine] }, queues: { [store]: queueOf(morgan) } } } });
+      await screen.findByText("Next up: Morgan Example");
+      await waitFor(() => {
+        expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+      });
+      await appSettled();
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status: 503, slug: "service-unavailable", times: 9 }];
+      handAway();
+      await settle();
+      expect(await texts()).toEqual([handedTo("Morgan Example")]);
+    });
+
+    it("says nothing when it is mine again by then", async () => {
+      await open([mine]);
+      handAway();
+      await noToast();
+    });
+
+    it.each([403, 404])("says nothing when the store answers %i", async (status) => {
+      const app = await open([morgans]);
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status, slug: status === 403 ? "forbidden" : "not-found", times: 9 }];
+      handAway();
+      await noToast();
+    });
+
+    it("says nothing and reads nothing for a store that is not mine", async () => {
+      const app = await open([morgans]);
+      handAway(morgan, { rooftopId: otherStore });
+      await noToast();
+      expect(app.crm.showroomRequests).toEqual([]);
+    });
+
+    it("says nothing when I lose the store during the read", async () => {
+      const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
+      const app = await open([morgans], [exampleStore, bay]);
+      const held = app.crm.hold("GET", `/api/showroom/${store}/open-visits`);
+      handAway();
+      await held.arrived;
+      app.account.state.stores = [bay];
+      act(() => {
+        screen.getByText("Test: read who I am again").click();
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("combobox", { name: "Store" })).not.toBeInTheDocument();
+      });
+      held.release();
+      await noToast();
+    });
+
+    it("says nothing once I have left the CRM area", async () => {
+      const app = await open([morgans]);
+      const held = app.crm.hold("GET", `/api/showroom/${store}/open-visits`);
+      handAway();
+      await held.arrived;
+      act(() => {
+        within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: /^Chat/ }).click();
+      });
+      await waitFor(() => {
+        expect(app.location()).toBe("/chat");
+      });
+      held.release();
+      await noToast();
+    });
+
+    it("reads the lists once for both copies", async () => {
+      const app = renderCrmArea("/crm/showroom", { crm: { showroom: { visits: { [store]: [morgans] } } } });
+      await screen.findByRole("heading", { level: 1, name: "Showroom" });
+      await waitFor(() => {
+        expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+      });
+      await appSettled();
+      expect(openReads(app)).toBe(1);
+      emit("handedOver", "crm.showroom.visit_handed_over", { toUserId: morgan });
+      emit("notify", "crm.showroom.visit_handed_over", { fromUserId: fakeMe.userId, toUserId: morgan, actorUserId: colleague });
+      await advance(16_000);
+      expect(openReads(app)).toBe(2);
+    });
+
+    it("no name reaches the address, storage or the console", async () => {
+      const spies = (["log", "info", "warn", "error", "debug"] as const).map((name) => vi.spyOn(console, name));
+      const app = await open([morgans]);
+      handAway();
+      await settle();
+      expect(await texts()).toEqual([handedTo("Morgan Example")]);
+      const kept = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.getItem(sessionStorage.key(index) ?? "") ?? "");
+      expect([...app.locations, JSON.stringify(app.states), ...kept].filter((text) => /Jordan|Morgan/.test(text))).toEqual([]);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    });
+  });
+
+  it("after a reconnect You're up goes when somebody else has the visit", async () => {
+    await open([morgans]);
+    begin();
+    expect(await toastItems()).toHaveLength(1);
+    act(() => {
+      fakeRealtime().drop();
+    });
+    act(() => {
+      fakeRealtime().restore();
+      fakeRealtime().retryNow();
+    });
+    await advance(1000);
+    await noToast();
+  });
+
+  it("a handover forgets when the visit's salespeople were told", async () => {
+    const app = await open([morgans]);
+    const key = crmKeys.visitCall(visitId, riley);
+    app.queryClient.setQueryData(key, { first: 1, last: 1, byAnother: false });
+    emit("notify", "crm.showroom.visit_handed_over", { fromUserId: riley, toUserId: morgan, actorUserId: colleague });
+    expect(app.queryClient.getQueryData(key)).toBeUndefined();
   });
 });

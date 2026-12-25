@@ -24,6 +24,8 @@ export const crmKeys = {
   upQueue: (storeId: string) => [...root, "upQueue", id(storeId)] as const,
   openVisits: (storeId: string) => [...root, "openVisits", id(storeId)] as const,
   /** When this page told a visit's salesperson that the customer waits (nothing the server answers). */
+  /** Every call about one visit, whoever was told. */
+  visitCalls: (visitId: string) => [...root, "visitCall", id(visitId)] as const,
   visitCall: (visitId: string, salespersonId: string) => [...root, "visitCall", id(visitId), id(salespersonId)] as const,
   showroomBoard: (storeId: string, day: string) => [...root, "showroomBoard", id(storeId), day] as const,
   /** Every day of a store's visits: a visit left open overnight is on an earlier day's list, so ending one can change any of them. */
