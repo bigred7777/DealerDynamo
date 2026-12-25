@@ -50,7 +50,7 @@ zone, as on the showroom board.
 All inside the existing walk-in transaction, after the store's queue lock and the customer row lock, before any write. Lock order unchanged.
 
 ### 4.1 Retry key
-- `POST .../showroom-visits` accepts an optional `clientKey` (a GUID the browser makes once per try of the dialog).
+- `POST /api/showroom/visits` accepts an optional `clientKey` (a GUID the browser makes once per try of the dialog).
 - New column `crm.ShowroomVisit.ClientKey uniqueidentifier NULL` and a filtered unique index `(TenantId, ClientKey) WHERE ClientKey IS NOT NULL`.
 - Looked up first. Found at the same store (and the same customer, when one was named): answer the first visit again, 201 with
   `replayed: true`, no write, no event. Found at another store or for another customer: 409 `conflict`.
@@ -70,20 +70,21 @@ All inside the existing walk-in transaction, after the store's queue lock and th
 - Visits that are already double today are left as they are; each can still be ended.
 
 ### 4.4 Call the salesperson
-- `POST /api/showroom/{rooftop}/visits/{visitId}/call` (permission: the same as logging a walk-in). Raises the personal "You're up" notice
+- `POST /api/showroom/visits/{visitId}/call`, beside the existing `/visits/{id}/depart` (the visit's own store is judged; permission: the same as logging a walk-in). Raises the personal "You're up" notice
   for the visit's salesperson, with the visit's link. No change to the visit.
 - At most one call per visit per minute; a second within the minute answers 200 without sending.
 - Recorded as an activity on the customer ("{who} asked {salesperson} to come back to the customer.").
 
 ### 4.5 Hand over
-- `POST /api/showroom/{rooftop}/visits/{visitId}/handover` with `{ to: "next" | "me" }` and the visit's row version.
+- `POST /api/showroom/visits/{visitId}/handover` with `{ to: "next" | "me", expectedSalespersonId }`: the salesperson the caller saw on
+  the visit (or null), as the queue's move names its neighbour.
 - `"next"`: permission as for logging a walk-in. The visit goes to the next salesperson up who can take customers at the store, exactly as
   a walk-in would choose; that person takes the turn and is told "You're up". Nobody available: 409 `no-salesperson-available`, no change.
 - `"me"`: only for a caller who is a salesperson able to take customers at this store (the queue's own eligibility rule). The visit becomes
   theirs; their queue status becomes with a customer; no turn is taken from anyone else.
 - In both, the earlier salesperson's queue status is put right, they are told ("{customer}'s visit was handed to {name}."), and the handover
   is recorded as an activity on the customer. A manager (`lead.assign`) may hand over at any time from the open-visits list.
-- Stale row version: 409 `conflict`, as elsewhere.
+- The visit has another salesperson than the one expected, or has ended: 409 `conflict`, no change.
 
 ### 4.6 Schema and rollout
 - One additive migration: the column and its index. No backfill. Azure SQL Database-compatible; applied migrations and frozen Sql files
@@ -125,7 +126,7 @@ or changed state.
 
 ## 6. Tests
 - Server: each rule of section 4, including two walk-ins at once for one customer, a replay, a replay at another store, the earlier-day
-  close at the store's midnight in two time zones, a handover with nobody available, `"me"` by someone who may not, stale row version.
+  close at the store's midnight in two time zones, a handover with nobody available, `"me"` by someone who may not, a salesperson other than the one expected.
 - Web: each state of 5.1 to 5.4 with the fake server made to follow section 4; accessibility checks per state.
 - End to end: a second walk-in for a customer who is here (stopped; told; handed over), a return on a later day, a retried save.
 
