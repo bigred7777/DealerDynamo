@@ -340,7 +340,8 @@ a public repository may hold) beside the review of Task 10. It found nothing Cri
   fail;
 - the guides, the website and this section say plainly what is lost or not prevented.
 
-What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or decides what they leave open:
+What stays is in 12.4 to 12.7. **Return visits** (25 Dec 2026, `2026-12-25-crm-return-visits-design.md`, its section 9) changed part of what follows; 12.1,
+12.2, 12.3, 12.5, 12.6 and 12.7 say where. Where the build differs from sections 3 to 9, or decides what they leave open:
 
 ### 12.1 Server (section 6)
 
@@ -351,8 +352,9 @@ What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or 
 - **One schema change, though the plan expected none.** `IX_ShowroomVisit_Open`, a filtered index on
   `crm.ShowroomVisit (TenantId, RooftopId, ArrivedAt)` for visits that have not ended, in its own migration. The open visits are read by
   every open Showroom page at every visit event; without the index each read would go through all the dealership's visits. It is
-  additive and can be dropped. It is built offline, so apply it at a quiet hour on a large database. Its migration comes after the last step of
-  people data encryption, so a migrator run that holds that step back holds this index back too; answers are right without it, only slower.
+  additive. It is built offline, so apply it at a quiet hour on a large database. Its migration comes after the last step of
+  people data encryption, so a migrator run that holds that step back holds this index back too. Since return visits the two reads of a store's open visits name the
+  index in a hint: it is required, and must not be dropped or renamed.
 - **The dealership is named in the showroom queries** as well as checked by row-level security. The open-visits query needs this to use its
   index (seen on SQL Server 2022); in the day's board and in the check for a person's open visit it changed nothing that was seen.
 - **6.3, no time zone.** The board answers 409 `no-time-zone` when the store's zone is missing or not a known one.
@@ -365,6 +367,10 @@ What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or 
   reads again. The older whole-order `reorderUpQueue` is documented and no screen calls it.
 
 ### 12.2 Screens (sections 5 and 7)
+
+**Replaced by return visits:** under "Logging a walk-in", the read before every save, the remembered unclear tries with their ticks, and the typed
+customer who is logged a second time; under "Customer and lead pages", the check before every save; under "You're up", that it is raised once
+for each visit (a call or a handover raises it again), and that no toast names a customer (the one to a visit's earlier salesperson does).
 
 **The page and the queue**
 
@@ -435,6 +441,8 @@ What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or 
 
 ### 12.3 End-to-end test (section 9)
 
+Return visits added four tests to `crm-showroom.spec.ts` (15 now); what follows is the state before them.
+
 `e2e/crm-showroom.spec.ts` (11 tests, serial, one test dealer) runs against the local stack. The dealer's administrator invites a sales
 manager and two salespeople, who each sign in once. Both salespeople join; the manager moves the second one up by keyboard; the manager logs a
 walk-in for a new customer with nobody named. That salesperson's open page says "You're up" and stays; nobody else's does, and the personal
@@ -483,12 +491,9 @@ keys on the choices, and where the focus goes after each save.
 
 ### 12.5 Known gaps left on the server
 
-- **No rule against a second open visit** for one customer at one store: the server accepts it. The screen prevents it for a customer found by
-  search when the open visits can be read and theirs is among the 200 newest; otherwise, or when two people log at the same moment, or for a
-  customer typed as new who is one already, there are two.
-- **No idempotency key on logging a walk-in**, like the other CRM writes: a second press while the server still works on the first can log
-  the visit twice.
-- **Visits** have no version, and cannot be changed, deleted or reopened. The outcome is free text, so it cannot be reported on.
+- ~~No rule against a second open visit for one customer at one store.~~ Closed by return visits: one open visit from today at most.
+- ~~No idempotency key on logging a walk-in.~~ Closed by return visits: a retry with the same key answers the first visit.
+- **Visits** have no version, and cannot be changed (but for their salesperson, since return visits), deleted or reopened. The outcome is free text, so it cannot be reported on.
 - **The day's list is by arrival day** (12.2).
 - **The history shows "Showroom visit (BeBack)."**, the code's word instead of "Be-back": the server writes that text when the visit is logged,
   so a change would leave older entries as they are.
@@ -499,16 +504,13 @@ keys on the choices, and where the focus goes after each save.
   see, and the web drops them (known from project 1).
 - **The dashboard** still answers a bare 500 at a store with no time zone, and its show rate does not know about walk-ins: an appointment is
   marked as showed by hand.
-- **Tests:** the test that pins the open-visits plan is tied to the SQL Server image the tests use; a new image could fail it with no fault in
-  the product.
+- ~~Tests: the test that pins the open-visits plan is tied to the SQL Server image.~~ The plan is forced by a hint since return visits.
 - The operations' problem texts say "rooftop", as every older CRM operation does; no screen shows them.
 
 ### 12.6 Waiting for the owner
 
-- **Two small server rules, recommended before dealers use the page.** Refuse a second open visit for the same customer at the same store,
-  and accept a key made by the browser with each walk-in, so that a retry returns the first visit. Reviews of four tasks in a row found new
-  ways around the screen's own checks. The two rules would close every path in 12.7 but one, and let most of the page's memory of unclear
-  tries go. The one left: the same person typed as new, with no phone or email, by a second greeter; no server rule can know them.
+- ~~Two small server rules, recommended before dealers use the page.~~ Decided on 25 Dec 2026 and built (return visits). The case no server
+  rule can know stays: the same person typed as new, with no email or phone that matches.
 - **Two buttons with nearly the same name.** The customer and lead pages carry "Log a visit" (a line in the history, from project 1) and "Log
   a showroom visit" (a real visit). The older dialog now says the difference. Rename it (for example "Add a past visit"), remove it, or leave
   it?
@@ -522,29 +524,16 @@ keys on the choices, and where the focus goes after each save.
 
 ### 12.7 Known gaps left in the web app and its tests
 
-**A walk-in can still be logged twice** in these ways. In the first three the toast says so afterwards ("They already had an open visit: end
-one of the two."), when the open visits could be read:
-
-- after an unclear try for a customer **chosen** by search, the dialog is closed and the same person is typed as new under another name;
-- after an unclear try for a **typed** customer whom the server matched to one with another name, the greeter says of the next, unrelated
-  walk-in that it is not that visit's customer, and then types the first person again;
-- a customer typed as new is one who is in the showroom already;
-- a second press, or a second person, comes while the server still works on the first save;
-- unclear tries are not shared between the Showroom, a customer's page and a lead's page; the read before every save covers a chosen
-  customer only;
-- a customer found by search is in the showroom already, and the read before the first save fails: the save is sent;
-- a customer found by search has an open visit older than the 200 newest: the dialog says only that the newest were checked.
-
-The page's rules lean on two things the server does and no web test pins: a visit keeps the up type that was sent, and names its customer
-"First Last".
+~~A walk-in can still be logged twice, in seven ways.~~ Closed by the two server rules of return visits but for one: a person typed as new whom the
+server cannot match, by a second greeter, or by the same one who closed the dialog after an unclear try and started again. The dialog warns
+when the name is that of somebody who is here.
 
 **Other gaps**
 
 - **Queue changes do not say how they went once the person has left:** when another store or page is opened during a move, a removal or a
   change of one's own place, a refusal or an unclear outcome is not said. "... was removed from the queue." does not name the store. The queue
   is read again on return and shows what is true.
-- **Unclear tries and an unread list:** while the open visits cannot be read, a chosen customer cannot be logged because of an unclear try for
-  another chosen customer. Reloading the page is the way on.
+- ~~Unclear tries and an unread list.~~ Closed by return visits: nothing is remembered across walk-ins.
 - **Older dialogs:** a toast's link followed while a dialog of the daily-work screens is saving takes the dialog away, and a refusal or
   unclear outcome is then not said. A success still is.
 - **Toasts:** below 1024 px they lie over a dialog, whose buttons can be scrolled clear. While a dialog is open a toast's Close cannot be

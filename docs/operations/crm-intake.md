@@ -661,6 +661,16 @@ otherwise (never in CI by default).
       WHERE name = DB_NAME()` answers 1): plain reads on the send, callback and onboarding paths must not wait on rows another transaction
       holds, and chat's reads must not deadlock with its sends. The migrator does not switch it on.
 - [ ] **Showroom, Workers.** The Workers must run the build with the showroom's personal push before anyone gets "You're up".
+- [ ] **Showroom, return visits: people-encryption step (d) first.** Apply rollout step (d) of the [people data encryption
+      runbook](people-data-encryption.md) (section 5.4) before this build starts. Until then the migrator holds back every later migration
+      and still exits 0: it skips `ShowroomVisitClientKey`, and this build fails with "Invalid column name 'ClientKey'" on the Showroom's reads
+      and writes. Check that `ShowroomOpenVisitIndex` and `ShowroomVisitClientKey` are both applied.
+- [ ] **Showroom, return visits: the migration.** `ShowroomVisitClientKey` is additive, no backfill; building the filtered index reads the
+      table and blocks writes to it meanwhile: apply at a quiet hour on a large table.
+- [ ] **Showroom, the open-visit index is required.** The two reads of a store's open visits name `IX_ShowroomVisit_Open` in a hint and fail
+      without it: never drop, disable or rename it.
+- [ ] **Showroom, return visits: the Workers too.** The Workers must run the same build, or a salesperson who is called back or handed a visit is
+      never told.
 - [ ] **Showroom, no overlap.** Deploys do not overlap: an older API instance writes walk-in events without who logged them, so a salesperson
       who logs their own walk-in would be told "You're up".
 - [ ] **Kill switch off.** `Crm:Messaging:ForceLogging` unset or `false` (a warning is logged at startup when it is on outside Development).
