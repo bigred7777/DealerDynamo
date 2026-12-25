@@ -57,7 +57,7 @@ public static class CustomerMatcher
         ArgumentNullException.ThrowIfNull(input);
 
         // Rule 1. The email's candidates stay a query (a subquery below), never a materialised list: a placeholder address shared by
-        // thousands of customers (noemail@dealer.com) would otherwise pull every id into an IN list. Two ids tell "one" from "several".
+        // thousands of customers (noemail@example.com) would otherwise pull every id into an IN list. Two ids tell "one" from "several".
         IQueryable<Guid>? emailCandidates = null;
         var emailAmbiguous = false;
         if (input.Email is { } rawEmail && ContactPoints.NormalizeEmail(rawEmail) is { } email)
