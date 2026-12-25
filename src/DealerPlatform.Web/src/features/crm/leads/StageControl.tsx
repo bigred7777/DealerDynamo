@@ -8,6 +8,7 @@ import { Banner, Button, Field, Select, useToast } from "../../../ui";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { CustomerOpportunityView, OpportunityDetail } from "../crmTypes";
+import { useReadAgain } from "../readAgain";
 import { forwardStages, isOpenStage, type OpportunityStage } from "./leadTransitions";
 import { useMoveStage } from "./leadWrites";
 import { leadWords } from "./leadWords";
@@ -36,6 +37,7 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectRef = useRef<HTMLSelectElement>(null);
@@ -104,6 +106,11 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
           setRefusal({ title: error instanceof ApiError && error.status === 428 ? error.message : words.stale, line: words.staleAction, stale: true });
           return;
         }
+        if (isUnclearOutcome(error)) {
+          const answered = await again.record(crmKeys.opportunity(view.id));
+          setRefusal({ title: words.unclear.stage, line: answered ? words.unclear.opportunityNext : words.unclear.opportunityNotRead });
+          return;
+        }
         void queryClient.invalidateQueries({ queryKey: crmKeys.opportunity(view.id) });
         if (error instanceof ApiError && error.status === 409) {
           setChosen("");
@@ -111,7 +118,7 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
           return;
         }
         if (mayBeAccessChange(error)) void auth.refresh();
-        setRefusal(isUnclearOutcome(error) ? { title: words.unclear.stage, line: words.unclear.next } : { title: words.notSaved, line: crmErrorMessage(error) });
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error) });
       }
     });
 
@@ -160,7 +167,7 @@ export function StageControl({ view, detail, canMove, customerId }: StageControl
               ))}
             </Select>
           </Field>
-          <Button variant="secondary" busy={move.isPending} aria-disabled={detail === undefined ? true : undefined} onClick={submit}>
+          <Button variant="secondary" busy={move.isPending || again.reading} aria-disabled={detail === undefined ? true : undefined} onClick={submit}>
             {words.move}
           </Button>
         </div>

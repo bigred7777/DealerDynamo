@@ -15,6 +15,7 @@ import type { LeadDetail } from "../crmTypes";
 import { CustomerDetails } from "../customers/CustomerDetails";
 import { useCustomer, type CustomerRead } from "../customers/customerQueries";
 import { customerWords } from "../customers/customerWords";
+import { CustomerVisitAction } from "../showroom/CustomerVisitAction";
 import { HistoryPanel } from "../workspace/History";
 import { WorkPanel } from "../workspace/WorkPanel";
 import { Workspace } from "../workspace/Workspace";
@@ -141,11 +142,14 @@ function LeadRecordPage({ id }: { id: string }) {
         showZoneLine={false}
         className={styles.header}
         actions={
-          readsCustomers ? (
-            <Link to={paths.crm.customer(lead.customerId)} className={styles.customerLink}>
-              {words.openCustomer}
-            </Link>
-          ) : undefined
+          <>
+            {readsCustomers && (
+              <Link to={paths.crm.customer(lead.customerId)} className={styles.customerLink}>
+                {words.openCustomer}
+              </Link>
+            )}
+            <CustomerVisitAction store={store} customer={{ id: lead.customerId, name: lead.customerDisplayName ?? customerWords.noName }} />
+          </>
         }
       >
         <p className={styles.subline}>{words.atStore(storeName)}</p>
@@ -196,7 +200,7 @@ function LeadRecordPage({ id }: { id: string }) {
  * A lead's page (design 5.2 screen 3, `/crm/leads/:leadId`, admitted by `lead.read` at any store): the lead's own panel (status and its
  * moves, facts, who has it, its opportunity's stage) and the customer's workspace acting for the lead's store. Addressed by the lead's id
  * only; the document title is "Lead", never the customer's name. Everything is judged by the lead's own store, never by the store
- * selected in the menu (which stays as it was). A lead the server does not find for this person (404) shows the area's not-found page.
+ * selected in the menu, which changes only when the person follows the lead's customer to the showroom of that store. A lead the server does not find for this person (404) shows the area's not-found page.
  */
 export function LeadPage() {
   const { leadId } = useParams();

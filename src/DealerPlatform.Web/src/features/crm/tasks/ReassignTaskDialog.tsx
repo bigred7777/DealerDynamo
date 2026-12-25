@@ -10,6 +10,7 @@ import { crmKeys } from "../crmKeys";
 import { pickerPeople } from "../crmPeople";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { TaskItem } from "../crmTypes";
+import { useReadAgain } from "../readAgain";
 import { isConflict, readTask } from "../workspace/workQueries";
 import { useAssignTask } from "./assignTaskWrite";
 import { usePeopleAt, useTaskStores } from "./taskQueries";
@@ -54,6 +55,7 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const formId = useId();
   const pickerRef = useRef<HTMLSelectElement>(null);
   const [task, setTask] = useState(opened);
@@ -166,9 +168,8 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
           return;
         }
         if (isUnclearOutcome(error)) {
-          void queryClient.invalidateQueries({ queryKey: crmKeys.taskLists() });
           void queryClient.invalidateQueries({ queryKey: crmKeys.myDays() });
-          setRefusal({ title: words.unclear, line: words.unclearNext });
+          setRefusal({ title: words.unclear, line: (await again.lists(crmKeys.taskLists())) ? words.unclearNext : words.unclearNotRead });
           return;
         }
         if (mayBeAccessChange(error)) void auth.refresh();
@@ -177,7 +178,8 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
     });
   };
 
-  const busy = assign.isPending || reloading;
+  const saving = assign.isPending || again.reading;
+  const busy = saving || reloading;
   const final = refusal?.final === true;
   let field;
   if (linked && taskStores === undefined) {
@@ -220,7 +222,7 @@ export function ReassignTaskDialog({ task: opened, stores: given, onClose, retur
             <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
               {words.cancel}
             </Button>
-            <Button variant="primary" type="submit" form={formId} busy={assign.isPending}>
+            <Button variant="primary" type="submit" form={formId} busy={saving}>
               {words.save}
             </Button>
           </>

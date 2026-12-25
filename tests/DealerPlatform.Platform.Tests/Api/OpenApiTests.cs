@@ -568,7 +568,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
     }
 
     /// <summary>The route prefixes of the CRM API, documented or not.</summary>
-    private static readonly string[] CrmPrefixes = ["/api/leads", "/api/opportunities", "/api/customers", "/api/activities", "/api/tasks", "/api/appointments", "/api/crm"];
+    private static readonly string[] CrmPrefixes = ["/api/leads", "/api/opportunities", "/api/customers", "/api/activities", "/api/tasks", "/api/appointments", "/api/crm", "/api/showroom"];
 
     /// <summary>
     /// Every CRM operation the document describes, and nothing else under <see cref="CrmPrefixes"/>. A task that documents another CRM operation
@@ -614,6 +614,19 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         new("GET", "/api/crm/sending-templates", "listSendingTemplates", 200, "SendingTemplate[]", false, [], [404]),
         // CRM daily work Task 6: My day.
         new("GET", "/api/crm/my-day", "getMyDay", 200, "MyDay", false, [], [404]),
+        // CRM showroom Task 3: the up queue and the visits. 503 where the answer names people; the two visit writes name nobody.
+        new("GET", "/api/showroom/{rooftop}/up-queue", "getUpQueue", 200, "UpQueueEntry[]", false, [], [503]),
+        new("POST", "/api/showroom/{rooftop}/up-queue/join", "joinUpQueue", 200, "UpQueueEntry[]", false, [], [409, 503]),
+        new("POST", "/api/showroom/{rooftop}/up-queue/leave", "leaveUpQueue", 200, "UpQueueEntry[]", false, [], [409, 503]),
+        new("POST", "/api/showroom/{rooftop}/up-queue/away", "stepAwayFromUpQueue", 200, "UpQueueEntry[]", false, [], [409, 503]),
+        new("POST", "/api/showroom/{rooftop}/up-queue/back", "returnToUpQueue", 200, "UpQueueEntry[]", false, [], [409, 503]),
+        new("POST", "/api/showroom/{rooftop}/up-queue/reorder", "reorderUpQueue", 200, "UpQueueEntry[]", false, [], [503]),
+        new("POST", "/api/showroom/{rooftop}/up-queue/move", "moveInUpQueue", 200, "UpQueueEntry[]", false, [], [409, 503]),
+        new("DELETE", "/api/showroom/{rooftop}/up-queue/{userId}", "removeFromUpQueue", 200, "UpQueueEntry[]", false, [], [503]),
+        new("POST", "/api/showroom/visits", "startShowroomVisit", 201, "ShowroomStartVisitResponse", false, [], [404, 409]),
+        new("POST", "/api/showroom/visits/{id}/depart", "endShowroomVisit", 200, "ShowroomDepartResponse", false, [], [409]),
+        new("GET", "/api/showroom/{rooftop}/board", "getShowroomBoard", 200, "BoardVisit[]", false, [], [409, 503]),
+        new("GET", "/api/showroom/{rooftop}/open-visits", "getOpenShowroomVisits", 200, "OpenVisits", false, [], [503]),
     ];
 
     private static bool IsCrmPath(string path) => CrmPrefixes.Any(p => path == p || path.StartsWith(p + "/", StringComparison.Ordinal));
@@ -629,7 +642,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(CrmOperations.Select(o => o.Label).Order(StringComparer.Ordinal),
             crm.Select(o => $"{o.Method.ToUpperInvariant()} {o.Path} {o.Id}").Order(StringComparer.Ordinal));
 
-        // Task 1 review M1: every route marked Documented(), under any prefix, is one of these operations (a showroom, campaign or intake route
+        // Task 1 review M1: every route marked Documented(), under any prefix, is one of these operations (a campaign or intake route
         // marked by mistake fails here, not only in the snapshot diff).
         var marked = new List<string>();
         foreach (var endpoint in _api.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
@@ -725,6 +738,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      "LeadListItem", "LeadDetail", "TaskItem", "AppointmentItem", "Customer360", "CustomerListItem", "OpportunityDetail",
                      "TimelineItem", "CustomerVehicleView", "CrmDashboard", "AssignablePerson", "LeadSourceOption", "SendingTemplate",
                      "MyDay", "MyDayLead", "MyDayReply",
+                     "ShowroomStartVisitRequest", "ShowroomNewCustomerRequest", "ShowroomStartVisitResponse", "ShowroomDepartRequest",
+                     "ShowroomDepartResponse", "ShowroomReorderRequest", "ShowroomMoveRequest", "UpQueueEntry", "BoardVisit", "OpenVisits",
                      // A closed generic page is named by its item type, never prefixed.
                      "PagedResultOfLeadListItem", "PagedResultOfCustomerListItem", "PagedResultOfTaskItem", "PagedResultOfAppointmentItem",
                      "MyDayListOfMyDayLead", "MyDayListOfMyDayReply", "MyDayListOfTaskItem", "MyDayListOfAppointmentItem",
@@ -805,6 +820,11 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         // CRM daily work Task 6: My day.
         Assert.Equal(["Sales", "Service", "Parts", "Finance"], Values("MyDayLead", "type"));
         Assert.Equal(["Sms", "Email"], Values("MyDayReply", "channel"));
+        // CRM showroom Task 3.
+        Assert.Equal(["Available", "WithCustomer", "Away"], Values("UpQueueEntry", "status"));
+        Assert.Equal(["Fresh", "BeBack", "Appointment"], Values("BoardVisit", "upType"));
+        Assert.Equal(["Fresh", "BeBack", "Appointment", null], Values("ShowroomStartVisitRequest", "upType"));
+        Assert.Equal(["up", "down", null], Values("ShowroomMoveRequest", "direction"));
 
         // Every string member of the customer page's vehicle, deal and repair-order rows that carries a fixed set lists it.
         foreach (var (schema, member) in new[]
@@ -912,6 +932,42 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         Assert.Contains("newest open lead", schemas.GetProperty("MyDayReply").GetProperty("description").GetString()!, StringComparison.Ordinal);
         Assert.Equal(["items", "total"], schemas.GetProperty("MyDayListOfTaskItem").GetProperty("required").EnumerateArray()
             .Select(r => r.GetString()).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// CRM showroom Task 3: each refusal names its problem type (and what it means where <c>conflict</c> has several causes), the flags the
+    /// screens decide on are always there, and the two answers that need a word of explanation have one.
+    /// </summary>
+    [Fact]
+    public async Task Showroom_operations_document_their_refusals_and_flags()
+    {
+        var (_, root) = await DocumentAsync();
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+
+        foreach (var (id, status, words) in new (string, string, string[])[]
+                 {
+                     ("joinUpQueue", "409", ["conflict", "already in"]), ("leaveUpQueue", "409", ["conflict", "not in"]),
+                     ("stepAwayFromUpQueue", "409", ["conflict", "not in"]), ("returnToUpQueue", "409", ["conflict", "not in"]),
+                     ("moveInUpQueue", "409", ["conflict", "passingUserId", "nothing changed"]), ("moveInUpQueue", "404", ["not-found", "member"]),
+                     ("removeFromUpQueue", "404", ["not-found", "member"]), ("startShowroomVisit", "404", ["not-found"]),
+                     ("startShowroomVisit", "409", ["no-salesperson-available"]), ("endShowroomVisit", "409", ["visit-already-ended"]),
+                     ("getShowroomBoard", "409", ["no-time-zone"]), ("getUpQueue", "503", ["service-unavailable"]),
+                     ("getOpenShowroomVisits", "503", ["service-unavailable"]),
+                 })
+        {
+            var description = Op(root, id).Responses.Single(r => r.Status == status).Response.GetProperty("description").GetString()!;
+            foreach (var word in words)
+                Assert.True(description.Contains(word, StringComparison.Ordinal), $"{id} {status} does not say '{word}': {description}");
+        }
+
+        foreach (var (schema, member) in new[] { ("UpQueueEntry", "canTakeCustomers"), ("OpenVisits", "more"), ("ShowroomStartVisitResponse", "customerCreated") })
+        {
+            Assert.Equal("boolean", schemas.GetProperty(schema).GetProperty("properties").GetProperty(member).GetProperty("type").GetString());
+            Assert.Contains(member, schemas.GetProperty(schema).GetProperty("required").EnumerateArray().Select(r => r.GetString()));
+        }
+        Assert.Contains("canTakeCustomers", schemas.GetProperty("UpQueueEntry").GetProperty("description").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("200 newest", schemas.GetProperty("OpenVisits").GetProperty("description").GetString()!, StringComparison.Ordinal);
+        Assert.False(Op(root, "getShowroomBoard").Parameter("date", "query") is { } date && Required(date)); // default: today at the store
     }
 
     /// <summary>An object schema with no declared members that allows any member (the customer merge patch).</summary>

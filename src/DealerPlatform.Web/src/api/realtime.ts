@@ -46,7 +46,8 @@ export type ChatNudgeType = keyof ChatNudges;
 
 /**
  * The CRM events the dealership hub sends as `notify(type, payload)` to every user of the dealership and as `assigned(type, payload)`
- * to the person the event names (the lead's new salesperson, the owner of a customer's reply). Every other type is dropped.
+ * to the person the event names (the lead's new salesperson, the owner of a customer's reply, the salesperson of a showroom visit that
+ * started). Every other type is dropped.
  */
 export const crmNudgeTypes = [
   "crm.lead.created",
@@ -57,6 +58,9 @@ export const crmNudgeTypes = [
   "crm.message.received",
   "crm.appointment.scheduled",
   "crm.appointment.changed",
+  "crm.upqueue.changed",
+  "crm.showroom.visit_started",
+  "crm.showroom.visit_ended",
 ] as const;
 export type CrmNudgeType = (typeof crmNudgeTypes)[number];
 
@@ -66,7 +70,7 @@ export type CrmNudgeType = (typeof crmNudgeTypes)[number];
  */
 export interface CrmNudge {
   type: CrmNudgeType;
-  /** Came through `assigned`: the event names this person (the lead is now theirs, the reply is theirs to answer). */
+  /** Came through `assigned`: the event names this person (the lead is now theirs, the reply is theirs to answer, the visitor is theirs). */
   personal: boolean;
   rooftopId: string;
   leadId?: string;
@@ -74,14 +78,17 @@ export interface CrmNudge {
   opportunityId?: string;
   appointmentId?: string;
   messageId?: string;
-  /** The person who caused it, when one did (`crm.lead.assigned`): a person is not told of their own action as news. */
+  visitId?: string;
+  /** The salesperson of a showroom visit. */
+  salespersonId?: string;
+  /** The person who caused it, when one did (`crm.lead.assigned`, `crm.showroom.visit_started`): a person is not told of their own action as news. */
   actorUserId?: string;
   /** The person the event names (the lead's assignee, the reply's owner): tells two events about one record apart. */
   assignedUserId?: string;
 }
 
 /** The optional ids a CRM nudge may carry, copied only when each is a GUID. */
-const crmIdFields = ["leadId", "customerId", "opportunityId", "appointmentId", "messageId", "actorUserId", "assignedUserId"] as const;
+const crmIdFields = ["leadId", "customerId", "opportunityId", "appointmentId", "messageId", "visitId", "salespersonId", "actorUserId", "assignedUserId"] as const;
 
 /**
  * `connecting`: started, never connected yet. `connected`. `reconnecting`: the connection was lost, or an attempt failed, and a retry

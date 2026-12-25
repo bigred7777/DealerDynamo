@@ -1,0 +1,314 @@
+/* The Showroom page (CRM showroom Task 4). Tokens only. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.subline {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+/* The queue beside who is here at 1280 px; one above the other when there is no room. */
+.floor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-5);
+}
+
+.panel {
+  box-sizing: border-box;
+  flex: 1 1 24rem;
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+
+.line {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+/* Empty, a status region takes no gap; it stays in the accessibility tree, so filling it is announced. */
+.notice:empty {
+  position: absolute;
+}
+
+.members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.member {
+  display: grid;
+  grid-template-columns: var(--space-6) minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-3);
+  align-items: start;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-divider);
+  font-size: var(--font-size-md);
+}
+
+.place {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.name {
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.cannot {
+  font-size: var(--font-size-sm);
+}
+
+.memberActions {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.next {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.ownActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Who is here, over who has left. */
+.visits {
+  display: flex;
+  flex: 1 1 24rem;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.visits > .panel {
+  flex: 0 0 auto;
+}
+
+.headingRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.count {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+.visit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-divider);
+}
+
+.visitFacts {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.visitor {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.wrap,
+.outcome {
+  overflow-wrap: anywhere;
+}
+
+.outcome {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.dayField {
+  align-self: flex-start;
+}
+
+.endForm {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.outcomeField {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* The pressed quick choice says so beyond colour, as on the dashboard. */
+.quick [aria-pressed="true"] {
+  border-width: 2px;
+  border-color: var(--color-text);
+  font-weight: var(--font-weight-bold);
+}
+
+/* Log a walk-in. */
+.walkIn,
+.walkInForm {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.notices {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* What can be done about the notices, right under them. */
+.noticeControls {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+/* Empty, it takes no gap; it stays in the accessibility tree, so filling it is announced. */
+.notices:empty,
+.hint:empty {
+  position: absolute;
+}
+
+.maybe {
+  margin: 0;
+  padding-left: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.choices {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choicesLegend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-min-height);
+  font-size: var(--font-size-md);
+  cursor: pointer;
+}
+
+.radio input {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+.radio input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.radio:has(input[aria-disabled="true"]) {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.hint,
+.help {
+  margin: 0;
+  font-size: var(--font-size-md);
+}
+
+.help {
+  grid-column: 1 / -1;
+  color: var(--color-text-muted);
+}
+
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.chosenName {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.newPerson {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-3) var(--space-4);
+  align-items: start;
+}

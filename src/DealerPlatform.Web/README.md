@@ -61,6 +61,7 @@ regenerate the types from this folder:
 
 ```sh
 # The target writes nothing when the API project is already built and unchanged, so touch one of its source files first.
+# It fails when src/DealerPlatform.Api/wwwroot does not exist: create it empty.
 touch src/DealerPlatform.Api/Program.cs
 dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument -p:OpenApiDocumentsDirectory=/tmp/dp-openapi
 cp /tmp/dp-openapi/DealerPlatform.Api.json src/DealerPlatform.Web/openapi/v1.json

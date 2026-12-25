@@ -26,6 +26,22 @@ public class CrmSchemaTests(SqlServerFixture sql)
         return c.Id;
     }
 
+    /// <summary>CRM showroom Task 2: the index behind "in the showroom now" holds only open visits that are not deleted.</summary>
+    [Fact]
+    public async Task Open_showroom_visits_have_a_filtered_index_by_store_and_arrival()
+    {
+        await using var admin = await Db.OpenAsync(sql.AdminConnectionString);
+        var row = Assert.Single(await Db.QueryAsync(admin, """
+            SELECT i.filter_definition, i.is_unique,
+                   (SELECT STRING_AGG(COL_NAME(c.object_id, c.column_id), ',') WITHIN GROUP (ORDER BY c.key_ordinal)
+                    FROM sys.index_columns c WHERE c.object_id = i.object_id AND c.index_id = i.index_id AND c.key_ordinal > 0)
+            FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'crm.ShowroomVisit') AND i.name = N'IX_ShowroomVisit_Open'
+            """));
+        Assert.Equal("([DepartedAt] IS NULL AND [IsDeleted]=(0))", row[0]);
+        Assert.Equal(false, row[1]);
+        Assert.Equal("TenantId,RooftopId,ArrivedAt", row[2]);
+    }
+
     [Fact]
     public async Task Customer_soft_delete_hides_from_queries()
     {

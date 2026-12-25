@@ -1,7 +1,7 @@
 import { Dialog as RadixDialog } from "radix-ui";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "../Button/Button";
-import { toastRegionAttribute } from "../Toast/toastContext";
+import { toastIdAttribute, toastRegionAttribute } from "../Toast/toastContext";
 import styles from "./Dialog.module.css";
 
 export interface DialogProps {
@@ -50,8 +50,9 @@ export function Dialog({ open = true, title, description, onClose, children, foo
 
   const descriptionProps = description === undefined ? { "aria-describedby": undefined } : {};
 
+  // Radix asks after the click: a toast that the click closed has left the list by then, so the toast itself counts as well.
   function isFromToast(target: EventTarget | null): boolean {
-    return target instanceof Element && target.closest(`[${toastRegionAttribute}]`) !== null;
+    return target instanceof Element && target.closest(`[${toastRegionAttribute}], [${toastIdAttribute}]`) !== null;
   }
 
   return (

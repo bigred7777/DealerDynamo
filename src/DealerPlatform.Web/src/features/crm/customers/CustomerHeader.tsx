@@ -6,7 +6,10 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Pill } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
+import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
+import { useReadAgain } from "../readAgain";
+import { CustomerVisitAction } from "../showroom/CustomerVisitAction";
 import { etagOf, type CustomerRead } from "./customerQueries";
 import { customerDisplayName, customerWords } from "./customerWords";
 import { useUpdateCustomer } from "./customerWrites";
@@ -26,12 +29,14 @@ interface Refusal {
  * way to reach them, the primary store, and the "Possible duplicate" mark. A person with `customer.write` at some store can clear the
  * mark ("Not a duplicate", a profile change with If-Match); someone else's change since the page was read is said, with Reload, and
  * nothing is sent again by itself. An answer that leaves it unknown whether the mark was cleared says so and reads the customer again.
+ * Whoever works leads at the selected store can log a showroom visit for the customer (`CustomerVisitAction`).
  * After Reload focus goes to the page's h1 (the Reload button goes with its banner).
  */
 export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReload: () => void }) {
-  const { me, canAnywhere } = useCrmArea();
+  const { me, canAnywhere, store: selected } = useCrmArea();
   const auth = useAuth();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const update = useUpdateCustomer();
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const { customer } = read;
@@ -58,8 +63,8 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
           // It may have been cleared: the customer is read again, and the words say we could not tell. If it was, the re-read takes
           // away the button just pressed, so the page's h1 takes focus first (final re-review m1).
           document.querySelector<HTMLElement>("main h1")?.focus();
-          onReload();
-          setRefusal({ stale: false, unclear: true, line: words.unclear.next });
+          const answered = await again.record(crmKeys.customer(customer.id));
+          setRefusal({ stale: false, unclear: true, line: answered ? words.unclear.next : words.unclear.notRead });
           return;
         }
         if (error instanceof ApiError && error.status === 403) void auth.refresh();
@@ -74,11 +79,15 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
         documentTitle={customerWords.page.documentTitle}
         className={styles.header}
         actions={
-          customer.possibleDuplicate && canAnywhere("customer.write") ? (
-            <Button variant="secondary" busy={update.isPending} onClick={() => void notDuplicate()}>
-              {words.notDuplicate}
-            </Button>
-          ) : undefined
+          <>
+            {customer.possibleDuplicate && canAnywhere("customer.write") && (
+              <Button variant="secondary" busy={update.isPending || again.reading} onClick={() => void notDuplicate()}>
+                {words.notDuplicate}
+              </Button>
+            )}
+            {/* The page acts for the selected store, as its composer does. */}
+            <CustomerVisitAction store={selected} customer={{ id: customer.id, name: customerDisplayName(customer) }} />
+          </>
         }
       >
         <p className={styles.headerLine}>

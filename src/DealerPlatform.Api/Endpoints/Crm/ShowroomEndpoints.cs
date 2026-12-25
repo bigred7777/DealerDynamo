@@ -12,17 +12,23 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <c>/api/showroom</c> (Plan 3 Task 14): the salesperson up queue and the walk-in log. Rooftop-owned: a rooftop (or a visit's rooftop)
 /// outside the caller's rooftops for the route's permission is 404. Request and response bodies never reach the logs (PII).
 /// <list type="bullet">
-/// <item><c>GET /api/showroom/{rooftopId}/up-queue</c> (<c>lead.read</c>) → <c>[{userId, displayName, position, status}]</c>.</item>
+/// <item><c>GET /api/showroom/{rooftopId}/up-queue</c> (<c>lead.read</c>) → <c>[{userId, displayName, position, status,
+/// canTakeCustomers}]</c>; <c>canTakeCustomers</c>: active and holding <c>lead.write</c> there, the rule a walk-in uses.</item>
 /// <item><c>POST …/up-queue/join|leave|away|back</c> (<c>lead.write</c> at the rooftop) act on the caller; <c>POST …/up-queue/reorder
 /// {userIds}</c> (<c>lead.assign</c>) must list exactly the current members (400 otherwise). Each answers 200 with the queue; 409 for a
 /// join by a member or a leave/away/back by a non-member. <c>DELETE …/up-queue/{userId}</c> (<c>lead.assign</c>): a manager removes a
-/// member (404 for a non-member).</item>
+/// member (404 for a non-member). <c>POST …/up-queue/move {userId, direction: "up" | "down", passingUserId}</c> (<c>lead.assign</c>) moves
+/// a member past <c>passingUserId</c>, the neighbour the screen showed in that direction: 200 with the queue; 409 <c>conflict</c> with nothing
+/// changed when that person is not the neighbour there now; 404 for a non-member <c>userId</c>.</item>
 /// <item><c>POST /api/showroom/visits {rooftopId, customerId?|newCustomer{firstName,lastName,phone?,email?}, upType, salespersonId?,
-/// opportunityId?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId}</c>; 409
-/// <c>no-salesperson-available</c>. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
+/// opportunityId?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId, customerCreated}</c>
+/// (<c>customerCreated</c> false when an existing customer was used); 409 <c>no-salesperson-available</c>. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
 /// <item><c>POST /api/showroom/visits/{id}/depart {outcome}</c> (<c>lead.write</c>) → 200; 409 <c>visit-already-ended</c>.</item>
 /// <item><c>GET /api/showroom/{rooftopId}/board?date=yyyy-MM-dd</c> (<c>lead.read</c>): that rooftop-local day's visits (default today
-/// there), newest first; dates outside 1900-01-01..9998-12-31 are 400.</item>
+/// there), newest first; dates outside 1900-01-01..9998-12-31 are 400; 409 <c>no-time-zone</c> when the rooftop has no known time zone.</item>
+/// <item><c>GET /api/showroom/{rooftopId}/open-visits</c> (<c>lead.read</c>) → <c>{visits, more}</c>: every visit there that has not ended,
+/// whatever day it arrived, oldest first, with the board's row shape; at most the <see cref="ShowroomService.MaxOpenVisits"/> newest,
+/// <c>more</c> true when older ones were left out. Needs no time zone.</item>
 /// </list>
 /// The path segment is bound as <c>{rooftop}</c>, not <c>{rooftopId}</c>, on purpose: <c>RequirePermission</c> answers 403 for a route
 /// value named <c>rooftopId</c> outside the caller's roles, while the CRM rule is 404 for a rooftop outside scope. So the filter checks
@@ -37,7 +43,7 @@ public static class ShowroomEndpoints
     public sealed record StartVisitRequest(
         Guid? RooftopId, Guid? CustomerId, NewCustomerRequest? NewCustomer, string? UpType, Guid? SalespersonId, Guid? OpportunityId);
 
-    public sealed record StartVisitResponse(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId);
+    public sealed record StartVisitResponse(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId, bool CustomerCreated);
 
     public sealed record DepartRequest(string? Outcome);
 
@@ -45,23 +51,67 @@ public static class ShowroomEndpoints
 
     public sealed record ReorderRequest(IReadOnlyList<Guid>? UserIds);
 
+    public sealed record MoveRequest(Guid? UserId, string? Direction, Guid? PassingUserId);
+
     public static IEndpointRouteBuilder MapShowroomEndpoints(this IEndpointRouteBuilder app)
     {
+        // CRM showroom Task 3: documented for the screens. Every answer that names people is 503 while the key that protects the names is away.
+        const string namesUnavailable =
+            "The key that protects people's names cannot be reached right now; try again shortly (problem type service-unavailable).";
+        const string notInQueue = "You are not in the up queue (problem type conflict).";
+        const string noSuchMember = "The rooftop is outside your lead.assign rooftops, or the person is not a member of its up queue (problem type not-found).";
         var showroom = app.MapGroup("/api/showroom");
-        showroom.MapGet("/{rooftop:guid}/up-queue", QueueAsync).RequirePermission("lead.read");
+        showroom.MapGet("/{rooftop:guid}/up-queue", QueueAsync).RequirePermission("lead.read")
+            .Documented().WithName("getUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/join", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.JoinAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.JoinAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("joinUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, "You are already in the up queue (problem type conflict).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/leave", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.LeaveAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.LeaveAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("leaveUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, notInQueue)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/away", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.AwayAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.AwayAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("stepAwayFromUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, notInQueue)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         showroom.MapPost("/{rooftop:guid}/up-queue/back", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
-            SelfAsync(rooftop, q, db, s, (user, token) => q.BackAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
-        showroom.MapPost("/{rooftop:guid}/up-queue/reorder", ReorderAsync).RequirePermission("lead.assign");
-        showroom.MapDelete("/{rooftop:guid}/up-queue/{userId:guid}", RemoveAsync).RequirePermission("lead.assign");
-        showroom.MapPost("/visits", StartAsync).RequirePermission("lead.write");
-        showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write");
-        showroom.MapGet("/{rooftop:guid}/board", BoardAsync).RequirePermission("lead.read");
+            SelfAsync(rooftop, q, db, s, (user, token) => q.BackAsync(rooftop, user, token), ct)).RequirePermission("lead.write")
+            .Documented().WithName("returnToUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status409Conflict, notInQueue)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapPost("/{rooftop:guid}/up-queue/reorder", ReorderAsync).RequirePermission("lead.assign")
+            .Documented().WithName("reorderUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapPost("/{rooftop:guid}/up-queue/move", MoveAsync).RequirePermission("lead.assign")
+            .Documented().WithName("moveInUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status404NotFound, noSuchMember)
+            .WithProblem(StatusCodes.Status409Conflict,
+                "The queue changed: passingUserId is not the member's neighbour in that direction now, and nothing changed (problem type conflict).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapDelete("/{rooftop:guid}/up-queue/{userId:guid}", RemoveAsync).RequirePermission("lead.assign")
+            .Documented().WithName("removeFromUpQueue").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<UpQueueEntry>>()
+            .WithProblem(StatusCodes.Status404NotFound, noSuchMember)
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapPost("/visits", StartAsync).RequirePermission("lead.write")
+            .Documented().WithName("startShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<StartVisitResponse>(StatusCodes.Status201Created)
+            .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).")
+            .WithProblem(StatusCodes.Status409Conflict,
+                "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available).");
+        showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write")
+            .Documented().WithName("endShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<DepartResponse>()
+            .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended).");
+        showroom.MapGet("/{rooftop:guid}/board", BoardAsync).RequirePermission("lead.read")
+            .Documented().WithName("getShowroomBoard").WithTags(OpenApiSetup.CrmTag).Produces<IReadOnlyList<BoardVisit>>()
+            .WithProblem(StatusCodes.Status409Conflict, "The store has no time zone, or not a known one, so its day cannot be worked out (problem type no-time-zone).")
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
+        showroom.MapGet("/{rooftop:guid}/open-visits", OpenVisitsAsync).RequirePermission("lead.read")
+            .Documented().WithName("getOpenShowroomVisits").WithTags(OpenApiSetup.CrmTag).Produces<OpenVisits>()
+            .WithProblem(StatusCodes.Status503ServiceUnavailable, namesUnavailable);
         return app;
     }
 
@@ -91,16 +141,45 @@ public static class ShowroomEndpoints
         return await AnswerQueueAsync(await queue.ReorderAsync(rooftop, userIds, ct), queue, rooftop, ct);
     }
 
+    /// <summary>
+    /// A manager moves a member one place, past the named neighbour; a non-member is 404, someone who is not the neighbour now is 409. The
+    /// direction is exactly <c>up</c> or <c>down</c>.
+    /// </summary>
+    private static async Task<IResult> MoveAsync(Guid rooftop, MoveRequest body, UpQueueService queue, IRooftopScope scope, CancellationToken ct)
+    {
+        if (!scope.AllowedRooftops("lead.assign").Contains(rooftop))
+            return PipelineHttp.NotFound("The rooftop was not found.");
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (body.UserId is null)
+            errors["userId"] = "Required.";
+        MoveDirection? direction = body.Direction switch
+        {
+            "up" => MoveDirection.Up,
+            "down" => MoveDirection.Down,
+            _ => null,
+        };
+        if (direction is null)
+            errors["direction"] = "Must be up or down.";
+        if (body.PassingUserId is null)
+            errors["passingUserId"] = "Required.";
+        if (errors.Count > 0)
+            return PipelineHttp.Invalid(errors);
+        return await AnswerMemberAsync(await queue.MoveAsync(rooftop, body.UserId!.Value, direction!.Value, body.PassingUserId!.Value, ct), queue, rooftop, ct);
+    }
+
     /// <summary>A manager removes a member (for example one disabled or no longer holding lead.write); a non-member is 404.</summary>
     private static async Task<IResult> RemoveAsync(Guid rooftop, Guid userId, UpQueueService queue, IRooftopScope scope, CancellationToken ct)
     {
         if (!scope.AllowedRooftops("lead.assign").Contains(rooftop))
             return PipelineHttp.NotFound("The rooftop was not found.");
-        var result = await queue.RemoveAsync(rooftop, userId, ct);
-        return result.Outcome == ShowroomOutcome.NotInQueue
-            ? PipelineHttp.NotFound("No such member of the up queue.")
-            : await AnswerQueueAsync(result, queue, rooftop, ct);
+        return await AnswerMemberAsync(await queue.RemoveAsync(rooftop, userId, ct), queue, rooftop, ct);
     }
+
+    /// <summary>The answer to a manager's change of someone else's row: a non-member is 404 (409 is for the caller's own row).</summary>
+    private static async Task<IResult> AnswerMemberAsync(ShowroomResult result, UpQueueService queue, Guid rooftopId, CancellationToken ct) =>
+        result.Outcome == ShowroomOutcome.NotInQueue
+            ? PipelineHttp.NotFound("No such member of the up queue.")
+            : await AnswerQueueAsync(result, queue, rooftopId, ct);
 
     private static async Task<IResult> AnswerQueueAsync(ShowroomResult result, UpQueueService queue, Guid rooftopId, CancellationToken ct) =>
         result.Outcome == ShowroomOutcome.Ok ? TypedResults.Ok(await queue.ListAsync(rooftopId, ct)) : Problem(result);
@@ -131,7 +210,7 @@ public static class ShowroomEndpoints
         if (result.Outcome != ShowroomOutcome.Ok)
             return Problem(result);
         var v = result.Visit!;
-        return TypedResults.Created((string?)null, new StartVisitResponse(v.VisitId, v.CustomerId, v.OpportunityId, v.SalespersonId));
+        return TypedResults.Created((string?)null, new StartVisitResponse(v.VisitId, v.CustomerId, v.OpportunityId, v.SalespersonId, v.CustomerCreated));
     }
 
     private static NewCustomer? NewCustomerFrom(NewCustomerRequest p, Guid rooftopId, Dictionary<string, string> errors)
@@ -180,7 +259,17 @@ public static class ShowroomEndpoints
             day = parsed;
         }
 
-        return TypedResults.Ok(await showroom.BoardAsync(rooftop, day, ct));
+        return await showroom.BoardAsync(rooftop, day, ct) is { } visits
+            ? TypedResults.Ok(visits)
+            : Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.NoTimeZone, "The store has no time zone.",
+                "The store's time zone is not set or is not a known one, so its day cannot be worked out.");
+    }
+
+    private static async Task<IResult> OpenVisitsAsync(Guid rooftop, ShowroomService showroom, IRooftopScope scope, CancellationToken ct)
+    {
+        if (!scope.AllowedRooftops("lead.read").Contains(rooftop))
+            return PipelineHttp.NotFound("The rooftop was not found.");
+        return TypedResults.Ok(await showroom.OpenVisitsAsync(rooftop, ct));
     }
 
     private static IResult Problem(ShowroomResult result) => result.Outcome switch
@@ -188,10 +277,11 @@ public static class ShowroomEndpoints
         ShowroomOutcome.NotFound => PipelineHttp.NotFound("The visit was not found."),
         ShowroomOutcome.Invalid => PipelineHttp.Invalid(result.Errors!.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal)),
         ShowroomOutcome.NoSalespersonAvailable => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.NoSalespersonAvailable,
-            "No salesperson is available.", "Every member of the up queue is with a customer or away."),
+            "No salesperson is available.", "Nobody in the up queue is available and able to take customers."),
         ShowroomOutcome.VisitAlreadyEnded => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.VisitAlreadyEnded, "The visit has already ended."),
         ShowroomOutcome.AlreadyInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are already in the up queue."),
         ShowroomOutcome.NotInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are not in the up queue."),
+        ShowroomOutcome.QueueChanged => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The queue changed."),
         _ => throw new InvalidOperationException($"No answer for {result.Outcome}."),
     };
 }

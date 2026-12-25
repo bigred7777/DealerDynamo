@@ -9,6 +9,8 @@ import { useCrmArea } from "../area/useCrmArea";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import { formatDayLong, formatTimeOfDay, storeDayAndTime, zoneName } from "../crmTime";
+import { useKnownOpenVisits } from "../showroom/showroomQueries";
+import { openVisitOf } from "../showroom/walkInRules";
 import { useLogActivity, type LogKind } from "./activityWrites";
 import { checkLog, type LogField, type LogInput } from "./workForms";
 import { useWorkspace } from "./workspaceContext";
@@ -38,7 +40,8 @@ const titles: Record<LogKind, string> = { Call: words.call, Note: words.note, Vi
  * What was typed is kept through any refusal and never logged, stored, put in an address or announced.
  */
 export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName, zone, onClose }: LogActivityDialogProps) {
-  const { now, viewerZone } = useCrmArea();
+  const { now, viewerZone, can } = useCrmArea();
+  const openVisits = useKnownOpenVisits(storeId);
   const log = useLogActivity();
   const queryClient = useQueryClient();
   const auth = useAuth();
@@ -111,11 +114,17 @@ export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName
 
   const echoTime = values.time === "" ? "" : zone === viewerZone ? formatTimeOfDay(values.time) : workspaceWords.tasks.zoneEcho(formatTimeOfDay(values.time), zoneName(zone));
   const busy = log.isPending;
+  const about = [leadId === undefined ? words.toCustomer : words.toLead(storeName)];
+  if (kind === "Visit") {
+    about.push(words.visitOnly);
+    // The rule of the control itself (`CustomerVisitAction`): a button, or a link while the customer is in the showroom.
+    if (can("lead.read", storeId) && can("lead.write", storeId)) about.push(openVisitOf(openVisits, customerId) === undefined ? words.visitInstead : words.visitHere);
+  }
 
   return (
     <Dialog
       title={titles[kind]}
-      description={leadId === undefined ? words.toCustomer : words.toLead(storeName)}
+      description={about.join(" ")}
       onClose={onClose}
       busy={busy}
       footer={

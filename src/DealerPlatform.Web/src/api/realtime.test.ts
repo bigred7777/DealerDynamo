@@ -557,7 +557,8 @@ describe("createRealtime", () => {
 
     it.each([
       ["an unknown type", ["crm.lead.received", { leadId, rooftopId }]],
-      ["a type the screens do not use", ["crm.showroom.visit_started", { rooftopId }]],
+      ["a type the screens do not use", ["crm.revocation.flagged", { customerId, rooftopId }]],
+      ["a showroom event with no store", ["crm.showroom.visit_started", { visitId: messageId }]],
       ["a type that is not a string", [7, { leadId, rooftopId }]],
       ["no payload", ["crm.lead.created"]],
       ["a missing store", ["crm.lead.created", { leadId }]],
@@ -582,6 +583,24 @@ describe("createRealtime", () => {
       const { r, realtime, heard } = await connected();
       r.last().receive("notify", ["crm.lead.assigned", { leadId: "lead-1", customerId: 42, rooftopId, actorUserId: "Dana Example" }]);
       expect(heard).toEqual([{ type: "crm.lead.assigned", personal: false, rooftopId }]);
+      await realtime.stop();
+    });
+
+    it("accepts the three showroom events with their ids only", async () => {
+      const { r, realtime, heard } = await connected();
+      const visitId = messageId;
+      const salespersonId = userId;
+      const actorUserId = leadId;
+      r.last().receive("notify", ["crm.upqueue.changed", { rooftopId, displayName: "Riley Example" }]);
+      r.last().receive("assigned", ["crm.showroom.visit_started", { visitId, rooftopId, salespersonId, actorUserId, customerName: "Jordan Sample", phone: "+15550100123" }]);
+      r.last().receive("notify", ["crm.showroom.visit_ended", { visitId, rooftopId, salespersonId, outcome: "Sold" }]);
+      r.last().receive("notify", ["crm.showroom.visit_started", { visitId: "visit-1", rooftopId, salespersonId: "Riley Example" }]);
+      expect(heard).toEqual([
+        { type: "crm.upqueue.changed", personal: false, rooftopId },
+        { type: "crm.showroom.visit_started", personal: true, rooftopId, visitId, salespersonId, actorUserId },
+        { type: "crm.showroom.visit_ended", personal: false, rooftopId, visitId, salespersonId },
+        { type: "crm.showroom.visit_started", personal: false, rooftopId },
+      ]);
       await realtime.stop();
     });
 

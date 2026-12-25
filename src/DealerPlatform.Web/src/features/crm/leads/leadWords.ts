@@ -158,6 +158,9 @@ export const leadWords = {
     assign: "We could not tell whether the lead was assigned.",
     stage: "We could not tell whether the opportunity moved.",
     next: "The lead was read again. Check it before you try again.",
+    notRead: "We could not read the lead again. Check your connection, then reload the page before you try again.",
+    opportunityNext: "The opportunity was read again. Check it before you try again.",
+    opportunityNotRead: "We could not read the opportunity again. Check your connection, then reload the page before you try again.",
   },
   /** The Leads list (design 5.2 screen 2). */
   list: {

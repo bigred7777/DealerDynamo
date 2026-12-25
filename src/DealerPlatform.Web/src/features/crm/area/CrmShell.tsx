@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { NavigationType, Outlet, useLocation, useNavigationType } from "react-router";
 import { ConsoleFrame, MenuLink } from "../../../app/ConsoleFrame";
 import { SignOutButton } from "../../../app/guardViews";
@@ -36,6 +36,7 @@ const crmMenu: readonly Entry[] = [
   { label: crmWords.menu.customers, to: paths.crm.customers, shown: crmPageRules.customers },
   { label: crmWords.menu.tasks, to: paths.crm.tasks, shown: crmPageRules.tasks },
   { label: crmWords.menu.appointments, to: paths.crm.appointments, shown: crmPageRules.appointments },
+  { label: crmWords.menu.showroom, to: paths.crm.showroom, shown: crmPageRules.showroom },
   { label: crmWords.menu.dashboard, to: paths.crm.dashboard, shown: crmPageRules.dashboard },
 ];
 
@@ -59,6 +60,16 @@ export function CrmShell({ chatEntry }: CrmShellProps) {
   useEffect(() => {
     if (navigationType !== NavigationType.Replace) dismissStoreLost();
   }, [pathname, navigationType, dismissStoreLost]);
+
+  // Another store replaces what the page shows (the person lost the last one, or followed "You're up" to another): focus that was in it
+  // goes to the page's heading, never to the body. The store selector keeps its own.
+  const storeId = area.store.rooftopId;
+  const shownStore = useRef(storeId);
+  useEffect(() => {
+    if (shownStore.current === storeId) return;
+    shownStore.current = storeId;
+    if (document.activeElement === document.body) document.querySelector<HTMLElement>("main h1[tabindex]")?.focus();
+  }, [storeId]);
 
   const name = me.tenantName !== "" ? me.tenantName : crmWords.yourDealership;
   return (

@@ -21,6 +21,16 @@
   list-style: none;
 }
 
+/*
+ * Beside an open dialog (`--dialog-width`, centred: Dialog.module.css) when the window has space there: narrower, so that however many toasts
+ * show, none lies over the dialog's buttons. In a narrower window they do, and the dialog can be scrolled clear of them (`--toast-room`).
+ */
+@media (min-width: 64rem) {
+  :global(body):has(:global([role="dialog"])) .list {
+    max-width: min(24rem, calc((100vw - var(--dialog-width)) / 2 - var(--space-4) * 2));
+  }
+}
+
 .toast {
   display: flex;
   flex-wrap: wrap;
@@ -94,12 +104,28 @@
 
 /*
  * On <html> while toasts show (set by ToastProvider): room at the bottom of the page about as tall as one linked toast and its gap from
- * the edge, so the page's last rows can be scrolled clear of the toasts and a focused element scrolls above them.
+ * the edge, so the page's last rows can be scrolled clear of the toasts and a focused element scrolls above them. An open dialog keeps the same room
+ * (`--toast-room`, Dialog.module.css): a toast that stays must not cover its buttons.
  */
 .roomForToasts {
-  scroll-padding-bottom: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+  --toast-room: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+  scroll-padding-bottom: var(--toast-room);
+}
+
+/* Each further toast adds its height and the gap between two. */
+.roomForToasts:has(.toast:nth-child(2)) {
+  --toast-room: calc(var(--control-min-height) * 4 + var(--space-7) * 2 + var(--space-5));
+}
+
+.roomForToasts:has(.toast:nth-child(3)) {
+  --toast-room: calc(var(--control-min-height) * 6 + var(--space-7) * 2 + var(--space-5) * 2);
+}
+
+/* Three that stay and an ordinary one. */
+.roomForToasts:has(.toast:nth-child(4)) {
+  --toast-room: calc(var(--control-min-height) * 8 + var(--space-7) * 2 + var(--space-5) * 3);
 }
 
 .roomForToasts main {
-  padding-bottom: calc(var(--control-min-height) * 2 + var(--space-7) * 2);
+  padding-bottom: var(--toast-room);
 }

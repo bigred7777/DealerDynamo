@@ -11,6 +11,7 @@ import { pickerPeople, useAssignablePeople } from "../crmPeople";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import { formatDayLong, formatTimeOfDay, storeToday, zoneName } from "../crmTime";
 import type { TaskItem } from "../crmTypes";
+import { useReadAgain } from "../readAgain";
 import { useCancelTask, useCompleteTask, useCreateTask, type TaskPriority, type TaskType } from "./taskWrites";
 import { checkOutcome, checkTask, type TaskField } from "./workForms";
 import { isConflict, readTask } from "./workQueries";
@@ -241,6 +242,7 @@ function ChangeTaskDialog({ task: opened, onClose, returnFocusTo, completing }: 
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const formId = useId();
   const [task, setTask] = useState(opened);
   const [outcome, setOutcome] = useState("");
@@ -315,8 +317,7 @@ function ChangeTaskDialog({ task: opened, onClose, returnFocusTo, completing }: 
           return;
         }
         if (isUnclearOutcome(error)) {
-          void queryClient.invalidateQueries({ queryKey: crmKeys.taskLists() });
-          setRefusal({ title: words.unclear.title, line: words.unclearChange });
+          setRefusal({ title: words.unclear.title, line: (await again.lists(crmKeys.taskLists())) ? words.unclearChange : words.unclearNotRead });
           return;
         }
         if (mayBeAccessChange(error)) void auth.refresh();
@@ -325,7 +326,8 @@ function ChangeTaskDialog({ task: opened, onClose, returnFocusTo, completing }: 
     });
   };
 
-  const busy = write.isPending || reloading;
+  const saving = write.isPending || again.reading;
+  const busy = saving || reloading;
   const final = refusal?.final === true;
   return (
     <Dialog
@@ -341,13 +343,13 @@ function ChangeTaskDialog({ task: opened, onClose, returnFocusTo, completing }: 
               {completing ? workspaceWords.log.cancel : words.keep}
             </Button>
             {completing ? (
-              <Button variant="primary" type="submit" form={formId} busy={write.isPending}>
+              <Button variant="primary" type="submit" form={formId} busy={saving}>
                 {words.complete}
               </Button>
             ) : (
               <Button
                 variant="danger"
-                busy={write.isPending}
+                busy={saving}
                 onClick={() => {
                   submit();
                 }}

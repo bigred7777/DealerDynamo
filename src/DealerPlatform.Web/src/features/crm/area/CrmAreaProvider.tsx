@@ -8,6 +8,7 @@ import { isKnownZone } from "../crmTime";
 import { defaultAppointmentFilters, type AppointmentFilters } from "../appointments/appointmentListParams";
 import { defaultDashboardRange, type DashboardRange } from "../dashboard/dashboardRange";
 import { defaultLeadFilters, type LeadFilters } from "../leads/leadListParams";
+import { defaultDayChoice, type DayChoice } from "../showroom/showroomDay";
 import { defaultTaskFilters } from "../tasks/taskListParams";
 import {
   CrmAreaContext,
@@ -32,6 +33,7 @@ export interface CrmAreaProviderProps {
 const noLeadFilters: StoreFilters<LeadFilters> = { storeId: undefined, filters: defaultLeadFilters };
 const noAppointmentFilters: StoreFilters<AppointmentFilters> = { storeId: undefined, filters: defaultAppointmentFilters };
 const noDashboardRange: StoreFilters<DashboardRange> = { storeId: undefined, filters: defaultDashboardRange };
+const noShowroomDay: StoreFilters<DayChoice> = { storeId: undefined, filters: defaultDayChoice };
 
 /** A box in memory only, holding one value (a list's remembered state). */
 function memoryBox<T>(initial: T): ListMemory<T> {
@@ -110,6 +112,7 @@ function CrmAreaState({ now = systemNow, viewerZone: givenZone, children }: CrmA
   const [taskFilters] = useState(() => memoryBox(defaultTaskFilters));
   const [appointmentFilters] = useState(() => memoryBox(noAppointmentFilters));
   const [dashboardRange] = useState(() => memoryBox(noDashboardRange));
+  const [showroomDay] = useState(() => memoryBox(noShowroomDay));
   // The customers whose History is on screen (a count per id, so two mounts of one History do not undo each other).
   const [openHistories] = useState<OpenHistories>(() => {
     const open = new Map<string, number>();
@@ -149,9 +152,10 @@ function CrmAreaState({ now = systemNow, viewerZone: givenZone, children }: CrmA
       taskFilters,
       appointmentFilters,
       dashboardRange,
+      showroomDay,
       openHistories,
     };
-  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, taskFilters, appointmentFilters, dashboardRange, openHistories]);
+  }, [me, store, setStore, now, viewerZone, storeLostFor, dismissStoreLost, customerSearch, leadFilters, taskFilters, appointmentFilters, dashboardRange, showroomDay, openHistories]);
 
   if (value === undefined) {
     // Only between a lost right and the guard taking the person away.

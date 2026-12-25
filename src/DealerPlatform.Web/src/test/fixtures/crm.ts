@@ -1,11 +1,13 @@
 import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
+import { fakeMe } from "../fakeAccount";
 import { problemResponse } from "../handlers";
 import { customerHandlers, pointConsent, type Customer360, type CustomerRequest, type CustomersState } from "./crmCustomers";
 import { messageHandlers, type MessagesState, type SendRequest, type SendingTemplate, type TimelineItem } from "./crmMessages";
 import { emptyWork, workHandlers, type WorkRequest, type WorkState } from "./crmWork";
 import { emptyLeads, leadHandlers, recordFirstResponse, type LeadRequest, type LeadsState } from "./crmLeads";
 import { dashboardHandlers, type CrmDashboard, type DashboardFailure, type DashboardState } from "./crmDashboard";
+import { emptyShowroom, showroomHandlers, type ShowroomRequest, type ShowroomState } from "./crmShowroom";
 
 /**
  * A fake of the CRM read endpoints the screens use, typed from the generated schema, answering as the server does (Task 6 for My day):
@@ -156,6 +158,10 @@ export interface FakeCrmOptions {
   work?: Partial<WorkState>;
   /** Leads and opportunities (`crmLeads.ts`). Default: none. */
   leads?: Partial<LeadsState>;
+  /** The up queue (`crmShowroom.ts`): queues by store id. Default: every queue empty. Given people are added to the made-up ones. */
+  showroom?: Partial<ShowroomState>;
+  /** The signed-in person, for changes to their own queue row. Default: `fakeMe`. */
+  userId?: string;
   /** The store dashboard's figures by store id (`crmDashboard.ts`). A store with `report.read` and no entry has none. */
   dashboard?: Record<string, CrmDashboard>;
   /** The next dashboard reads answer this problem. */
@@ -195,7 +201,10 @@ export interface FakeCrmServer {
     work: WorkState;
     leads: LeadsState;
     dashboard: DashboardState;
+    showroom: ShowroomState;
   };
+  /** Every request to the showroom endpoints, with its body. */
+  showroomRequests: ShowroomRequest[];
   /** Every request to the lead and opportunity endpoints, with its body and If-Match header. */
   leadRequests: LeadRequest[];
   /** Every request to the logging, task, appointment and people endpoints, with its body and If-Match header. */
@@ -210,6 +219,13 @@ export interface FakeCrmServer {
   myDayReads: (storeId?: string) => number;
   /** Every `getCrmDashboard` request's query, in order. */
   dashboardReads: () => Record<string, string>[];
+}
+
+function showroomState(given: Partial<ShowroomState> = {}): ShowroomState {
+  const { people, queues, visits, failing, clock } = structuredClone(given);
+  const byStore = <T,>(values: Record<string, T> = {}) => Object.fromEntries(Object.entries(values).map(([id, value]) => [id.toLowerCase(), value]));
+  const made = emptyShowroom();
+  return { queues: byStore(queues), visits: byStore(visits), people: { ...made.people, ...people }, failing: failing ?? [], clock: clock ?? made.clock };
 }
 
 export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
@@ -231,8 +247,10 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       figures: Object.fromEntries(Object.entries(structuredClone(options.dashboard ?? {})).map(([id, figures]) => [id.toLowerCase(), figures])),
       failing: options.dashboardFailing === undefined ? undefined : { ...options.dashboardFailing },
     },
+    showroom: showroomState(options.showroom),
   };
   const leadRequests: LeadRequest[] = [];
+  const showroomRequests: ShowroomRequest[] = [];
   const workRequests: WorkRequest[] = [];
   const sends: SendRequest[] = [];
   let messageNumber = 0;
@@ -303,6 +321,7 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
       hold: heldIfAsked,
     }),
     ...dashboardHandlers(state.dashboard, requests, { stores: () => state.stores, hold: heldIfAsked }),
+    ...showroomHandlers(state.showroom, showroomRequests, { stores: () => state.stores, userId: () => options.userId ?? fakeMe.userId, customers: state.customers, hold: heldIfAsked }),
   );
 
   return {
@@ -312,6 +331,7 @@ export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {
     sends,
     workRequests,
     leadRequests,
+    showroomRequests,
     state,
     hold: (method, path) => {
       let arrive: () => void = () => undefined;

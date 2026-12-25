@@ -241,8 +241,12 @@ public static class ShowroomEvents
     public const string UpQueueChanged = "crm.upqueue.changed";
 }
 
-/// <summary><c>crm.showroom.visit_started</c>: identifiers only.</summary>
-public sealed record ShowroomVisitStartedEvent(Guid VisitId, Guid RooftopId, Guid SalespersonId);
+/// <summary>
+/// <c>crm.showroom.visit_started</c>: identifiers only. The realtime layer tells <see cref="SalespersonId"/> personally.
+/// <see cref="ActorUserId"/> is the signed-in person who logged the visit (null when no person did, and in messages written before the member
+/// existed); the web app does not tell a salesperson of a visit they logged themselves as news.
+/// </summary>
+public sealed record ShowroomVisitStartedEvent(Guid VisitId, Guid RooftopId, Guid SalespersonId, Guid? ActorUserId = null);
 
 /// <summary><c>crm.showroom.visit_ended</c>: identifiers only.</summary>
 public sealed record ShowroomVisitEndedEvent(Guid VisitId, Guid RooftopId, Guid? SalespersonId);

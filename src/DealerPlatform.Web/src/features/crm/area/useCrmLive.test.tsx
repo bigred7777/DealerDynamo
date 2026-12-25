@@ -6,6 +6,8 @@ import { renderCrmArea, type CrmAreaResult } from "../../../test/crmArea";
 import { fakeMe } from "../../../test/fakeAccount";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { crmId, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
+import { maxOpenVisits, visitOf } from "../../../test/fixtures/crmShowroom";
+import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { appSettled } from "../../../test/settled";
 import { crmKeys } from "../crmKeys";
 import type { CrmNudge } from "../../../api/realtime";
@@ -34,7 +36,7 @@ const movingNow = () => new Date(Date.parse("2026-12-18T15:00:00Z") + clock.at);
 
 /** My day open and the connection up, with the number of My day reads so far. */
 async function openArea(stores?: MeRooftop[], now?: () => Date): Promise<CrmAreaResult> {
-  const app = renderCrmArea("/crm", { ...(stores === undefined ? {} : { stores }), ...(now === undefined ? {} : { now }) });
+  const app = renderCrmArea("/crm", { extra: <ReadMeAgain />, ...(stores === undefined ? {} : { stores }), ...(now === undefined ? {} : { now }) });
   expect(await screen.findByRole("heading", { level: 1, name: "My day" })).toBeInTheDocument();
   await waitFor(() => {
     expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
@@ -61,6 +63,8 @@ const assignment = (lead = leadId, extra: object = {}) => ({ leadId: lead, custo
 
 const appointmentId = crmId("f4", 1);
 const opportunityId = crmId("f5", 1);
+const visitId = crmId("f6", 1);
+const secondVisit = crmId("f6", 2);
 const nudge = (type: CrmNudge["type"], ids: Partial<CrmNudge> = {}): CrmNudge => ({ type, personal: false, rooftopId: store, ...ids });
 
 describe("liveKeysFor", () => {
@@ -83,6 +87,9 @@ describe("liveKeysFor", () => {
     { type: "crm.message.received", ids: { customerId }, keys: [crmKeys.myDay(store), crmKeys.timeline(customerId)] },
     { type: "crm.appointment.scheduled", ids: { appointmentId }, keys: [crmKeys.appointmentLists(), crmKeys.myDay(store)] },
     { type: "crm.appointment.changed", ids: { appointmentId }, keys: [crmKeys.appointmentLists(), crmKeys.myDay(store)] },
+    { type: "crm.upqueue.changed", ids: {}, keys: [crmKeys.upQueue(store)] },
+    { type: "crm.showroom.visit_started", ids: { visitId }, keys: [crmKeys.upQueue(store), crmKeys.openVisits(store), crmKeys.showroomBoards(store)] },
+    { type: "crm.showroom.visit_ended", ids: { visitId }, keys: [crmKeys.upQueue(store), crmKeys.openVisits(store), crmKeys.showroomBoards(store)] },
   ] as const)("$type with $ids makes exactly its queries stale", ({ type, ids, keys }) => {
     expect(liveKeysFor(nudge(type, ids))).toEqual(keys);
   });
@@ -97,6 +104,8 @@ describe("liveKeysFor", () => {
     { type: "crm.message.received", ids: { leadId } },
     { type: "crm.appointment.scheduled", ids: { leadId } },
     { type: "crm.appointment.changed", ids: { customerId } },
+    { type: "crm.showroom.visit_started", ids: { salespersonId: colleague } },
+    { type: "crm.showroom.visit_ended", ids: { salespersonId: colleague } },
   ] as const)("$type without the id it needs ($ids only) is dropped", ({ type, ids }) => {
     expect(liveKeysFor(nudge(type, ids))).toBeUndefined();
   });
@@ -110,6 +119,8 @@ describe("liveKeysFor", () => {
     expect(starts(crmKeys.taskLists(), crmKeys.tasks({ mine: true }))).toBe(true);
     expect(starts(crmKeys.appointmentLists(), crmKeys.appointments({ day: "2026-12-18" }))).toBe(true);
     expect(starts(crmKeys.all, crmKeys.customer(customerId))).toBe(true);
+    expect(starts(crmKeys.showroomBoards(store), crmKeys.showroomBoard(store, "2026-12-17"))).toBe(true);
+    expect(starts(crmKeys.showroomBoards(store), crmKeys.showroomBoard(otherStore, "2026-12-17"))).toBe(false);
   });
 });
 
@@ -396,5 +407,339 @@ describe("useCrmLive", () => {
     expect(said.filter((text) => /Jordan Sample|blue one|5550100123/.test(text))).toEqual([]);
     const kept = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.getItem(sessionStorage.key(index) ?? "") ?? "");
     expect(kept.filter((value) => /Jordan Sample|blue one|5550100123/.test(value))).toEqual([]);
+  });
+});
+
+describe("You're up", () => {
+  const youAreUp = "You're up: a customer is waiting in the showroom.";
+  const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
+  const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" });
+  const started = (extra: object = {}) => ({ visitId, rooftopId: store, salespersonId: fakeMe.userId, actorUserId: colleague, ...extra });
+  const begin = (extra: object = {}) => {
+    sendToMe("crm.showroom.visit_started", started(extra));
+  };
+  const end = (visit: string, rooftopId = store) => {
+    sendToEveryone("crm.showroom.visit_ended", { visitId: visit, rooftopId, salespersonId: fakeMe.userId });
+  };
+  const link = () => screen.getByRole("link", { name: "Open the showroom" });
+  const typist = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+  const storeChoice = () => screen.getByRole("combobox", { name: "Store" });
+  const keptStore = () => sessionStorage.getItem(`dd.crm.store.${fakeMe.userId.toLowerCase()}`);
+  const readMe = () => {
+    act(() => {
+      screen.getByText("Test: read who I am again").click();
+    });
+  };
+  const noToast = async () => {
+    await advance(50);
+    expect(toasts()).not.toBeInTheDocument();
+  };
+
+  beforeEach(() => {
+    clock.at = 0;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says so with a link to the showroom when someone else logged the visit, and takes no focus", async () => {
+    await openArea();
+    const before = document.activeElement;
+    begin();
+    const region = within(await screen.findByRole("region", { name: "Notifications" }));
+    expect(region.getByText(youAreUp)).toBeInTheDocument();
+    expect(link()).toHaveAttribute("href", "/crm/showroom");
+    expect(document.activeElement).toBe(before);
+    expect(await toastItems()).toHaveLength(1);
+    await appSettled();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("says so when nobody is named as having logged it", async () => {
+    await openArea();
+    begin({ actorUserId: null });
+    expect(await screen.findByRole("region", { name: "Notifications" })).toHaveTextContent(youAreUp);
+  });
+
+  // Review Focus 5.
+  it("says nothing of a visit I logged myself", async () => {
+    await openArea();
+    begin({ actorUserId: fakeMe.userId.toUpperCase() });
+    await noToast();
+  });
+
+  it("says nothing for the copy everyone gets", async () => {
+    await openArea();
+    sendToEveryone("crm.showroom.visit_started", started());
+    await noToast();
+  });
+
+  it("says nothing for a store I cannot see, and reads nothing", async () => {
+    const app = await openArea();
+    begin({ rooftopId: otherStore });
+    await noToast();
+    await advance(16_000);
+    expect(app.crm.showroomRequests).toEqual([]);
+  });
+
+  it("says nothing when it names somebody else, or nobody", async () => {
+    await openArea();
+    begin({ salespersonId: colleague, actorUserId: null });
+    begin({ salespersonId: null, visitId: secondVisit });
+    await noToast();
+  });
+
+  it("says nothing without lead.read at that store", async () => {
+    await openArea([{ ...harbor, permissions: ["customer.read"] }, bay]);
+    begin({ rooftopId: harbor.rooftopId });
+    await noToast();
+  });
+
+  it("stays, once for each visit however often it is sent, and lists two", async () => {
+    await openArea(undefined, movingNow);
+    begin();
+    clock.at = liveToastRepeatMs * 2;
+    await advance(liveToastRepeatMs * 2);
+    begin();
+    await advance(50);
+    expect(await toastItems()).toHaveLength(1);
+    begin({ visitId: secondVisit });
+    expect(await toastItems()).toHaveLength(2);
+  });
+
+  it("goes when its visit ends, and only then", async () => {
+    await openArea();
+    begin();
+    begin({ visitId: secondVisit });
+    expect(await toastItems()).toHaveLength(2);
+    end(crmId("f6", 3));
+    await advance(50);
+    expect(await toastItems()).toHaveLength(2);
+    end(visitId.toUpperCase());
+    expect(await toastItems()).toHaveLength(1);
+    end(secondVisit);
+    expect(toasts()).not.toBeInTheDocument();
+  });
+
+  it("goes when I leave the CRM area", async () => {
+    const app = await openArea();
+    begin();
+    expect(await toastItems()).toHaveLength(1);
+    await typist().click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: /^Chat/ }));
+    await waitFor(() => {
+      expect(app.location()).toBe("/chat");
+    });
+    expect(toasts()).not.toBeInTheDocument();
+  });
+
+  const openReads = (app: CrmAreaResult, rooftopId = store) => app.crm.showroomRequests.filter((r) => r.path === `/api/showroom/${rooftopId}/open-visits`).length;
+
+  it("reads the lists at once with the toast, and its other copy reads nothing more", async () => {
+    const app = renderCrmArea("/crm/showroom");
+    await screen.findByRole("heading", { level: 1, name: "Showroom" });
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    await appSettled();
+    expect(openReads(app)).toBe(1);
+    act(() => {
+      fakeRealtime().emitCrm("assigned", "crm.showroom.visit_started", started());
+    });
+    await advance(1000);
+    expect(openReads(app)).toBe(2);
+    sendToEveryone("crm.showroom.visit_started", started());
+    await advance(16_000);
+    expect(openReads(app)).toBe(2);
+  });
+
+  describe("after a reconnect", () => {
+    const [first, second] = [visitOf(1, { id: visitId }), visitOf(2, { id: secondVisit })];
+    const reconnect = async () => {
+      act(() => {
+        fakeRealtime().drop();
+      });
+      act(() => {
+        fakeRealtime().restore();
+        fakeRealtime().retryNow();
+      });
+      await waitFor(() => {
+        expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+      });
+      await advance(1000);
+      await appSettled();
+    };
+    async function called(): Promise<CrmAreaResult> {
+      const app = await openArea();
+      app.crm.state.showroom.visits[store] = [first, second];
+      begin();
+      begin({ visitId: secondVisit });
+      expect(await toastItems()).toHaveLength(2);
+      return app;
+    }
+
+    it("goes when its visit ended meanwhile, and the other stays", async () => {
+      const app = await called();
+      app.crm.state.showroom.visits[store] = [second];
+      expect(openReads(app)).toBe(0);
+      await reconnect();
+      expect(await toastItems()).toHaveLength(1);
+      expect(openReads(app)).toBe(1);
+      end(secondVisit);
+      expect(toasts()).not.toBeInTheDocument();
+    });
+
+    it("stays when the list cannot be read", async () => {
+      const app = await called();
+      app.crm.state.showroom.visits[store] = [];
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status: 500, slug: "server-error", times: 9 }];
+      await reconnect();
+      await advance(10_000);
+      expect(await toastItems()).toHaveLength(2);
+    });
+
+    it("stays when the list is cut off without it", async () => {
+      const app = await called();
+      app.crm.state.showroom.visits[store] = Array.from({ length: maxOpenVisits + 1 }, (_, i) => visitOf(100 + i));
+      await reconnect();
+      expect(openReads(app)).toBe(1);
+      expect(await toastItems()).toHaveLength(2);
+    });
+
+    it("goes when the store is no longer mine", async () => {
+      const app = await called();
+      app.crm.state.showroom.failing = [{ method: "GET", path: "/open-visits", status: 404, slug: "not-found", times: 1 }];
+      await reconnect();
+      expect(toasts()).not.toBeInTheDocument();
+    });
+
+    it("reads nothing when nobody was called", async () => {
+      const app = await openArea();
+      await reconnect();
+      expect(openReads(app)).toBe(0);
+    });
+  });
+
+  it("does not call me to a visit whose end came first", async () => {
+    await openArea();
+    end(visitId);
+    begin();
+    await noToast();
+  });
+
+  it("a visit that ended is forgotten after a minute, one still open is not", async () => {
+    await openArea(undefined, movingNow);
+    begin();
+    begin({ visitId: secondVisit });
+    expect(await toastItems()).toHaveLength(2);
+    end(visitId);
+    clock.at = liveToastRepeatMs - 1;
+    begin();
+    await advance(50);
+    expect(await toastItems()).toHaveLength(1);
+    // Seen from outside only by a start that could not come so late: nothing is kept that would stop it.
+    clock.at = liveToastRepeatMs;
+    begin();
+    begin({ visitId: secondVisit });
+    expect(await toastItems()).toHaveLength(2);
+  });
+
+  it("closed by keyboard it stays closed, and focus goes back", async () => {
+    await openArea();
+    begin();
+    const u = typist();
+    const tasks = within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Tasks" });
+    tasks.focus();
+    const close = within(await screen.findByRole("region", { name: "Notifications" })).getByRole("button", { name: "Close" });
+    for (let i = 0; i < 50 && document.activeElement !== close; i += 1) await u.tab();
+    expect(close).toHaveFocus();
+    await u.keyboard("{Enter}");
+    expect(toasts()).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    begin();
+    await noToast();
+  });
+
+  it("the link selects the visit's store and keeps the choice", async () => {
+    const app = await openArea([bay, harbor]);
+    expect(storeChoice()).toHaveDisplayValue("Bay Motors");
+    begin({ rooftopId: harbor.rooftopId.toUpperCase() });
+    await screen.findByRole("region", { name: "Notifications" });
+    expect(storeChoice()).toHaveDisplayValue("Bay Motors");
+    await typist().click(link());
+    expect(await screen.findByRole("heading", { level: 1, name: "Showroom" })).toHaveFocus();
+    expect(app.location()).toBe("/crm/showroom");
+    expect(storeChoice()).toHaveDisplayValue("Harbor Motors");
+    expect(keptStore()).toBe(harbor.rooftopId);
+    expect(toasts()).not.toBeInTheDocument();
+    await appSettled();
+    expect(app.crm.showroomRequests.filter((r) => r.path.includes(bay.rooftopId))).toEqual([]);
+  });
+
+  it("on the Showroom page of another store the link shows the visit's store and focus goes to the heading", async () => {
+    const app = renderCrmArea("/crm/showroom", { stores: [bay, harbor] });
+    await screen.findByRole("heading", { level: 1, name: "Showroom" });
+    await appSettled();
+    begin({ rooftopId: harbor.rooftopId });
+    const u = typist();
+    (await screen.findByRole("button", { name: "Join the queue" })).focus();
+    for (let i = 0; i < 50 && document.activeElement !== link(); i += 1) await u.tab();
+    await u.keyboard("{Enter}");
+    expect(storeChoice()).toHaveDisplayValue("Harbor Motors");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name: "Showroom" })).toHaveFocus();
+    });
+    expect(app.location()).toBe("/crm/showroom");
+  });
+
+  it("at the store selected already the link only opens the page", async () => {
+    await openArea([bay, harbor]);
+    begin({ rooftopId: bay.rooftopId });
+    await screen.findByRole("region", { name: "Notifications" });
+    await typist().click(link());
+    await screen.findByRole("heading", { level: 1, name: "Showroom" });
+    expect(storeChoice()).toHaveDisplayValue("Bay Motors");
+  });
+
+  it.each([
+    ["the store", [bay, exampleStore]],
+    ["lead.read there", [bay, { ...harbor, permissions: ["customer.read"] }, exampleStore]],
+  ])("goes when I lose %s, and the store I work in stays", async (_what, next) => {
+    const app = await openArea([bay, harbor, exampleStore]);
+    await typist().selectOptions(storeChoice(), exampleStore.name);
+    begin({ rooftopId: harbor.rooftopId });
+    begin({ visitId: secondVisit, rooftopId: bay.rooftopId });
+    expect(await toastItems()).toHaveLength(2);
+    app.setStores(next);
+    readMe();
+    await waitFor(async () => {
+      expect(await toastItems()).toHaveLength(1);
+    });
+    expect(storeChoice()).toHaveDisplayValue(exampleStore.name);
+  });
+
+  it("goes when the person changes", async () => {
+    const app = await openArea();
+    begin();
+    expect(await toastItems()).toHaveLength(1);
+    app.account.state.userId = crmId("b0", 8);
+    readMe();
+    await waitFor(() => {
+      expect(toasts()).not.toBeInTheDocument();
+    });
+  });
+
+  it("no name from a showroom push reaches the toast, the console, the address or storage", async () => {
+    const calls = (["log", "info", "warn", "error", "debug"] as const).map((name) => vi.spyOn(console, name));
+    const app = await openArea();
+    begin({ customerName: "Jordan Sample", phone: "+15550100123" });
+    await screen.findByRole("region", { name: "Notifications" });
+    await typist().click(link());
+    await screen.findByRole("heading", { level: 1, name: "Showroom" });
+    await appSettled();
+    const kept = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.getItem(sessionStorage.key(index) ?? "") ?? "");
+    const said = calls.flatMap((spy) => spy.mock.calls.flat().map((arg) => String(arg)));
+    expect([document.body.textContent, ...app.locations, JSON.stringify(app.states), ...kept, ...said].filter((text) => /Jordan|5550100123/.test(text))).toEqual([]);
+    expect(calls.flatMap((spy) => spy.mock.calls)).toEqual([]);
   });
 });

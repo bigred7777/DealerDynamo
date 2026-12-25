@@ -660,6 +660,9 @@ otherwise (never in CI by default).
 - [ ] **RCSI must be on.** `READ_COMMITTED_SNAPSHOT` must be ON for the database (`SELECT is_read_committed_snapshot_on FROM sys.databases
       WHERE name = DB_NAME()` answers 1): plain reads on the send, callback and onboarding paths must not wait on rows another transaction
       holds, and chat's reads must not deadlock with its sends. The migrator does not switch it on.
+- [ ] **Showroom, Workers.** The Workers must run the build with the showroom's personal push before anyone gets "You're up".
+- [ ] **Showroom, no overlap.** Deploys do not overlap: an older API instance writes walk-in events without who logged them, so a salesperson
+      who logs their own walk-in would be told "You're up".
 - [ ] **Kill switch off.** `Crm:Messaging:ForceLogging` unset or `false` (a warning is logged at startup when it is on outside Development).
 - [ ] **Spec 12 checklist** above answered.
 

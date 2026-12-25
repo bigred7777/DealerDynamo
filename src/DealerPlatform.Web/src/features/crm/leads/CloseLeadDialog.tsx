@@ -8,7 +8,9 @@ import { Banner, Button, CharacterCount, Dialog, Field, TextArea, useToast } fro
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { LeadDetail } from "../crmTypes";
+import { useReadAgain } from "../readAgain";
 import { readLead } from "./leadQueries";
+import { leadNotRead } from "./leadRefusals";
 import { useCloseLead, useCloseOpportunity, type OpportunityOutcome } from "./leadWrites";
 import { leadWords } from "./leadWords";
 import styles from "./LeadPage.module.css";
@@ -33,10 +35,11 @@ function reasonProblem(reason: string): string | undefined {
   return undefined;
 }
 
-function refusalOf(error: unknown, unclear: string): Refusal {
+/** `answered`: whether the lead was read again after an unclear outcome; only then is it said. */
+function refusalOf(error: unknown, answered: boolean): Refusal {
   if (isStaleWrite(error)) return { title: words.stale, line: words.staleNext, stale: true };
   if (error instanceof ApiError && error.status === 428) return { title: error.message, stale: true };
-  if (isUnclearOutcome(error)) return { title: unclear, line: words.unclear.next };
+  if (isUnclearOutcome(error)) return { title: words.unclear.close, line: answered ? words.unclear.next : words.unclear.notRead };
   if (error instanceof ApiError && error.status === 404) return { title: words.gone, final: true };
   return { title: words.notSaved, line: crmErrorMessage(error) };
 }
@@ -65,6 +68,7 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const formId = useId();
   const howId = useId();
   // The copy the next save is made from: what was opened, then what a Reload read (its version is sent; B-I1 compares the rest).
@@ -86,7 +90,7 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
       setBasis(fresh);
       setRefusal(fresh.status === "New" || fresh.status === "Working" ? undefined : { title: words.close.cannotNow(words.statusName[fresh.status]), final: true });
     } catch (error) {
-      setRefusal(refusalOf(error, words.unclear.close));
+      setRefusal(leadNotRead(error));
     } finally {
       setReloading(false);
     }
@@ -125,17 +129,18 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
           return;
         }
         if (isUnclearOutcome(error) || (error instanceof ApiError && error.status === 404)) {
-          void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
           void queryClient.invalidateQueries({ queryKey: crmKeys.customer(opened.customerId) });
         }
+        if (error instanceof ApiError && error.status === 404) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
         if (isUnclearOutcome(error)) onUnclear?.(sent);
         if (mayBeAccessChange(error)) void auth.refresh();
-        setRefusal(refusalOf(error, words.unclear.close));
+        setRefusal(refusalOf(error, isUnclearOutcome(error) && (await again.record(crmKeys.lead(opened.id)))));
       }
     });
   };
 
-  const busy = close.isPending || reloading;
+  const saving = close.isPending || again.reading;
+  const busy = saving || reloading;
   const final = refusal?.final === true;
   return (
     <Dialog
@@ -149,7 +154,7 @@ export function CloseLeadDialog({ lead: opened, opportunityId, onClosed, onUncle
             {words.close.cancel}
           </Button>
           {!final && (
-            <Button variant="danger" type="submit" form={formId} busy={close.isPending}>
+            <Button variant="danger" type="submit" form={formId} busy={saving}>
               {words.close.save}
             </Button>
           )}
@@ -218,6 +223,7 @@ export function CloseOpportunityDialog({ lead, opportunityId, reason: remembered
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const formId = useId();
   const [reason, setReason] = useState(remembered);
   const [reasonError, setReasonError] = useState<string | undefined>(undefined);
@@ -253,13 +259,18 @@ export function CloseOpportunityDialog({ lead, opportunityId, reason: remembered
           setRefusal({ title: words.opportunityMoved });
           return;
         }
+        if (isUnclearOutcome(error)) {
+          const answered = await again.record(crmKeys.opportunity(opportunityId));
+          setRefusal({ title: words.unclear.opportunity, line: answered ? words.unclear.opportunityNext : words.unclear.opportunityNotRead });
+          return;
+        }
         if (mayBeAccessChange(error)) void auth.refresh();
-        setRefusal(isUnclearOutcome(error) ? { title: words.unclear.opportunity, line: words.unclear.next } : { title: words.notSaved, line: crmErrorMessage(error) });
+        setRefusal({ title: words.notSaved, line: crmErrorMessage(error) });
       }
     });
   };
 
-  const busy = closeOpportunity.isPending;
+  const busy = closeOpportunity.isPending || again.reading;
   return (
     <Dialog
       title={words.half.dialogTitle}

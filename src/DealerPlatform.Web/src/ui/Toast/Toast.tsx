@@ -4,12 +4,12 @@ import { Button } from "../Button/Button";
 import { cx } from "../cx";
 import type { Tone } from "../palette";
 import shared from "../shared.module.css";
-import { ToastContext, toastRegionAttribute, type ToastApi, type ToastLink, type ToastOptions } from "./toastContext";
+import { ToastContext, toastIdAttribute, toastRegionAttribute, type ToastApi, type ToastLink, type ToastOptions } from "./toastContext";
 import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
 export const toastDuration = 6000;
-/** The most toasts shown at once: a new one closes the oldest, so the stack never hides much of the page. */
+/** The most toasts shown at once, so the stack never hides much of the page; beside as many that stay there is one more place (`toastThatGoes`). */
 export const maxVisibleToasts = 3;
 
 interface ToastEntry {
@@ -17,12 +17,31 @@ interface ToastEntry {
   message: string;
   tone: Tone;
   link?: ToastLink | undefined;
+  stays: boolean;
 }
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
 
-/** Marks each visible toast with its number, so `dismiss(id)` can tell whether focus is inside it. */
-const toastIdAttribute = "data-toast-id";
+/** Marks a visible toast that stays until it is closed. */
+const toastStaysAttribute = "data-toast-stays";
+
+/**
+ * The one of the `shown` toasts (oldest first) that must close for a new one: the oldest that does not stay. One that stays closes only
+ * for a fourth that stays. Beside three that stay an ordinary one still has a place: what it says (a problem, above all) must be seen.
+ */
+function toastThatGoes<T>(shown: readonly T[], isStaying: (toast: T) => boolean, newOneStays: boolean): T | undefined {
+  const staying = shown.filter(isStaying);
+  if (newOneStays && staying.length >= maxVisibleToasts) return staying[0];
+  const passing = shown.filter((toast) => !isStaying(toast));
+  const places = Math.max(1, maxVisibleToasts - staying.length - (newOneStays ? 1 : 0));
+  return passing.length + (newOneStays ? 0 : 1) > places ? passing[0] : undefined;
+}
+
+/** `toasts` with `added`, and without the one that must close for it. */
+function withAdded(toasts: ToastEntry[], added: ToastEntry): ToastEntry[] {
+  const goes = toastThatGoes(toasts, (toast) => toast.stays, added.stays);
+  return [...toasts.filter((toast) => toast !== goes), added];
+}
 
 function MessageText({ toast }: { toast: ToastEntry }) {
   const prefix = prefixes[toast.tone];
@@ -46,7 +65,8 @@ function ToastLinkView({ link, describedBy, onFollow }: { link: ToastLink; descr
       to={link.to}
       className={styles.link}
       aria-describedby={describedBy}
-      onClick={() => {
+      onClick={(event) => {
+        if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) link.onFollow?.();
         onFollow(`${location.pathname}${location.search}` === link.to);
       }}
     >
@@ -73,12 +93,12 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
   }, [onDismiss, toast.id]);
 
   useEffect(() => {
-    if (paused || hovered) return undefined;
+    if (toast.stays || paused || hovered) return undefined;
     const timer = setTimeout(dismiss, toastDuration);
     return () => {
       clearTimeout(timer);
     };
-  }, [paused, hovered, dismiss]);
+  }, [toast.stays, paused, hovered, dismiss]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLLIElement>) {
     if (event.key === "Escape") {
@@ -95,7 +115,7 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
       ref={itemRef}
       className={cx(styles.toast, styles[toast.tone], toast.link !== undefined && styles.withLink)}
       data-tone={toast.tone}
-      {...{ [toastIdAttribute]: String(toast.id) }}
+      {...{ [toastIdAttribute]: String(toast.id), ...(toast.stays ? { [toastStaysAttribute]: "" } : {}) }}
       onMouseEnter={() => {
         setHovered(true);
       }}
@@ -152,7 +172,8 @@ function focusFallback() {
  *   new toast is announced once and earlier ones are not re-read;
  * - the visible list, with each toast's Close button, sits in a separate region labelled "Notifications" that is not live and is
  *   rendered only while there are toasts.
- * Each toast dismisses itself after `toastDuration`, paused while hovered or focused; Close or Escape closes it. When a focused
+ * Each toast dismisses itself after `toastDuration`, paused while hovered or focused (one that `stays` does not); Close or Escape
+ * closes it. When a focused
  * toast closes, focus returns to the element it came from (or <main>).
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -174,11 +195,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       show(message: string, options?: ToastOptions) {
         const id = nextId.current++;
-        // At the cap, the oldest shown closes first (focus inside it goes back as on Close).
-        const shown = document.querySelectorAll(`[${toastIdAttribute}]`);
-        const oldest = shown.length >= maxVisibleToasts ? shown[0] : undefined;
-        if (oldest !== undefined) dismiss(Number(oldest.getAttribute(toastIdAttribute)), oldest.contains(document.activeElement));
-        setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral", link: options?.link }].slice(-maxVisibleToasts));
+        const stays = options?.stays ?? false;
+        // The one that must go closes first (focus inside it goes back as on Close).
+        const shown = [...document.querySelectorAll(`[${toastIdAttribute}]`)];
+        const goes = toastThatGoes(shown, (item) => item.hasAttribute(toastStaysAttribute), stays);
+        if (goes !== undefined) dismiss(Number(goes.getAttribute(toastIdAttribute)), goes.contains(document.activeElement));
+        setToasts((current) => withAdded(current, { id, message, tone: options?.tone ?? "neutral", link: options?.link, stays }));
         return id;
       },
       dismiss(id: number) {

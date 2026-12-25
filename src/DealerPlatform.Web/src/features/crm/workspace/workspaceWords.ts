@@ -169,6 +169,11 @@ export const workspaceWords = {
     visit: "Log a visit",
     toLead: (store: string) => `This goes on the customer's open lead at ${store}.`,
     toCustomer: "This goes on the customer's record.",
+    /** Log a visit only: it is not the showroom's own Log a showroom visit, which people with that button are pointed to. */
+    visitOnly: "This only adds to the history.",
+    visitInstead: "If the customer is in the showroom now, use Log a showroom visit.",
+    /** The same when they are in the showroom already: the page then has the link In the showroom now in that button's place. */
+    visitHere: "The customer's showroom visit is under In the showroom now.",
     direction: "Who called",
     outbound: "You called them",
     inbound: "They called you",
@@ -259,6 +264,7 @@ export const workspaceWords = {
     personGone: "That person can no longer take tasks here. Pick someone else.",
     unclear: { title: "We could not tell whether this was saved.", next: "Check the tasks before you add it again." },
     unclearChange: "The tasks were read again. Check the task before you try again.",
+    unclearNotRead: "We could not read the tasks again. Check your connection, then reload the page before you try again.",
     zoneEcho: (time: string, zone: string) => `${time}, ${zone}`,
   },
   appointments: {

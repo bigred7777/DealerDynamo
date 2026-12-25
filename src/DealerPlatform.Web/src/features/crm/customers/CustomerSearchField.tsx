@@ -16,6 +16,8 @@ const searchable = (text: string) => text.includes("@") || text.trim().length >=
 export interface CustomerSearchFieldProps {
   /** The customer chosen: their id, and the name they are shown by (for the next dialog's "For ..." line, on screen only). */
   onPick: (customer: { id: string; name: string }) => void;
+  /** What the caller found wrong, under the box: nobody chosen yet, for example. The field's own check comes first. */
+  error?: string | undefined;
 }
 
 /**
@@ -25,7 +27,7 @@ export interface CustomerSearchFieldProps {
  * this field's state and the in-memory query only, never the address, storage, history state, the console or an announcement (the
  * count line says how many matched, never what was searched for).
  */
-export function CustomerSearchField({ onPick }: CustomerSearchFieldProps) {
+export function CustomerSearchField({ onPick, error }: CustomerSearchFieldProps) {
   const formId = useId();
   const [typed, setTyped] = useState("");
   const [applied, setApplied] = useState("");
@@ -90,7 +92,7 @@ export function CustomerSearchField({ onPick }: CustomerSearchFieldProps) {
     <div className={styles.pick}>
       <form id={formId} role="search" aria-label={pick.label} className={styles.search} onSubmit={onSearch} noValidate>
         <div className={styles.searchField}>
-          <Field label={pick.label} help={words.searchHelp} error={tooShort || refused ? words.tooShort : undefined}>
+          <Field label={pick.label} help={words.searchHelp} error={tooShort || refused ? words.tooShort : error}>
             <TextInput
               ref={boxRef}
               type="search"

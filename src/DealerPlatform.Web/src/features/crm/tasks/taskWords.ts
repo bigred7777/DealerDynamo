@@ -82,4 +82,5 @@ export const taskWords = {
   personGoneNoName: "That person can no longer be given this task. Choose someone else.",
   unclear: "We could not tell whether the task was reassigned.",
   unclearNext: "The tasks were read again. Check the task before you try again.",
+  unclearNotRead: "We could not read the tasks again. Check your connection, then reload the page before you try again.",
 } as const;

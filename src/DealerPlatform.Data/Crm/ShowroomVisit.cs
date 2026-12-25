@@ -32,5 +32,8 @@ public class ShowroomVisitConfiguration : IEntityTypeConfiguration<ShowroomVisit
         b.HasOne<Opportunity>().WithMany().HasForeignKey(x => x.OpportunityId);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.SalespersonId);
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.ArrivedAt });
+        // CRM showroom Task 2: "in the showroom now" (a store's open visits, newest first) seeks this small filtered index instead of reading
+        // every visit the store ever logged. The filter is what the query says: DepartedAt == null, and the soft-delete filter.
+        b.HasIndex(x => new { x.TenantId, x.RooftopId, x.ArrivedAt }, "IX_ShowroomVisit_Open").HasFilter("[DepartedAt] IS NULL AND [IsDeleted] = 0");
     }
 }

@@ -347,6 +347,34 @@ describe("Toast", () => {
       expect(save).toHaveFocus();
     });
 
+    it("tells the caller of a plain press, and not of one that opens another tab", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      const followed = vi.fn();
+      function Follower() {
+        const toast = useToast();
+        return (
+          <Button
+            variant="primary"
+            onClick={() => {
+              toast.show("Look here.", { link: { label: "Open it", to: "/there", onFollow: followed } });
+            }}
+          >
+            Save
+          </Button>
+        );
+      }
+      renderWithProviders(<Follower />);
+      const save = screen.getByRole("button", { name: "Save" });
+      await user.click(save);
+      await user.keyboard("{Control>}");
+      await user.click(visible().getByRole("link", { name: "Open it" }));
+      await user.keyboard("{/Control}");
+      expect(followed).not.toHaveBeenCalled();
+      await user.click(save);
+      await user.click(visible().getByRole("link", { name: "Open it" }));
+      expect(followed).toHaveBeenCalledTimes(1);
+    });
+
     it("has no axe violations with a link showing", async () => {
       vi.useRealTimers();
       const user = userEvent.setup();
@@ -400,6 +428,166 @@ describe("Toast", () => {
     await user.click(screen.getByRole("button", { name: "Test: close the first" }));
     expect(visible().getAllByRole("listitem")).toHaveLength(1);
   });
+
+  describe("one that stays until it is closed", () => {
+    function Both() {
+      const toast = useToast();
+      return (
+        <main>
+          <Button
+            variant="primary"
+            onClick={() => {
+              toast.show("Come here.", { stays: true });
+            }}
+          >
+            Call
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              toast.show("Saved.");
+            }}
+          >
+            Save
+          </Button>
+        </main>
+      );
+    }
+    const messages = () => visible().getAllByRole("listitem").map((item) => item.querySelector("p")?.textContent);
+
+    it("outlasts the others, is announced once and takes no focus", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      render(
+        <ToastProvider>
+          <Both />
+        </ToastProvider>,
+      );
+      const call = screen.getByRole("button", { name: "Call" });
+      await user.click(call);
+      const announced = screen.getByRole("status").firstElementChild;
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(messages()).toEqual(["Come here.", "Saved."]);
+      act(() => {
+        vi.advanceTimersByTime(toastDuration * 100);
+      });
+      expect(messages()).toEqual(["Come here."]);
+      // The same node still: it is not read out again.
+      expect(screen.getByRole("status").children).toHaveLength(1);
+      expect(screen.getByRole("status").firstElementChild).toBe(announced);
+      expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+      vi.useRealTimers();
+      expect(await axe(document.body)).toHaveNoViolations();
+    });
+
+    it.each(["{Enter}", "{Escape}"])("goes with the keyboard: %s on its Close button", async (key) => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      render(
+        <ToastProvider>
+          <Both />
+        </ToastProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: "Call" }));
+      await user.tab();
+      await user.tab();
+      expect(visible().getByRole("button", { name: "Close" })).toHaveFocus();
+      await user.keyboard(key);
+      expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    });
+
+    it("is not the one closed to make room while there is another", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      render(
+        <ToastProvider>
+          <Both />
+        </ToastProvider>,
+      );
+      const [call, save] = [screen.getByRole("button", { name: "Call" }), screen.getByRole("button", { name: "Save" })];
+      await user.click(call);
+      for (let i = 0; i < 4; i += 1) await user.click(save);
+      expect(messages()).toEqual(["Come here.", "Saved.", "Saved."]);
+      // More that stay: the last ordinary one keeps a place of its own beside three of them.
+      for (let i = 0; i < 2; i += 1) await user.click(call);
+      expect(messages()).toEqual(["Come here.", "Saved.", "Come here.", "Come here."]);
+    });
+
+    it("three that stay leave one more place, where an ordinary one is seen", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      function Three() {
+        const toast = useToast();
+        return (
+          <>
+            <Button variant="secondary" onClick={() => toast.show("Come here.", { stays: true })}>
+              Call
+            </Button>
+            <Button variant="secondary" onClick={() => toast.show("The walk-in was not logged.", { tone: "bad" })}>
+              Fail
+            </Button>
+            <Button variant="secondary" onClick={() => toast.show("Saved.")}>
+              Save
+            </Button>
+          </>
+        );
+      }
+      render(
+        <ToastProvider>
+          <Three />
+        </ToastProvider>,
+      );
+      const press = (name: string) => user.click(screen.getByRole("button", { name }));
+      const ids = () => visible().getAllByRole("listitem").map((item) => item.getAttribute("data-toast-id"));
+      const three = ["Come here.", "Come here.", "Come here."];
+      for (let i = 0; i < 3; i += 1) await press("Call");
+      const staying = ids();
+
+      // Seen beside them, and gone after its own time; the three stay.
+      await press("Fail");
+      expect(messages()).toEqual([...three, "Problem: The walk-in was not logged."]);
+      expect(screen.getByRole("status")).toHaveTextContent(/Problem: The walk-in was not logged\.$/);
+      act(() => {
+        vi.advanceTimersByTime(toastDuration + 100);
+      });
+      expect(messages()).toEqual(three);
+      expect(ids()).toEqual(staying);
+
+      // The place is for one: the next ordinary one takes it.
+      await press("Fail");
+      await press("Save");
+      expect(messages()).toEqual([...three, "Saved."]);
+      expect(ids().slice(0, 3)).toEqual(staying);
+
+      // A fourth that stays closes the oldest that stays, not the ordinary one.
+      await press("Call");
+      expect(messages()).toEqual(["Come here.", "Come here.", "Saved.", "Come here."]);
+      expect(ids().slice(0, 2)).toEqual(staying.slice(1));
+    });
+
+    it("keeps its place among several shown at once", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      function Burst() {
+        const toast = useToast();
+        return (
+          <Button
+            variant="primary"
+            onClick={() => {
+              toast.show("Come here.", { stays: true });
+              for (let i = 1; i <= 4; i += 1) toast.show(`Saved ${String(i)}.`);
+            }}
+          >
+            Burst
+          </Button>
+        );
+      }
+      render(
+        <ToastProvider>
+          <Burst />
+        </ToastProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: "Burst" }));
+      expect(messages()).toEqual(["Come here.", "Saved 3.", "Saved 4."]);
+    });
+  });
+
   it("shows at most three toasts: a fourth closes the oldest", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
     function Many() {

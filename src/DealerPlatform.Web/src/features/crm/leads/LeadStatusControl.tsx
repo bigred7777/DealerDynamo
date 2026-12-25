@@ -10,8 +10,10 @@ import { Banner, Button, Dialog, Pill, useToast, type Tone } from "../../../ui";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { LeadDetail } from "../crmTypes";
+import { useReadAgain } from "../readAgain";
 import { CloseLeadDialog, CloseOpportunityDialog } from "./CloseLeadDialog";
 import { readLead } from "./leadQueries";
+import { leadNotRead } from "./leadRefusals";
 import { leadTransitions, type LeadStatus } from "./leadTransitions";
 import { useChangeLeadStatus, type OpportunityOutcome } from "./leadWrites";
 import { leadWords } from "./leadWords";
@@ -38,10 +40,11 @@ export interface LeadStatusControlProps {
   opportunity: { known: true; id: string; open: boolean; sold: boolean } | { known: true; id: undefined } | { known: false };
 }
 
-function refusalOf(error: unknown, unclear: string): Refusal {
+/** `answered`: whether the lead was read again after an unclear outcome; only then is it said. */
+function refusalOf(error: unknown, answered: boolean): Refusal {
   if (isStaleWrite(error)) return { title: words.stale, line: words.staleAction, stale: true };
   if (error instanceof ApiError && error.status === 428) return { title: error.message, stale: true };
-  if (isUnclearOutcome(error)) return { title: unclear, line: words.unclear.next };
+  if (isUnclearOutcome(error)) return { title: words.unclear.status, line: answered ? words.unclear.next : words.unclear.notRead };
   if (error instanceof ApiError && error.status === 404) return { title: words.gone };
   return { title: words.notSaved, line: crmErrorMessage(error) };
 }
@@ -60,6 +63,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const headingId = useId();
   const helpId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -110,7 +114,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
         pendingFocus.current = "action";
         setRefusal(undefined);
       } catch (error) {
-        setRefusal(refusalOf(error, words.unclear.status));
+        setRefusal(leadNotRead(error));
       }
     });
 
@@ -132,9 +136,9 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
           setRefusal({ title: words.statusMoved });
           return;
         }
-        if (isUnclearOutcome(error) || (error instanceof ApiError && error.status === 404)) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(lead.id) });
+        if (error instanceof ApiError && error.status === 404) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(lead.id) });
         if (mayBeAccessChange(error)) void auth.refresh();
-        setRefusal(refusalOf(error, words.unclear.status));
+        setRefusal(refusalOf(error, isUnclearOutcome(error) && (await again.record(crmKeys.lead(lead.id)))));
       }
     });
 
@@ -191,7 +195,7 @@ export function LeadStatusControl({ lead, canWork, opportunity }: LeadStatusCont
         <div className={styles.actions}>
           {offerWorking && (
             <span className={styles.withHelp}>
-              <Button ref={workRef} variant="secondary" busy={change.isPending} aria-describedby={lead.status === "Duplicate" ? helpId : undefined} onClick={work}>
+              <Button ref={workRef} variant="secondary" busy={change.isPending || again.reading} aria-describedby={lead.status === "Duplicate" ? helpId : undefined} onClick={work}>
                 {lead.status === "Duplicate" ? words.workAfterAll : words.markWorking}
               </Button>
               {lead.status === "Duplicate" && (
@@ -292,6 +296,7 @@ function ConvertedDialog({
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   // The copy the next save is made from: what was opened, then what a Reload read (its version is sent; B-I1 compares the rest).
   const [basis, setBasis] = useState(opened);
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
@@ -305,7 +310,7 @@ function ConvertedDialog({
       setBasis(fresh);
       setRefusal(fresh.status === "Working" ? undefined : { title: words.statusMoved, final: true });
     } catch (error) {
-      setRefusal(refusalOf(error, words.unclear.status));
+      setRefusal(leadNotRead(error));
     } finally {
       setReloading(false);
     }
@@ -326,14 +331,15 @@ function ConvertedDialog({
           await readAgain();
           return;
         }
-        if (isUnclearOutcome(error) || (error instanceof ApiError && error.status === 404)) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
+        if (error instanceof ApiError && error.status === 404) void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
         if (mayBeAccessChange(error)) void auth.refresh();
-        const said = refusalOf(error, words.unclear.status);
+        const said = refusalOf(error, isUnclearOutcome(error) && (await again.record(crmKeys.lead(opened.id))));
         setRefusal(said.stale === true ? { ...said, line: words.staleNext } : said);
       }
     });
 
-  const busy = change.isPending || reloading;
+  const saving = change.isPending || again.reading;
+  const busy = saving || reloading;
   const final = refusal?.final === true;
   return (
     <Dialog
@@ -360,7 +366,7 @@ function ConvertedDialog({
             {words.converted.keep}
           </Button>
           {!final && (
-            <Button variant="primary" busy={change.isPending} onClick={yes}>
+            <Button variant="primary" busy={saving} onClick={yes}>
               {words.converted.yes}
             </Button>
           )}

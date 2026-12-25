@@ -112,6 +112,8 @@
 
   /* Controls: 44px targets as in the mockups */
   --control-min-height: 2.75rem;
+  /* A dialog at its widest; toasts stand beside it from 1024px (Toast.module.css) */
+  --dialog-width: 34rem;
   --focus-ring-width: 3px;
   --focus-ring-offset: 2px;
 

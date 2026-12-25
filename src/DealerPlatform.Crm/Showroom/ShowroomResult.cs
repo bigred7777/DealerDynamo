@@ -14,12 +14,17 @@ public enum ShowroomOutcome
     VisitAlreadyEnded,
     /// <summary>Join by someone already in the rooftop's queue (409).</summary>
     AlreadyInQueue,
-    /// <summary>Leave, away or back by someone not in the rooftop's queue (409).</summary>
+    /// <summary>Leave, away or back by someone not in the rooftop's queue (409), or a manager moving or removing a non-member (404).</summary>
     NotInQueue,
+    /// <summary>A manager's move whose two members are not neighbours in that direction now (409): the queue changed since it was read.</summary>
+    QueueChanged,
 }
 
 /// <summary>The visit a walk-in logged.</summary>
-public sealed record VisitStarted(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId);
+/// <param name="CustomerCreated">
+/// Whether a customer was made for it: false when the caller named one, or when the person typed in matched an existing customer.
+/// </param>
+public sealed record VisitStarted(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId, bool CustomerCreated);
 
 /// <param name="Outcome">How it ended.</param>
 /// <param name="Errors">Field errors for <see cref="ShowroomOutcome.Invalid"/>.</param>

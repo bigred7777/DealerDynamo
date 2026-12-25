@@ -42,6 +42,7 @@ describe("paths", () => {
     expect(paths.crm.customer(id)).toBe(`/crm/customers/${id}`);
     expect(paths.crm.tasks).toBe("/crm/tasks");
     expect(paths.crm.appointments).toBe("/crm/appointments");
+    expect(paths.crm.showroom).toBe("/crm/showroom");
     expect(paths.crm.dashboard).toBe("/crm/dashboard");
     expect(routePatterns.crm).toBe("/crm");
     expect(isRecordId(id)).toBe(true);

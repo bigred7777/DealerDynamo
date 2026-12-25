@@ -10,6 +10,9 @@ const channelNoun: Record<Channel, string> = { Sms: "texts", Email: "email" };
 /** "1 customer matches.", "12 customers match." */
 const matches = (n: number) => (n === 1 ? "1 customer matches." : `${String(n)} customers match.`);
 
+/** After an unclear outcome, when the customer could not be read again either. */
+const notRead = "We could not read the customer again. Check your connection, then reload the page before you try again.";
+
 export const customerWords = {
   noName: "Customer with no name",
   list: {
@@ -102,7 +105,7 @@ export const customerWords = {
     staleNext: "Reload to see the record as it is now.",
     reload: "Reload",
     notSaved: "The change was not saved.",
-    unclear: { title: "We could not tell whether the change was saved.", next: "The customer was read again. Check it before you try again." },
+    unclear: { title: "We could not tell whether the change was saved.", next: "The customer was read again. Check it before you try again.", notRead },
   },
   page: {
     documentTitle: "Customer",
@@ -136,7 +139,7 @@ export const customerWords = {
     } as Record<Channel, (point: string) => string>,
     stopConfirm: "Record that they asked to stop",
     notRecorded: "Nothing was recorded.",
-    unclear: { title: "We could not tell whether it was recorded.", next: "The customer's consent was read again. Check it before you record it again." },
+    unclear: { title: "We could not tell whether it was recorded.", next: "The customer's consent was read again. Check it before you record it again.", notRead },
   },
   points: {
     phones: "Phone numbers",
@@ -166,7 +169,7 @@ export const customerWords = {
     clearText:
       "Only clear it when you know the address works now, for example after the customer fixed their mailbox. This clears it for every customer of your dealership with this address.",
     notCleared: "The bounce was not cleared.",
-    unclear: { title: "We could not tell whether the change was saved.", next: "The customer was read again. Check it before you try again." },
+    unclear: { title: "We could not tell whether the change was saved.", next: "The customer was read again. Check it before you try again.", notRead },
   },
   profile: {
     title: "Profile",
@@ -185,7 +188,7 @@ export const customerWords = {
     save: "Save",
     cancel: "Cancel",
     notSaved: "The profile was not saved.",
-    unclear: { title: "We could not tell whether the profile was saved.", next: "The customer was read again. Check it before you try again." },
+    unclear: { title: "We could not tell whether the profile was saved.", next: "The customer was read again. Check it before you try again.", notRead },
     staleNext: "Reload to see the record as it is now. What you typed stays.",
     storeGone: "You can no longer choose that store. Choose another one.",
     /** After Reload, under a field both people changed: the colleague's value (the person's own stays). */

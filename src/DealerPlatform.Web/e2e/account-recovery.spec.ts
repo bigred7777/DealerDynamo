@@ -271,7 +271,7 @@ test("staff make an Active colleague an administrator, who sees Administration a
   await signIn(rileyPage, riley.account);
   await expect(rileyPage).toHaveURL(/\/crm$/);
   const rileyMenu = rileyPage.getByRole("navigation", { name: "Main menu" });
-  await expect(rileyMenu.getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Chat"]);
+  await expect(rileyMenu.getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Chat"]);
 
   const section = await peopleAndAccess();
   const row = personRow(section, colleague.name);
@@ -294,7 +294,7 @@ test("staff make an Active colleague an administrator, who sees Administration a
   await rileyPage.reload();
   await expect(rileyPage.getByRole("heading", { level: 1, name: "My day" })).toBeVisible();
   // An administrator holds every permission at every store: the Dashboard too, and Administration.
-  await expect(rileyMenu.getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Dashboard", "Chat", "Administration"]);
+  await expect(rileyMenu.getByRole("link")).toHaveText(["My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom", "Dashboard", "Chat", "Administration"]);
   await rileyMenu.getByRole("link", { name: "Administration" }).click();
   await expect(rileyPage.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 

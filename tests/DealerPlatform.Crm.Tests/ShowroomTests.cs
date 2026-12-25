@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
@@ -11,6 +12,7 @@ using DealerPlatform.Identity;
 using DealerPlatform.Testing.Api;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Crm.Tests;
@@ -23,6 +25,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     private const string NotFound = "https://dealer-platform/errors/not-found";
     private const string NoSalespersonAvailable = "https://dealer-platform/errors/no-salesperson-available";
     private const string VisitAlreadyEnded = "https://dealer-platform/errors/visit-already-ended";
+    private const string Conflict = "https://dealer-platform/errors/conflict";
     private const string Eastern = "Eastern Standard Time";
 
     private static readonly string[] Desk = ["lead.read", "lead.write", "lead.assign"];
@@ -189,7 +192,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(visit.VisitId, started[0].GetProperty("visitId").GetGuid());
         Assert.Equal(a, started[0].GetProperty("rooftopId").GetGuid());
         Assert.Equal(first, started[0].GetProperty("salespersonId").GetGuid());
-        Assert.Equal(["rooftopId", "salespersonId", "visitId"], started[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["actorUserId", "rooftopId", "salespersonId", "visitId"], started[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         var changed = await OutboxAsync(tenantId, "crm.upqueue.changed");
         Assert.Equal(2, changed.Count);
         Assert.All(changed, c => Assert.Equal(a, c.GetProperty("rooftopId").GetGuid()));
@@ -212,7 +215,9 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await SeedQueueAsync(tenantId, a, (busy, UpQueueStatus.WithCustomer), (away, UpQueueStatus.Away));
         var email = $"n{Guid.NewGuid():N}@x.example";
 
-        await ProblemAsync(await WalkInAsync(user, a, newCustomer: NewCustomer(email: email)), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        const string detail = "Nobody in the up queue is available and able to take customers.";
+        var refused = await ProblemAsync(await WalkInAsync(user, a, newCustomer: NewCustomer(email: email)), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        Assert.Equal(detail, refused.GetProperty("detail").GetString());
 
         // Nothing was written: no customer, visit, opportunity or event; the queue is unchanged.
         Assert.False(await ReadAsync(tenantId, db => db.Set<CustomerEmail>().AnyAsync(e => e.Address == email)));
@@ -221,10 +226,11 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
         Assert.Equal([(busy, 1, UpQueueStatus.WithCustomer), (away, 2, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
 
-        // An empty queue is the same answer.
+        // An empty queue is the same answer, and its words are true of it too.
         await using (var db = TenantScope.Create(Sql, tenantId))
             await db.Set<UpQueue>().ExecuteDeleteAsync();
-        await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        refused = await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        Assert.Equal(detail, refused.GetProperty("detail").GetString());
     }
 
     [Fact]
@@ -757,6 +763,9 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await JsonAsync(await op.SendAsync(As(HttpMethod.Get, $"/api/showroom/{a}/up-queue")), HttpStatusCode.OK);
         foreach (var action in new[] { "join", "leave", "away", "back" })
             Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/{action}"))).StatusCode);
+        var move = As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/move");
+        move.Content = JsonContent.Create(new { userId = Guid.NewGuid(), direction = "up", passingUserId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(move)).StatusCode);
         Assert.Empty(await QueueAsync(tenantId, a));
     }
 
@@ -776,6 +785,521 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await TestSignIn.VerifyAuthenticatorAsync(client, Totp.Code(key, _api.Time.GetUtcNow()));
         await TestSignIn.RefreshAntiforgeryAsync(client);
         return client;
+    }
+
+    // ---------------------------------------------------------------- CRM showroom Task 1: move one person, who can take customers
+
+    private static Task<HttpResponseMessage> MoveAsync(SignedInUser user, Guid rooftopId, Guid userId, string direction, Guid passingUserId) =>
+        user.Client.PostAsJsonAsync($"/api/showroom/{rooftopId}/up-queue/move", new { userId, direction, passingUserId });
+
+    private static List<(Guid UserId, bool CanTakeCustomers)> Takers(JsonElement queue) =>
+        [.. queue.EnumerateArray().Select(i => (i.GetProperty("userId").GetGuid(), i.GetProperty("canTakeCustomers").GetBoolean()))];
+
+    [Fact]
+    public async Task Move_up_swaps_with_the_member_above_and_enqueues_changed()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        var z = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Away), (z, UpQueueStatus.WithCustomer));
+
+        // The neighbour is the next row whatever its status; statuses are kept.
+        var answer = await JsonAsync(await MoveAsync(user, a, z, "up", passingUserId: y), HttpStatusCode.OK);
+        Assert.Equal([x, z, y], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal([1, 2, 3], answer.EnumerateArray().Select(i => i.GetProperty("position").GetInt32()));
+        Assert.Equal([(x, 1, UpQueueStatus.Available), (z, 2, UpQueueStatus.WithCustomer), (y, 3, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
+        var changed = Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+        Assert.Equal(["rooftopId"], changed.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(a, changed.GetProperty("rooftopId").GetGuid());
+
+        // Down swaps with the member below.
+        await JsonAsync(await MoveAsync(user, a, x, "down", passingUserId: z), HttpStatusCode.OK);
+        Assert.Equal([(z, 1, UpQueueStatus.WithCustomer), (x, 2, UpQueueStatus.Available), (y, 3, UpQueueStatus.Away)], await QueueAsync(tenantId, a));
+        Assert.Equal(2, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
+    }
+
+    [Fact]
+    public async Task Move_down_from_the_bottom_is_refused_and_changes_nothing() => await MovePastTheEndAsync("down");
+
+    [Fact]
+    public async Task Move_up_from_the_top_is_refused_and_changes_nothing() => await MovePastTheEndAsync("up");
+
+    /// <summary>A member at the end has no neighbour in that direction, so whoever the request names is not one.</summary>
+    private async Task MovePastTheEndAsync(string direction)
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Available));
+        // A gap in the positions, so that renumbering on a refused move would show as a change.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<UpQueue>().Where(q => q.UserId == y).ExecuteUpdateAsync(u => u.SetProperty(q => q.Position, 5));
+
+        var (moved, other) = direction == "up" ? (x, y) : (y, x);
+        foreach (var passing in new[] { other, moved, Guid.NewGuid() })
+            await QueueChangedAsync(await MoveAsync(user, a, moved, direction, passing));
+
+        Assert.Equal([(x, 1, UpQueueStatus.Available), (y, 5, UpQueueStatus.Available)], await QueueAsync(tenantId, a));
+        Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+    }
+
+    /// <summary>The refusal of a move whose two people are not neighbours in that direction now.</summary>
+    private static async Task QueueChangedAsync(HttpResponseMessage response)
+    {
+        var problem = await ProblemAsync(response, HttpStatusCode.Conflict, Conflict);
+        Assert.Equal("The queue changed.", problem.GetProperty("title").GetString());
+    }
+
+    /// <summary>
+    /// Review Focus 1 (Task 1 review, m1): a press made from a screen a walk-in has overtaken is refused, so it cannot undo the walk-in.
+    /// Swapping against the current queue alone would not do: "move B up" would restore the order from before the walk-in took B.
+    /// </summary>
+    [Fact]
+    public async Task Move_from_a_stale_screen_is_refused_and_a_fresh_one_passes()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var away = await RepAsync(tenantId, Sales, a);
+        var taker = await RepAsync(tenantId, Sales, a);
+        var third = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (away, UpQueueStatus.Away), (taker, UpQueueStatus.Available), (third, UpQueueStatus.Available));
+        Assert.Equal(taker, (await WalkInOkAsync(user, a)).SalespersonId);
+        (Guid, int, UpQueueStatus)[] afterWalkIn =
+            [(away, 1, UpQueueStatus.Away), (third, 2, UpQueueStatus.Available), (taker, 3, UpQueueStatus.WithCustomer)];
+        Assert.Equal(afterWalkIn, await QueueAsync(tenantId, a));
+
+        // The screen still shows away, taker, third.
+        await QueueChangedAsync(await MoveAsync(user, a, taker, "up", passingUserId: away));
+        // The right neighbour in the other direction is not the neighbour in this one.
+        await QueueChangedAsync(await MoveAsync(user, a, third, "up", passingUserId: taker));
+        await QueueChangedAsync(await MoveAsync(user, a, third, "down", passingUserId: away));
+        Assert.Equal(afterWalkIn, await QueueAsync(tenantId, a));
+        Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed")); // the walk-in's only
+
+        // From the reloaded screen.
+        var answer = await JsonAsync(await MoveAsync(user, a, third, "up", passingUserId: away), HttpStatusCode.OK);
+        Assert.Equal([third, away, taker], answer.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal(2, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
+    }
+
+    /// <summary>A change elsewhere in the queue does not refuse a move whose two people are still neighbours; the walk-in's taker stays at the bottom.</summary>
+    [Fact]
+    public async Task Move_passes_when_the_two_are_still_neighbours_after_a_walk_in()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var first = await RepAsync(tenantId, Sales, a);
+        var second = await RepAsync(tenantId, Sales, a);
+        var third = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (first, UpQueueStatus.Available), (second, UpQueueStatus.Available), (third, UpQueueStatus.Available));
+        Assert.Equal(first, (await WalkInOkAsync(user, a)).SalespersonId); // now second, third, first
+
+        await JsonAsync(await MoveAsync(user, a, third, "up", passingUserId: second), HttpStatusCode.OK);
+
+        Assert.Equal(
+            [(third, 1, UpQueueStatus.Available), (second, 2, UpQueueStatus.Available), (first, 3, UpQueueStatus.WithCustomer)],
+            await QueueAsync(tenantId, a));
+    }
+
+    /// <summary>
+    /// Task 1 review, m2: a move waits for another transaction holding the queue lock, then is judged against the order that one committed.
+    /// Here that transaction sends one member to the bottom, as a walk-in does.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Move_waits_for_the_queue_lock_and_is_judged_by_the_committed_order(bool stillNeighbours)
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var w = await RepAsync(tenantId, Sales, a);
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        var z = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (w, UpQueueStatus.Available), (x, UpQueueStatus.Available), (y, UpQueueStatus.Available), (z, UpQueueStatus.Available));
+
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        var spid = (await holder.Database.SqlQueryRaw<short>("SELECT @@SPID AS Value").ToListAsync()).Single();
+        var queue = await Showroom.UpQueueService.LockAsync(holder, a, CancellationToken.None);
+
+        // y passes x. Sending w to the bottom leaves them neighbours; sending x there does not.
+        var move = MoveAsync(user, a, y, "up", passingUserId: x);
+        await BlockedByAsync(spid, move);
+        Showroom.UpQueueService.MoveToBottom(queue, queue.Single(q => q.UserId == (stillNeighbours ? w : x)));
+        await holder.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        if (stillNeighbours)
+            await JsonAsync(await move, HttpStatusCode.OK);
+        else
+            await QueueChangedAsync(await move);
+        Guid[] expected = stillNeighbours ? [y, x, z, w] : [w, y, z, x];
+        Assert.Equal(expected.Select((id, i) => (id, i + 1, UpQueueStatus.Available)), await QueueAsync(tenantId, a));
+        Assert.Equal(stillNeighbours ? 1 : 0, (await OutboxAsync(tenantId, "crm.upqueue.changed")).Count);
+    }
+
+    /// <summary>Returns once a session waits for a lock <paramref name="spid"/> holds; fails if <paramref name="work"/> ends first.</summary>
+    private async Task BlockedByAsync(short spid, Task work)
+    {
+        await using var watcher = await Db.OpenAsync(Sql.AdminConnectionString);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! == 0)
+        {
+            Assert.False(work.IsCompleted, "the change did not wait for the queue lock");
+            Assert.True(DateTime.UtcNow < deadline, "nothing waited for the queue lock");
+            await Task.Delay(25);
+        }
+    }
+
+    [Fact]
+    public async Task Move_of_a_non_member_is_NotInQueue()
+    {
+        var (_, tenantId, a, b) = await SetupAsync();
+        var member = await RepAsync(tenantId, Sales, a);
+        var elsewhere = await RepAsync(tenantId, Sales, a, b);
+        await SeedQueueAsync(tenantId, a, (member, UpQueueStatus.Available));
+        await SeedQueueAsync(tenantId, b, (elsewhere, UpQueueStatus.Available)); // in another store's queue only
+
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var service = new Showroom.UpQueueService(db, TestPeople.Directory(Sql));
+            var result = await service.MoveAsync(a, elsewhere, Showroom.MoveDirection.Up, member, CancellationToken.None);
+            Assert.Equal(Showroom.ShowroomOutcome.NotInQueue, result.Outcome);
+        }
+
+        Assert.Equal([(member, 1, UpQueueStatus.Available)], await QueueAsync(tenantId, a));
+        Assert.Equal([(elsewhere, 1, UpQueueStatus.Available)], await QueueAsync(tenantId, b));
+        Assert.Empty(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+    }
+
+    [Fact]
+    public async Task List_marks_a_disabled_member_and_one_without_lead_write_as_unable_to_take_customers()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var able = await RepAsync(tenantId, Sales, a);
+        var disabled = await RepAsync(tenantId, Sales, a);
+        var revoked = await RepAsync(tenantId, ReadOnly, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        await SeedQueueAsync(tenantId, a, (disabled, UpQueueStatus.Available), (revoked, UpQueueStatus.Available), (able, UpQueueStatus.Available));
+
+        var queue = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
+        Assert.Equal([(disabled, false), (revoked, false), (able, true)], Takers(queue));
+        Assert.Equal(["canTakeCustomers", "displayName", "position", "status", "userId"],
+            queue[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+
+        // The answer to a change carries it too, and a manager can remove such a member.
+        Assert.Equal([(revoked, false), (disabled, false), (able, true)],
+            Takers(await JsonAsync(await MoveAsync(user, a, disabled, "down", passingUserId: revoked), HttpStatusCode.OK)));
+        Assert.Equal([(revoked, false), (able, true)],
+            Takers(await JsonAsync(await user.Client.DeleteAsync($"/api/showroom/{a}/up-queue/{disabled}"), HttpStatusCode.OK)));
+    }
+
+    /// <summary>Review Focus 4: the first entry that is Available and can take customers is the person an unnamed walk-in goes to.</summary>
+    [Fact]
+    public async Task CanTakeCustomers_matches_who_an_unnamed_walk_in_goes_to()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var disabled = await RepAsync(tenantId, Sales, a);
+        var revoked = await RepAsync(tenantId, ReadOnly, a);
+        var away = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        var last = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        await SeedQueueAsync(tenantId, a, (disabled, UpQueueStatus.Available), (revoked, UpQueueStatus.Available), (away, UpQueueStatus.Away),
+            (next, UpQueueStatus.Available), (last, UpQueueStatus.Available));
+
+        foreach (var expected in new[] { next, last })
+        {
+            var queue = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
+            var named = queue.EnumerateArray().First(i => i.GetProperty("status").GetString() == "Available" && i.GetProperty("canTakeCustomers").GetBoolean());
+            Assert.Equal(expected, named.GetProperty("userId").GetGuid());
+            Assert.Equal(expected, (await WalkInOkAsync(user, a)).SalespersonId);
+        }
+
+        // Nobody is left by the flag, and the walk-in agrees.
+        var after = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
+        Assert.DoesNotContain(after.EnumerateArray(), i => i.GetProperty("status").GetString() == "Available" && i.GetProperty("canTakeCustomers").GetBoolean());
+        await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+    }
+
+    [Fact]
+    public async Task CanTakeCustomers_equals_the_single_eligibility_check_for_every_member()
+    {
+        var (_, tenantId, a, b) = await SetupAsync();
+        var writer = await RepAsync(tenantId, Sales, a);
+        var twoRoles = await RepAsync(tenantId, Sales, a);
+        await CrmTestData.GrantAsync(Sql, tenantId, twoRoles, Desk, a);
+        var disabled = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, disabled, UserStatus.Disabled);
+        var invited = await RepAsync(tenantId, Sales, a);
+        await SetStatusAsync(tenantId, invited, UserStatus.Invited);
+        var reader = await RepAsync(tenantId, ReadOnly, a);
+        var otherStore = await RepAsync(tenantId, Sales, b);
+        var noRole = await RepAsync(tenantId, Sales);
+        Guid[] members = [writer, twoRoles, disabled, invited, reader, otherStore, noRole];
+        await SeedQueueAsync(tenantId, a, [.. members.Select(m => (m, UpQueueStatus.Available))]);
+
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var queue = await new Showroom.UpQueueService(db, TestPeople.Directory(Sql)).ListAsync(a, CancellationToken.None);
+
+        Assert.Equal(members, queue.Select(q => q.UserId));
+        foreach (var entry in queue)
+            Assert.Equal(await LeadRouter.IsEligibleAsync(db, entry.UserId, a, CancellationToken.None), entry.CanTakeCustomers);
+        Assert.Equal([writer, twoRoles], queue.Where(q => q.CanTakeCustomers).Select(q => q.UserId));
+    }
+
+    /// <summary>A queue read is three statements (rows, names, who can take customers) however many members it has.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(6)]
+    public async Task List_reads_three_statements_whatever_the_queue_length(int members)
+    {
+        var (_, tenantId, a, _) = await SetupAsync();
+        var reps = new List<Guid>();
+        for (var i = 0; i < members; i++)
+            reps.Add(await RepAsync(tenantId, Sales, a));
+        await SeedQueueAsync(tenantId, a, [.. reps.Select(r => (r, UpQueueStatus.Available))]);
+
+        var statements = new List<string>();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString)
+            .LogTo((id, _) => id == RelationalEventId.CommandExecuting, e => statements.Add(e.ToString())).Options;
+        await using var db = new PlatformDbContext(options, new TenantOnly(tenantId));
+        var queue = await new Showroom.UpQueueService(db, TestPeople.Directory(Sql)).ListAsync(a, CancellationToken.None);
+
+        Assert.Equal(members, queue.Count);
+        Assert.All(queue, q => Assert.True(q.CanTakeCustomers));
+        Assert.True(statements.Count == 3, string.Join("\n---\n", statements));
+    }
+
+    private sealed record TenantOnly(Guid? TenantId) : DealerPlatform.Data.Tenancy.ITenantContext
+    {
+        public Guid? UserId => null;
+    }
+
+    private async Task SetStatusAsync(Guid tenantId, Guid userId, UserStatus status)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await db.Set<User>().Where(u => u.Id == userId).ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status));
+    }
+
+    // ---------------------------------------------------------------- CRM showroom Task 2: open visits, new or existing customer, who logged it
+
+    private static async Task<(List<JsonElement> Visits, bool More)> OpenVisitsAsync(SignedInUser user, Guid rooftopId)
+    {
+        var body = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{rooftopId}/open-visits"), HttpStatusCode.OK);
+        Assert.Equal(["more", "visits"], body.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        return ([.. body.GetProperty("visits").EnumerateArray()], body.GetProperty("more").GetBoolean());
+    }
+
+    private static IEnumerable<Guid> Ids(IEnumerable<JsonElement> visits) => visits.Select(v => v.GetProperty("id").GetGuid());
+
+    /// <summary>Open visits that arrived at the times given (UTC), in that order.</summary>
+    private async Task<List<Guid>> SeedVisitsAsync(Guid tenantId, Guid rooftopId, Guid customerId, Guid? salespersonId, params DateTime[] arrivals)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var visits = arrivals.Select(at => new ShowroomVisit
+        {
+            TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, SalespersonId = salespersonId, ArrivedAt = at, UpType = UpType.Fresh,
+        }).ToList();
+        db.AddRange(visits);
+        await db.SaveChangesAsync();
+        return [.. visits.Select(v => v.Id)];
+    }
+
+    /// <summary>Review Focus 2: a visit nobody ended yesterday is on no "today" board, but it is among the open visits.</summary>
+    [Fact]
+    public async Task Open_visits_include_one_that_arrived_on_an_earlier_day()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Morgan", "Example");
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        var ids = await SeedVisitsAsync(tenantId, a, customer, rep, now.AddHours(-50), now.AddMinutes(-20), now.AddMinutes(-10));
+        await JsonAsync(await DepartAsync(user, ids[1]), HttpStatusCode.OK);
+
+        var (visits, more) = await OpenVisitsAsync(user, a);
+
+        Assert.Equal([ids[0], ids[2]], Ids(visits)); // oldest first; the ended one is not there
+        Assert.False(more);
+        Assert.Equal(("Morgan Example", customer, rep, "Fresh"),
+            (visits[0].GetProperty("customerName").GetString(), visits[0].GetProperty("customerId").GetGuid(),
+             visits[0].GetProperty("salespersonId").GetGuid(), visits[0].GetProperty("upType").GetString()));
+        Assert.StartsWith("Rep ", visits[0].GetProperty("salespersonName").GetString());
+        // The same row shape as the board.
+        var board = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/board"), HttpStatusCode.OK);
+        Assert.DoesNotContain(ids[0], Ids(board.EnumerateArray()));
+        Assert.Equal(
+            ["arrivedAt", "customerId", "customerName", "departedAt", "id", "opportunityId", "outcome", "salespersonId", "salespersonName", "upType"],
+            visits[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Open_visits_are_capped_at_the_newest_and_answered_oldest_first()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Morgan", "Example");
+        var start = _api.Time.GetUtcNow().UtcDateTime.AddDays(-2);
+        Assert.Equal(200, Showroom.ShowroomService.MaxOpenVisits);
+        var ids = await SeedVisitsAsync(tenantId, a, customer, null, [.. Enumerable.Range(0, 201).Select(i => start.AddMinutes(i))]);
+
+        var (visits, more) = await OpenVisitsAsync(user, a);
+        Assert.True(more);
+        Assert.Equal(ids.Skip(1), Ids(visits));
+
+        // Exactly the cap: all of them, and no more.
+        await JsonAsync(await DepartAsync(user, ids[100]), HttpStatusCode.OK);
+        (visits, more) = await OpenVisitsAsync(user, a);
+        Assert.False(more);
+        Assert.Equal(ids.Where(id => id != ids[100]), Ids(visits));
+    }
+
+    [Fact]
+    public async Task Open_visits_never_include_another_store()
+    {
+        var (user, tenantId, a, b) = await SetupAsync();
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Desk, b);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Morgan", "Example");
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        var here = await SeedVisitsAsync(tenantId, a, customer, null, now.AddMinutes(-5));
+        var there = await SeedVisitsAsync(tenantId, b, customer, null, now.AddMinutes(-4));
+
+        Assert.Equal(here, Ids((await OpenVisitsAsync(user, a)).Visits));
+        Assert.Equal(there, Ids((await OpenVisitsAsync(user, b)).Visits));
+    }
+
+    /// <summary>One read each of visits, customers and salespeople, however many visits there are; none of the names when nobody is in.</summary>
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 3)]
+    [InlineData(6, 3)]
+    public async Task Open_visits_read_at_most_three_statements_whatever_their_number(int visits, int expected)
+    {
+        var (_, tenantId, a, _) = await SetupAsync();
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        for (var i = 0; i < visits; i++)
+            await SeedVisitsAsync(tenantId, a, await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", $"Sample {i}"), await RepAsync(tenantId, Sales, a), now.AddMinutes(-i));
+
+        var statements = new List<string>();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString)
+            .LogTo((id, _) => id == RelationalEventId.CommandExecuting, e => statements.Add(e.ToString())).Options;
+        await using var db = new PlatformDbContext(options, new TenantOnly(tenantId));
+        // Neither the opportunities, the customers nor the clock are used by this read.
+        var open = await new Showroom.ShowroomService(db, null!, null!, null!, _api.Time, TestPeople.Directory(Sql)).OpenVisitsAsync(a, CancellationToken.None);
+
+        Assert.Equal(visits, open.Visits.Count);
+        Assert.All(open.Visits, v => Assert.StartsWith("Pat Sample ", v.CustomerName));
+        Assert.True(statements.Count == expected, string.Join("\n---\n", statements));
+    }
+
+    /// <summary>
+    /// SQL Server answers the open-visits query with a seek on IX_ShowroomVisit_Open: the plan it really runs, unhinted, for the command EF sends,
+    /// with its values as parameters (Task 3 review: values it does not know are estimated from the whole table's averages, so from other tests'
+    /// rows). The store has a history of ended visits, and another dealership has 2,000 visits nobody ended. Only what matters is pinned: the
+    /// index is sought and the table is never scanned; which other operators the optimizer adds is its own business.
+    /// </summary>
+    [Fact]
+    public async Task Open_visits_query_seeks_the_open_visit_index()
+    {
+        var (_, tenantId, a, _) = await SeedHistoryAsync();
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var command = Showroom.ShowroomService.OpenVisitsQuery(db, a).CreateDbCommand();
+
+        var plan = await PlanAsync(tenantId, command.CommandText, command.Parameters);
+
+        // Every read of the visits: the operator and the index (none: the heap itself).
+        var reads = plan.Descendants().Where(e => e.Name.LocalName == "RelOp")
+            .Select(op => (Operator: (string)op.Attribute("PhysicalOp")!, Object: op.Elements().SelectMany(e => e.Elements()).FirstOrDefault(e => e.Name.LocalName == "Object")))
+            .Where(r => (string?)r.Object?.Attribute("Table") == "[ShowroomVisit]")
+            .Select(r => $"{r.Operator} {(string?)r.Object!.Attribute("Index")}").ToList();
+        var why = $"The visits were read by: {string.Join(", ", reads)}. This is the optimizer's choice on this SQL Server image, not a product fault: "
+            + "the answer does not depend on the index. Look at the plan after an image upgrade before changing the query.";
+        Assert.True(reads.Contains("Index Seek [IX_ShowroomVisit_Open]"), why);
+        Assert.False(reads.Exists(r => r.Contains("Scan", StringComparison.Ordinal)), why);
+    }
+
+    /// <summary>A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open ones; the statistics are fresh.</summary>
+    private async Task<(SignedInUser User, Guid TenantId, Guid A, Guid B)> SeedHistoryAsync()
+    {
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        DateTime[] hourly = [.. Enumerable.Range(1, 2000).Select(i => now.AddHours(-i))];
+        var (_, otherTenant, otherStore, _) = await SetupAsync();
+        await SeedVisitsAsync(otherTenant, otherStore, await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample"), null, hourly);
+        var store = await SetupAsync();
+        await SeedVisitsAsync(store.TenantId, store.A, await CrmTestData.CustomerAsync(Sql, store.TenantId, "Morgan", "Example"), null, hourly);
+        await using var db = TenantScope.Create(Sql, store.TenantId);
+        await db.Set<ShowroomVisit>().Where(v => v.ArrivedAt < now.AddHours(-5)).ExecuteUpdateAsync(u => u.SetProperty(v => v.DepartedAt, now));
+        await Db.ExecAsync(Sql.AdminConnectionString, "UPDATE STATISTICS crm.ShowroomVisit WITH FULLSCAN");
+        return store;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="sql"/> with its parameters, as the app sends it (sp_executesql), and returns the plan it ran with. The text is made
+    /// unique, so a plan kept from another run of it is not reused.
+    /// </summary>
+    private async Task<System.Xml.Linq.XDocument> PlanAsync(Guid tenantId, string sql, System.Data.Common.DbParameterCollection parameters)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId); // the app login may not ask for a plan
+        await Db.ExecAsync(admin, "SET STATISTICS XML ON");
+        await using var command = admin.CreateCommand();
+        command.CommandText = $"{sql}\n-- {Guid.NewGuid():N}";
+        foreach (ICloneable p in parameters)
+            command.Parameters.Add(p.Clone());
+        await using var reader = await command.ExecuteReaderAsync();
+        System.Xml.Linq.XDocument? plan = null;
+        do
+        {
+            while (await reader.ReadAsync())
+            {
+                if (reader.GetName(0).Contains("XML Showplan", StringComparison.Ordinal))
+                    plan = System.Xml.Linq.XDocument.Parse(reader.GetString(0));
+            }
+        }
+        while (await reader.NextResultAsync());
+        return plan ?? throw new InvalidOperationException("SQL Server sent no plan.");
+    }
+
+    [Fact]
+    public async Task Start_reports_customerCreated_true_for_a_new_person_and_false_for_a_match_and_for_a_given_customer()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        async Task<(Guid CustomerId, bool Created)> StartAsync(Guid? customerId, object? newCustomer)
+        {
+            var body = await JsonAsync(await WalkInAsync(user, a, customerId, newCustomer, salespersonId: user.UserId), HttpStatusCode.Created);
+            Assert.Equal(["customerCreated", "customerId", "opportunityId", "salespersonId", "visitId"],
+                body.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            return (body.GetProperty("customerId").GetGuid(), body.GetProperty("customerCreated").GetBoolean());
+        }
+
+        var person = new { firstName = "Morgan", lastName = "Example", phone = "+15550100123", email = "morgan@example.com" };
+        var first = await StartAsync(null, person);
+        Assert.True(first.Created);
+        Assert.Equal((first.CustomerId, false), await StartAsync(null, person));       // the same email: the existing customer
+        Assert.Equal((first.CustomerId, false), await StartAsync(first.CustomerId, null)); // named by id
+
+        // Two customers share the phone and the last name: nobody is guessed, a new customer is made.
+        var one = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Sample", phones: ["+15550100124"]);
+        var two = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Sample", phones: ["+15550100124"]);
+        var ambiguous = await StartAsync(null, new { firstName = "Pat", lastName = "Sample", phone = "+15550100124", email = (string?)null });
+        Assert.True(ambiguous.Created);
+        Assert.DoesNotContain(ambiguous.CustomerId, new[] { one, two });
+    }
+
+    [Fact]
+    public async Task Visit_started_carries_the_actor()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        await WalkInOkAsync(user, a, salespersonId: rep);
+        await WalkInOkAsync(user, a, salespersonId: user.UserId);
+
+        var started = await OutboxAsync(tenantId, "crm.showroom.visit_started");
+        Assert.Equal(2, started.Count);
+        Assert.All(started, e => Assert.Equal(user.UserId, e.GetProperty("actorUserId").GetGuid()));
+        Assert.Equal(new[] { rep, user.UserId }.Order(), started.Select(e => e.GetProperty("salespersonId").GetGuid()).Order());
+
+        // A message written before the member existed still reads.
+        var old = JsonSerializer.Deserialize<Contracts.ShowroomVisitStartedEvent>(
+            $$"""{ "visitId": "{{Guid.NewGuid()}}", "rooftopId": "{{a}}", "salespersonId": "{{rep}}" }""", JsonSerializerOptions.Web)!;
+        Assert.Equal((a, rep, (Guid?)null), (old.RooftopId, old.SalespersonId, old.ActorUserId));
     }
 
     // ---------------------------------------------------------------- people data encryption, Task 5
@@ -807,6 +1331,9 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         var board = (await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/board"), HttpStatusCode.OK)).EnumerateArray().ToList();
         Assert.Equal(3, board.Count);
         Assert.All(board, v => Assert.Equal(expected[v.GetProperty("salespersonId").GetGuid()], v.GetProperty("salespersonName").GetString()));
+        var open = (await OpenVisitsAsync(user, a)).Visits;
+        Assert.Equal(3, open.Count);
+        Assert.All(open, v => Assert.Equal(expected[v.GetProperty("salespersonId").GetGuid()], v.GetProperty("salespersonName").GetString()));
         Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("@example", StringComparison.OrdinalIgnoreCase)
             || e.AllText.Contains("Rita", StringComparison.Ordinal) || e.AllText.Contains("Pia", StringComparison.Ordinal));
     }
