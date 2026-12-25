@@ -18,7 +18,7 @@ The public website for Dealer Dynamo: a landing page and pages of product screen
 
 The screens are shown with one picture per screen design, in eleven groups that follow the product's areas: signing in, the staff
 console, viewing as a dealer, the dealership administration area, people, chat and the CRM (people and chat are built, not yet
-released; the CRM's daily work screens are built and not yet released to dealers, and its showroom screens are being built).
+released; the CRM's daily work and showroom screens are built and not yet released to dealers).
 Each screen has a heading, one to three sentences on what it is for, and a thumbnail that links to the full-size picture. All data in
 the pictures is made-up demo data (Harbor Motors and other invented dealers, `example.com` addresses and fictional 555 phone numbers).
 
@@ -85,8 +85,8 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-`images/mockups/` is 14.45 MB with 182 screens: 9.20 MB of full-size pictures at quality 30 and 5.24 MB of thumbnails at
-quality 75 (the 62 CRM screens take 5.82 MB). That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
+`images/mockups/` is 14.45 MB with 182 screens: 9.21 MB of full-size pictures at quality 30 and 5.24 MB of thumbnails at
+quality 75 (the 62 CRM screens take 5.83 MB). That is above the earlier 8 MB budget; the owner chose quality 30 over the 7.97 MB that quality 22 would give. At
 quality 85, where small text stays clean, the first 167 screens came to 14.9 MB. Before adding pictures, trim empty space below a
 screen, and keep the folder from growing more than the new screens need.
 
