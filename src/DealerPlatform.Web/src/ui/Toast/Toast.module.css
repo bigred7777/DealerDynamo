@@ -121,6 +121,11 @@
   --toast-room: calc(var(--control-min-height) * 6 + var(--space-7) * 2 + var(--space-5) * 2);
 }
 
+/* Three that stay and an ordinary one. */
+.roomForToasts:has(.toast:nth-child(4)) {
+  --toast-room: calc(var(--control-min-height) * 8 + var(--space-7) * 2 + var(--space-5) * 3);
+}
+
 .roomForToasts main {
   padding-bottom: var(--toast-room);
 }

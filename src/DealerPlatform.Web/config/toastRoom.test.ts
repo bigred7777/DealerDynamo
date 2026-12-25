@@ -24,9 +24,9 @@ describe("the room kept for toasts", () => {
     expect(beside).toContain("calc((100vw - var(--dialog-width)) / 2 - var(--space-4) * 2)");
   });
 
-  it("grows with the number of toasts, up to the three that can show", () => {
+  it("grows with the number of toasts, up to the four that can show", () => {
     const toast = read("Toast/Toast.module.css");
-    for (const n of [2, 3]) expect(rule(toast, `.roomForToasts:has(.toast:nth-child(${String(n)}))`)).toMatch(/--toast-room:\s*calc\(/);
+    for (const n of [2, 3, 4]) expect(rule(toast, `.roomForToasts:has(.toast:nth-child(${String(n)}))`)).toMatch(/--toast-room:\s*calc\(/);
   });
 
   it("is kept after a dialog, in a row of its own, so its last buttons can be scrolled clear and it does not move", () => {

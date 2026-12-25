@@ -506,23 +506,60 @@ describe("Toast", () => {
       await user.click(call);
       for (let i = 0; i < 4; i += 1) await user.click(save);
       expect(messages()).toEqual(["Come here.", "Saved.", "Saved."]);
-      // Only ones that stay: the oldest goes, so there are never more than three.
-      for (let i = 0; i < 3; i += 1) await user.click(call);
-      expect(messages()).toEqual(["Come here.", "Come here.", "Come here."]);
-      // One that does not stay takes no place of theirs: it is announced only, for as long as it would have shown.
-      await user.click(save);
-      expect(messages()).toEqual(["Come here.", "Come here.", "Come here."]);
-      expect(screen.getByRole("status")).toHaveTextContent(/Saved\.$/);
+      // More that stay: the last ordinary one keeps a place of its own beside three of them.
+      for (let i = 0; i < 2; i += 1) await user.click(call);
+      expect(messages()).toEqual(["Come here.", "Saved.", "Come here.", "Come here."]);
+    });
+
+    it("three that stay leave one more place, where an ordinary one is seen", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      function Three() {
+        const toast = useToast();
+        return (
+          <>
+            <Button variant="secondary" onClick={() => toast.show("Come here.", { stays: true })}>
+              Call
+            </Button>
+            <Button variant="secondary" onClick={() => toast.show("The walk-in was not logged.", { tone: "bad" })}>
+              Fail
+            </Button>
+            <Button variant="secondary" onClick={() => toast.show("Saved.")}>
+              Save
+            </Button>
+          </>
+        );
+      }
+      render(
+        <ToastProvider>
+          <Three />
+        </ToastProvider>,
+      );
+      const press = (name: string) => user.click(screen.getByRole("button", { name }));
+      const ids = () => visible().getAllByRole("listitem").map((item) => item.getAttribute("data-toast-id"));
+      const three = ["Come here.", "Come here.", "Come here."];
+      for (let i = 0; i < 3; i += 1) await press("Call");
+      const staying = ids();
+
+      // Seen beside them, and gone after its own time; the three stay.
+      await press("Fail");
+      expect(messages()).toEqual([...three, "Problem: The walk-in was not logged."]);
+      expect(screen.getByRole("status")).toHaveTextContent(/Problem: The walk-in was not logged\.$/);
       act(() => {
         vi.advanceTimersByTime(toastDuration + 100);
       });
-      expect(screen.getByRole("status")).not.toHaveTextContent("Saved.");
-      // A fourth that stays closes the oldest.
-      const ids = () => visible().getAllByRole("listitem").map((item) => item.getAttribute("data-toast-id"));
-      const before = ids();
-      await user.click(call);
-      expect(ids().slice(0, 2)).toEqual(before.slice(1));
-      expect(messages()).toHaveLength(3);
+      expect(messages()).toEqual(three);
+      expect(ids()).toEqual(staying);
+
+      // The place is for one: the next ordinary one takes it.
+      await press("Fail");
+      await press("Save");
+      expect(messages()).toEqual([...three, "Saved."]);
+      expect(ids().slice(0, 3)).toEqual(staying);
+
+      // A fourth that stays closes the oldest that stays, not the ordinary one.
+      await press("Call");
+      expect(messages()).toEqual(["Come here.", "Come here.", "Saved.", "Come here."]);
+      expect(ids().slice(0, 2)).toEqual(staying.slice(1));
     });
 
     it("keeps its place among several shown at once", async () => {

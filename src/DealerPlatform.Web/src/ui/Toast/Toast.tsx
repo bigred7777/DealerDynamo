@@ -9,7 +9,7 @@ import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
 export const toastDuration = 6000;
-/** The most toasts shown at once, so the stack never hides much of the page. Over it, the oldest that does not stay closes; one that stays closes only for another. */
+/** The most toasts shown at once, so the stack never hides much of the page; beside as many that stay there is one more place (`toastThatGoes`). */
 export const maxVisibleToasts = 3;
 
 interface ToastEntry {
@@ -18,8 +18,6 @@ interface ToastEntry {
   tone: Tone;
   link?: ToastLink | undefined;
   stays: boolean;
-  /** There was no place for it (all that show stay): it is announced for `toastDuration`, not shown. */
-  spokenOnly?: true;
 }
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
@@ -27,12 +25,22 @@ const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warni
 /** Marks a visible toast that stays until it is closed. */
 const toastStaysAttribute = "data-toast-stays";
 
-/** `toasts` with `added`, and without the one that must go for it: the oldest that does not stay (`added` itself if all others stay), else the oldest. */
+/**
+ * The one of the `shown` toasts (oldest first) that must close for a new one: the oldest that does not stay. One that stays closes only
+ * for a fourth that stays. Beside three that stay an ordinary one still has a place: what it says (a problem, above all) must be seen.
+ */
+function toastThatGoes<T>(shown: readonly T[], isStaying: (toast: T) => boolean, newOneStays: boolean): T | undefined {
+  const staying = shown.filter(isStaying);
+  if (newOneStays && staying.length >= maxVisibleToasts) return staying[0];
+  const passing = shown.filter((toast) => !isStaying(toast));
+  const places = Math.max(1, maxVisibleToasts - staying.length - (newOneStays ? 1 : 0));
+  return passing.length + (newOneStays ? 0 : 1) > places ? passing[0] : undefined;
+}
+
+/** `toasts` with `added`, and without the one that must close for it. */
 function withAdded(toasts: ToastEntry[], added: ToastEntry): ToastEntry[] {
-  const shown = [...toasts.filter((toast) => toast.spokenOnly !== true), added];
-  if (shown.length <= maxVisibleToasts) return [...toasts, added];
-  const goes = shown.find((toast) => !toast.stays) ?? shown[0];
-  return goes === added ? [...toasts, { ...added, spokenOnly: true }] : [...toasts.filter((toast) => toast !== goes), added];
+  const goes = toastThatGoes(toasts, (toast) => toast.stays, added.stays);
+  return [...toasts.filter((toast) => toast !== goes), added];
 }
 
 function MessageText({ toast }: { toast: ToastEntry }) {
@@ -42,25 +50,6 @@ function MessageText({ toast }: { toast: ToastEntry }) {
       {prefix !== undefined && <strong>{prefix}</strong>}
       {toast.message}
     </>
-  );
-}
-
-/** A toast's words in the live region. One that is not shown ends by itself; the others end with their visible toast. */
-function SpokenText({ toast, onEnd }: { toast: ToastEntry; onEnd: (id: number, hadFocus: boolean) => void }) {
-  const { id, spokenOnly } = toast;
-  useEffect(() => {
-    if (spokenOnly !== true) return undefined;
-    const timer = setTimeout(() => {
-      onEnd(id, false);
-    }, toastDuration);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [id, spokenOnly, onEnd]);
-  return (
-    <p>
-      <MessageText toast={toast} />
-    </p>
   );
 }
 
@@ -207,10 +196,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       show(message: string, options?: ToastOptions) {
         const id = nextId.current++;
         const stays = options?.stays ?? false;
-        // At the cap, the one that must go closes first (`withAdded`'s rule; focus inside it goes back as on Close).
+        // The one that must go closes first (focus inside it goes back as on Close).
         const shown = [...document.querySelectorAll(`[${toastIdAttribute}]`)];
-        const oldest = shown.length >= maxVisibleToasts ? (shown.find((item) => !item.hasAttribute(toastStaysAttribute)) ?? (stays ? shown[0] : undefined)) : undefined;
-        if (oldest !== undefined) dismiss(Number(oldest.getAttribute(toastIdAttribute)), oldest.contains(document.activeElement));
+        const goes = toastThatGoes(shown, (item) => item.hasAttribute(toastStaysAttribute), stays);
+        if (goes !== undefined) dismiss(Number(goes.getAttribute(toastIdAttribute)), goes.contains(document.activeElement));
         setToasts((current) => withAdded(current, { id, message, tone: options?.tone ?? "neutral", link: options?.link, stays }));
         return id;
       },
@@ -231,8 +220,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   // While toasts show, the page keeps room at its bottom (a class on <html>, see Toast.module.css), so its last rows can be scrolled
   // clear of them and a focused element scrolls above them.
-  const visible = toasts.filter((toast) => toast.spokenOnly !== true);
-  const showing = visible.length > 0;
+  const showing = toasts.length > 0;
   useEffect(() => {
     const room = styles.roomForToasts;
     if (!showing || room === undefined) return undefined;
@@ -250,14 +238,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div role="status" aria-live="polite" aria-atomic="false" className={shared.visuallyHidden}>
         {toasts.map((toast) => (
-          <SpokenText key={toast.id} toast={toast} onEnd={dismiss} />
+          <p key={toast.id}>
+            <MessageText toast={toast} />
+          </p>
         ))}
       </div>
       {/* Only while there are toasts: an empty landmark would be listed by screen readers for nothing. */}
-      {showing && (
+      {toasts.length > 0 && (
         <section aria-label="Notifications" className={styles.region} {...regionProps}>
           <ul className={styles.list}>
-            {visible.map((toast) => (
+            {toasts.map((toast) => (
               <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} onFocusEnter={rememberReturnFocus} />
             ))}
           </ul>
