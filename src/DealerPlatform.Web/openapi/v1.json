@@ -11554,7 +11554,7 @@
             }
           },
           "409": {
-            "description": "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or the customer has an open visit from today at the store (problem type customer-already-in-showroom, with that visit's visitId, arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit (problem type conflict). Nothing was logged.",
+            "description": "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or the customer has an open visit at the store from today, or from any day when the store has no time zone (problem type customer-already-in-showroom, with that visit's visitId, arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit, or to a deleted one (problem type conflict). Nothing was logged.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11670,6 +11670,226 @@
           },
           "409": {
             "description": "The visit has already ended (problem type visit-already-ended).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/showroom/visits/{id}/call": {
+      "post": {
+        "tags": [
+          "Crm"
+        ],
+        "operationId": "callShowroomVisitSalesperson",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShowroomCallResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The visit has already ended (problem type visit-already-ended). Nothing was sent.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/showroom/visits/{id}/handover": {
+      "post": {
+        "tags": [
+          "Crm"
+        ],
+        "operationId": "handOverShowroomVisit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShowroomHandOverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShowroomHandOverResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nobody else in the up queue is available and able to take customers (problem type no-salesperson-available); or the visit has ended, or its salesperson is not expectedSalespersonId (problem type conflict). Nothing changed.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21558,6 +21778,17 @@
           }
         }
       },
+      "ShowroomCallResponse": {
+        "required": [
+          "called"
+        ],
+        "type": "object",
+        "properties": {
+          "called": {
+            "type": "boolean"
+          }
+        }
+      },
       "ShowroomDepartRequest": {
         "type": "object",
         "properties": {
@@ -21576,6 +21807,41 @@
         "type": "object",
         "properties": {
           "visitId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ShowroomHandOverRequest": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "enum": [
+              "next",
+              "me",
+              null
+            ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "expectedSalespersonId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ShowroomHandOverResponse": {
+        "required": [
+          "salespersonId"
+        ],
+        "type": "object",
+        "properties": {
+          "salespersonId": {
             "type": "string",
             "format": "uuid"
           }
