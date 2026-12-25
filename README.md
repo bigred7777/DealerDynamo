@@ -14,7 +14,7 @@ Dealer Dynamo is under active development and is not yet ready for production us
 
 | Product | Database model | Business logic and API | User interface |
 |---|---|---|---|
-| CRM | Done | Done | Daily work screens built; showroom, manager set-up and marketing screens not started |
+| CRM | Done | Done | Daily work and showroom screens built; manager set-up and marketing screens not started |
 | Dealer Websites | Done | Not started | Not started |
 | DMS | Done | Not started | Not started |
 
@@ -35,6 +35,8 @@ Account recovery (December 2026 plan) is built: a dealership's administrator can
 People data encryption (December 2026 plan) is built: the names and email addresses of a dealership's people are stored only encrypted, under that dealership's own key, with a keyed fingerprint of the address so the database still refuses two people with one address; pending invitations and the change log hold no plain copy, and no log line carries any part of an address. Every screen behaves as before. Existing databases are converted by the migrator in four re-runnable steps, the last of which removes the plain columns for good, needs the key-encryption key and is applied only when the operator passes `--remove-plain-people`. It has migration, API and unit tests and an end-to-end test that searches the whole local database for a test person's name and address after real use and finds none. It has not yet run against Azure SQL Database or a live Key Vault. See the [people data encryption runbook](docs/operations/people-data-encryption.md).
 
 CRM daily work (December 2026 plan) is built: a salesperson or BDC agent who signs in lands on My day (new leads waiting for them, customers waiting for their reply, tasks due today, today's appointments) and works a lead from arrival to a booked appointment without leaving DealerDynamo: leads with filters and entry by hand, a lead page with its status, closing, opportunity stage and assignment, customers with search, details and consent, one history of calls, notes, visits, texts and emails, writing to the customer by text or email with every refusal (no agreement, opted out, quiet hours, bounced address, no sender for the store) explained in plain words, tasks, appointments with overlap checks, and the store dashboard for managers. Lists refresh themselves and toasts appear when a lead is assigned to someone or a customer replies. Two server behaviours changed: a lead entered by hand that routing gives to nobody goes to the person who entered it, and the push for a customer's reply goes to the person whose reply it is. It has server, unit and accessibility tests for every page state and an end-to-end journey against the local stack in Chromium; no message in it reaches Twilio or SendGrid (or a stand-in), and it has not yet run against Azure SQL Database or a live Key Vault. See the [CRM guide for salespeople and managers](docs/operations/crm-daily-work.md) and "As built" in the [CRM daily work design](docs/superpowers/specs/2026-12-18-crm-daily-work-design.md).
+
+CRM showroom (December 2026 plan) is built: one Showroom page shows a store's up queue (who takes the next customer who walks in), who is in the showroom now and with whom, and the visits that began on a chosen day and have ended. A greeter or salesperson logs a walk-in for an existing or new customer, for the person who is next up or a named one; that person is told at once with "You're up" on whatever CRM page they have open. Anyone who works leads at the store can end a visit with its outcome, salespeople keep their own place in the queue, and managers move people or remove them. A visit can also be logged from a customer's or a lead's page. The page checks whether a customer found by search is in the showroom already; it cannot always stop a second visit for one typed in as new, or for two people logging at the same moment, because the server has no rule against it yet. It has server, unit and accessibility tests and an end-to-end journey in several browser windows against the local stack in Chromium; it has not yet run against Azure SQL Database. See the [showroom guide](docs/operations/crm-showroom.md) and "As built" in the [CRM showroom design](docs/superpowers/specs/2026-12-23-crm-showroom-design.md).
 
 ## Stack
 
@@ -149,6 +151,7 @@ It is written to `src/DealerPlatform.Api/obj/DealerPlatform.Api.json`. In the De
 - [Implementation plans](docs/superpowers/plans/)
 - [Operations guides](docs/operations/)
 - [CRM guide for salespeople and managers](docs/operations/crm-daily-work.md)
+- [Showroom guide for greeters, salespeople and managers](docs/operations/crm-showroom.md)
 - [Database scripts](src/DealerPlatform.Data/Sql/README.md)
 
 ## Licensing

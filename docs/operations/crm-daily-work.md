@@ -6,7 +6,8 @@ store, what My day shows, how to enter and work a lead, find a customer and writ
 appointments, and read the store dashboard. It says plainly what the screens refuse and why, and what is not here yet.
 
 The CRM is the part of DealerDynamo where a store takes a lead from the moment it arrives to a booked appointment: My day, Leads,
-Customers (with their conversation and history), Tasks, Appointments and the store's Dashboard. Every example in this guide is made up.
+Customers (with their conversation and history), Tasks, Appointments and the store's Dashboard. The Showroom page, for the up queue and
+the customers who walk in, has a guide of its own: [The showroom](crm-showroom.md). Every example in this guide is made up.
 
 If something here does not work as described, email DealerDynamo support at support@dealerdynamo.com.
 
@@ -22,7 +23,7 @@ What you see depends on the roles your administrator gave you at each store (see
   before. "CRM" in their menu opens **Customers**, which is all of the CRM they get for now.
 - Technicians have no CRM.
 
-The menu on the left lists "My day", "Leads", "Customers", "Tasks", "Appointments" and "Dashboard", then "Chat" and, for administrators,
+The menu on the left lists "My day", "Leads", "Customers", "Tasks", "Appointments", "Showroom" and "Dashboard", then "Chat" and, for administrators,
 "Administration". A page you may not use is not in your menu at all. If you open one by its address anyway, you see "Page not found":
 nothing is shown and then refused.
 
@@ -34,7 +35,7 @@ refused, the page says "You no longer have access to this." and nothing is chang
 ## Choosing a store, and store time
 
 **The store.** If you work at more than one store, the menu has a "Store" list. Your choice is kept in that browser tab until you sign
-out. My day, Leads, Appointments and the Dashboard show the chosen store. Customers and Tasks do not change with it: customers belong to
+out. My day, Leads, Appointments, Showroom and the Dashboard show the chosen store. Customers and Tasks do not change with it: customers belong to
 the whole dealership, and your tasks are yours at every store. On a customer's page, the chosen store is the one you act for: messages
 are sent from it and what you log goes on the customer's open lead there. If you lose access to the store you were working in, the page
 says "You no longer have access to the store you were working in." and which of yours it shows now ("Showing Bay
@@ -43,8 +44,8 @@ Motors.").
 **Store time.** Every time in the CRM is on the store's clock, and "today" is the store's day, midnight to midnight. If you are in
 another time zone, the page says so, for example "Times are in Eastern Time, the store's time zone." A store's time zone is set by
 DealerDynamo, not by your administrator. If a page says "This store has no time zone set. Times are in your own time zone.", contact
-DealerDynamo support to have it set: until then My day cannot tell which tasks and appointments are today's, and the Dashboard cannot
-be shown.
+DealerDynamo support to have it set: until then My day cannot tell which tasks and appointments are today's, the Showroom page cannot
+list earlier visits, and the Dashboard cannot be shown.
 
 ---
 
@@ -104,7 +105,8 @@ DealerDynamo support.
 
 ### Entering a new lead
 
-"New lead" on the Leads page is for a phone or walk-in enquiry. Fill in:
+"New lead" on the Leads page is for a phone or walk-in enquiry. For a customer who is in the store now, use "Log a walk-in" on the Showroom
+page instead: it tells the salesperson who takes them (see [The showroom](crm-showroom.md)). Fill in:
 
 - **Store**, the store the lead is for (only stores where you may add leads).
 - **Source**: choose one of your sources, or type a new name to add it. A new name becomes a source for the whole dealership, so check
@@ -255,8 +257,12 @@ On the History tab, "Log a call", "Add a note" and "Log a visit". A call says "W
 with a day and time on the store's clock (never in the future).
 
 The page says where it goes: "This goes on the customer's open lead at Harbor Motors." (a call you made counts as the lead's response;
-a note or visit does not) or "This goes on the customer's record." Logging answers a waiting customer. If you may change customers but not work leads (for example a
-Service Advisor), you can still log on the customer's record.
+a note or visit does not) or "This goes on the customer's record." "Log a visit" also says "This only adds to the history.": it is for a
+visit that is over. For a customer who is in the store now, use "Log a showroom visit" at the top of the page, or follow "In the showroom
+now" when their visit is logged already (see [The showroom](crm-showroom.md)).
+
+Logging answers a waiting customer. If you may change customers but not work leads (for example a Service Advisor), you can still log on the
+customer's record.
 
 ---
 
@@ -331,14 +337,16 @@ the page says "The dashboard cannot be shown right now.", try again in a few min
 
 ## Live updates and toasts
 
-While you are in the CRM, lists read themselves again when something happens that concerns you, and two things raise a short note in
+While you are in the CRM, lists read themselves again when something happens that concerns you, and three things raise a short note in
 the corner of the page (a toast):
 
 - "New lead assigned to you", with "Open the lead", when someone else assigns a lead to you or it is routed to you.
 - "A customer replied", with "Open the customer", when a customer whose reply is yours writes to the store.
+- "You're up: a customer is waiting in the showroom.", with "Open the showroom", when someone else logs a walk-in for you.
 
-A toast never names the customer. It goes by itself after 6 seconds, and stays while the pointer or keyboard is on it. You get no toast
-for something you did yourself: assigning a lead to yourself, or entering a lead that comes to you. Toasts appear only in the CRM, not
+A toast never names the customer. The first two go by themselves after 6 seconds, and stay while the pointer or keyboard is on them.
+"You're up" stays until you close it or follow it, or the visit is ended. You get no toast for something you did yourself: assigning a lead
+to yourself, entering a lead that comes to you, or logging a walk-in for yourself. Toasts appear only in the CRM, not
 in Chat or Administration, and each open tab shows its own.
 
 Not everything is live. A colleague's status change on a lead, their messages, logged calls and task changes show the next time the page
@@ -364,8 +372,8 @@ DealerDynamo's ready-made roles, at each store your administrator gives them. Ro
 
 | Role | CRM pages | What they can do |
 |---|---|---|
-| Salesperson, BDC Agent | My day, Leads, Customers, Tasks, Appointments | Enter and work leads, close them, move opportunities, write to customers, log calls, notes and visits, add and complete their tasks, book and change appointments, edit customers and consent. They see only their own tasks. |
-| Sales Manager, General Manager | All of the above and Dashboard | Also assign and reassign leads and tasks, see anyone's tasks, see "Replies nobody owns" and leads with nobody, book an overlapping appointment. |
+| Salesperson, BDC Agent | My day, Leads, Customers, Tasks, Appointments, Showroom | Enter and work leads, close them, move opportunities, write to customers, log calls, notes and visits, add and complete their tasks, book and change appointments, edit customers and consent, log walk-ins, end visits and keep their own place in the up queue. They see only their own tasks. |
+| Sales Manager, General Manager | All of the above and Dashboard | Also assign and reassign leads and tasks, see anyone's tasks, see "Replies nobody owns" and leads with nobody, book an overlapping appointment, move people in the up queue and remove them. |
 | Service Advisor | Customers | Read and edit customers and consent, log on a customer's record. No leads, messages or appointment booking here. |
 | Office, F&I Manager, Parts Counter | Customers | Read customers only. |
 | Technician | None | |
@@ -375,7 +383,7 @@ DealerDynamo's ready-made roles, at each store your administrator gives them. Ro
 
 ## What is not here yet
 
-- The showroom and up queue, manager set-up (routing rules, sales processes, templates, opt-out reviews) and marketing campaigns: later
+- Manager set-up (routing rules, sales processes, templates, opt-out reviews) and marketing campaigns: later
   CRM projects.
 - A phone layout: the screens are made for laptop widths.
 - Better customer search: only a full email address, a full phone number, or the start of a last name or company name.
