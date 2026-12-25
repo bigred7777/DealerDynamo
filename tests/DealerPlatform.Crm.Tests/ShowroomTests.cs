@@ -1234,13 +1234,21 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.False(reads.Exists(r => r.Contains("Scan", StringComparison.Ordinal)), why);
     }
 
-    /// <summary>A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open ones; the statistics are fresh.</summary>
+    /// <summary>
+    /// A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open and 8,000 ended ones; the statistics are fresh.
+    /// The ended ones keep the average dealership large: SQL Server judges a read of all of a dealership's visits by that average, which the
+    /// few visits of every other test's dealership in this database pull down, until reading them all looks cheaper than the index.
+    /// </summary>
     private async Task<(SignedInUser User, Guid TenantId, Guid A, Guid B)> SeedHistoryAsync()
     {
         var now = _api.Time.GetUtcNow().UtcDateTime;
         DateTime[] hourly = [.. Enumerable.Range(1, 2000).Select(i => now.AddHours(-i))];
         var (_, otherTenant, otherStore, _) = await SetupAsync();
-        await SeedVisitsAsync(otherTenant, otherStore, await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample"), null, hourly);
+        var pat = await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample");
+        await SeedVisitsAsync(otherTenant, otherStore, pat, null, hourly);
+        await SeedVisitsAsync(otherTenant, otherStore, pat, null, [.. Enumerable.Range(2001, 8000).Select(i => now.AddHours(-i))]);
+        await using (var other = TenantScope.Create(Sql, otherTenant))
+            await other.Set<ShowroomVisit>().Where(v => v.ArrivedAt < now.AddHours(-2000)).ExecuteUpdateAsync(u => u.SetProperty(v => v.DepartedAt, now));
         var store = await SetupAsync();
         await SeedVisitsAsync(store.TenantId, store.A, await CrmTestData.CustomerAsync(Sql, store.TenantId, "Morgan", "Example"), null, hourly);
         await using var db = TenantScope.Create(Sql, store.TenantId);
