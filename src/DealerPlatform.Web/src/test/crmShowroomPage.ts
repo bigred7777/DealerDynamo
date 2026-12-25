@@ -70,9 +70,10 @@ export async function noAxeViolations(part: Element = document.body): Promise<vo
   expect(await axe(part)).toHaveNoViolations();
 }
 
-/** A clock the test moves, on fake timers; `pass` moves both. */
+/** A clock the test moves, on fake timers that start at the same time (never this computer's); `pass` moves both. */
 export function movingClock(start: string) {
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(start);
   let at = Date.parse(start);
   return {
     now: () => new Date(at),

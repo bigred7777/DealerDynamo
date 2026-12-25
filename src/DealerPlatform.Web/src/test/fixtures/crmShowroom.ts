@@ -44,8 +44,8 @@ export interface ShowroomFailure {
   status: number;
   slug: string;
   title?: string;
-  /** Field messages, for a 400. */
-  errors?: Record<string, string[]>;
+  /** Field messages, for a 400 `validation-failed`. */
+  errors?: Record<string, string>;
   /** How many requests it answers. */
   times: number;
   /** Does the work first, then answers the failure (the answer was lost after the commit). */
@@ -217,6 +217,9 @@ export function showroomHandlers(
   const refused403 = () => problemResponse(403, "forbidden", "Access denied.");
   const noStore = () => problemResponse(404, "not-found", "The rooftop was not found.");
 
+  /** The server's refusal of a body or a query (`PipelineHttp.Invalid`): one sentence for each field. */
+  const invalid = (errors: Record<string, string>) => problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors });
+
   /** Notes the request, then: a failure asked for, 403 for a permission held nowhere, else `work` (a failure `afterCommit` comes after it). */
   const handle = async (request: Request, permission: string, work: (body: Record<string, unknown>) => Response): Promise<Response> => {
     const raw = request.method === "GET" ? "" : await request.clone().text();
@@ -226,7 +229,12 @@ export function showroomHandlers(
     await options.hold(request);
     const failure = state.failing.find((f) => f.times > 0 && f.method === request.method && path.endsWith(f.path));
     if (failure !== undefined) failure.times -= 1;
-    const failed = () => failure?.status === 0 ? HttpResponse.error() : problemResponse(failure?.status ?? 500, failure?.slug ?? "server-error", failure?.title ?? "Refused.", failure?.errors === undefined ? {} : { errors: failure.errors });
+    const failed = () =>
+      failure?.status === 0
+        ? HttpResponse.error()
+        : failure?.errors !== undefined
+          ? invalid(failure.errors)
+          : problemResponse(failure?.status ?? 500, failure?.slug ?? "server-error", failure?.title ?? "Refused.");
     if (failure !== undefined && failure.afterCommit !== true) return failed();
     if (!options.stores().some((s) => s.permissions.includes(permission))) return refused403();
     const answered = work(typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {});
@@ -253,7 +261,6 @@ export function showroomHandlers(
       return HttpResponse.json(queueAnswer(state, storeId));
     });
 
-  const invalid = (errors: Record<string, string[]>) => problemResponse(400, "validation-failed", "One or more validation errors occurred.", { errors });
   const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
   const conflict = (title: string) => problemResponse(409, "conflict", title);
   const noMember = () => problemResponse(404, "not-found", "No such member of the up queue.");
@@ -286,10 +293,10 @@ export function showroomHandlers(
     http.post(`${base}/move`, (info) =>
       answer(info.request, storeOf(info), "lead.assign", (queue, body) => {
         const [userId, direction, passing] = [text(body["userId"]), text(body["direction"]), text(body["passingUserId"])];
-        const errors: Record<string, string[]> = {};
-        if (userId === undefined || !uuid.test(userId)) errors["userId"] = ["Required."];
-        if (direction !== "up" && direction !== "down") errors["direction"] = ["Must be up or down."];
-        if (passing === undefined || !uuid.test(passing)) errors["passingUserId"] = ["Required."];
+        const errors: Record<string, string> = {};
+        if (userId === undefined || !uuid.test(userId)) errors["userId"] = "Required.";
+        if (direction !== "up" && direction !== "down") errors["direction"] = "Must be up or down.";
+        if (passing === undefined || !uuid.test(passing)) errors["passingUserId"] = "Required.";
         if (Object.keys(errors).length > 0) return invalid(errors);
         const from = queue.findIndex((m) => same(m.userId, userId ?? ""));
         const member = queue[from];
@@ -321,7 +328,7 @@ export function showroomHandlers(
         const store = storeWith(storeOf(info), "lead.read");
         if (store === undefined) return noStore();
         const asked = new URL(info.request.url).searchParams.get("date") ?? undefined;
-        if (asked !== undefined && (!isDay(asked) || asked < "1900-01-01" || asked > "9998-12-31")) return invalid({ date: ["Must be a date (yyyy-MM-dd) from 1900-01-01 to 9998-12-31."] });
+        if (asked !== undefined && (!isDay(asked) || asked < "1900-01-01" || asked > "9998-12-31")) return invalid({ date: "Must be a date (yyyy-MM-dd) from 1900-01-01 to 9998-12-31." });
         const today = dayIn(store.timeZone, state.clock);
         if (today === undefined) return problemResponse(409, "no-time-zone", "The store has no time zone.");
         const visits = (state.visits[store.rooftopId.toLowerCase()] ?? []).filter((v) => dayIn(store.timeZone, v.arrivedAt) === (asked ?? today));
@@ -331,12 +338,12 @@ export function showroomHandlers(
     http.post("/api/showroom/visits", (info) =>
       handle(info.request, "lead.write", (body) => {
         const storeId = text(body["rooftopId"]);
-        if (storeId === undefined) return invalid({ rooftopId: ["Required."] });
+        if (storeId === undefined) return invalid({ rooftopId: "Required." });
         if (storeWith(storeId, "lead.write") === undefined) return noStore();
         const key = storeId.toLowerCase();
-        const errors: Record<string, string[]> = {};
+        const errors: Record<string, string> = {};
         const upType = (["Fresh", "BeBack", "Appointment"] as const).find((t) => t.toLowerCase() === text(body["upType"])?.trim().toLowerCase());
-        if (upType === undefined) errors["upType"] = ["Must be one of Fresh, BeBack, Appointment."];
+        if (upType === undefined) errors["upType"] = "Must be one of Fresh, BeBack, Appointment.";
         const given = text(body["customerId"]);
         const typed = typeof body["newCustomer"] === "object" && body["newCustomer"] !== null ? (body["newCustomer"] as Record<string, unknown>) : undefined;
         const clean = (name: string) => {
@@ -346,31 +353,31 @@ export function showroomHandlers(
         const [firstName, lastName, rawPhone, rawEmail] = [clean("firstName"), clean("lastName"), clean("phone"), clean("email")];
         const phone = rawPhone === null ? null : normalizePhone(rawPhone);
         const email = rawEmail === null ? null : normalizeEmail(rawEmail);
-        if ((given === undefined) === (typed === undefined)) errors["customerId"] = ["Give either customerId or newCustomer."];
+        if ((given === undefined) === (typed === undefined)) errors["customerId"] = "Give either customerId or newCustomer.";
         else if (typed !== undefined) {
-          if (firstName === null && lastName === null) errors["newCustomer.lastName"] = ["A first or last name is required."];
-          if ((firstName?.length ?? 0) > 100) errors["newCustomer.firstName"] = ["At most 100 characters."];
-          if ((lastName?.length ?? 0) > 100) errors["newCustomer.lastName"] = ["At most 100 characters."];
-          if (rawPhone !== null && phone === null) errors["newCustomer.phone"] = ["Not a valid phone number."];
-          if (rawEmail !== null && email === null) errors["newCustomer.email"] = ["Not a valid email address."];
+          if (firstName === null && lastName === null) errors["newCustomer.lastName"] = "A first or last name is required.";
+          if ((firstName?.length ?? 0) > 100) errors["newCustomer.firstName"] = "At most 100 characters.";
+          if ((lastName?.length ?? 0) > 100) errors["newCustomer.lastName"] = "At most 100 characters.";
+          if (rawPhone !== null && phone === null) errors["newCustomer.phone"] = "Not a valid phone number.";
+          if (rawEmail !== null && email === null) errors["newCustomer.email"] = "Not a valid email address.";
         }
         const opportunity = text(body["opportunityId"]);
-        if (typed !== undefined && opportunity !== undefined) errors["opportunityId"] = ["A new customer has no opportunity yet."];
+        if (typed !== undefined && opportunity !== undefined) errors["opportunityId"] = "A new customer has no opportunity yet.";
         if (upType === undefined || Object.keys(errors).length > 0) return invalid(errors);
 
         // Everything that can refuse the walk-in, before anything is written.
         const { customers } = options.customers;
         const named = text(body["salespersonId"]);
         if (named !== undefined && state.people[named.toLowerCase()]?.canTakeCustomers !== true) {
-          errors["salespersonId"] = ["The salesperson must be an active user holding lead.write at the rooftop."];
+          errors["salespersonId"] = "The salesperson must be an active user holding lead.write at the rooftop.";
         }
         let customer = given === undefined ? undefined : customers.find((c) => same(c.id, given));
-        if (given !== undefined && customer === undefined) errors["customerId"] = ["No such customer."];
+        if (given !== undefined && customer === undefined) errors["customerId"] = "No such customer.";
         if (Object.keys(errors).length > 0) return invalid(errors);
         const queue = state.queues[key] ?? [];
         const taker = named === undefined ? takerOf(state, queue) : queue.find((m) => same(m.userId, named));
         const salespersonId = named ?? taker?.userId;
-        if (salespersonId === undefined) return problemResponse(409, "no-salesperson-available", "No salesperson is available.");
+        if (salespersonId === undefined) return problemResponse(409, "no-salesperson-available", "No salesperson is available.", { detail: "Nobody in the up queue is available and able to take customers." });
 
         const n = 700 + Object.values(state.visits).flat().length;
         let created = false;
@@ -405,7 +412,7 @@ export function showroomHandlers(
     http.post("/api/showroom/visits/:visitId/depart", (info) =>
       handle(info.request, "lead.write", (body) => {
         const outcome = (text(body["outcome"]) ?? "").trim();
-        if (outcome === "" || outcome.length > 200) return invalid({ outcome: ["Required, at most 200 characters."] });
+        if (outcome === "" || outcome.length > 200) return invalid({ outcome: "Required, at most 200 characters." });
         const visitId = String(info.params["visitId"]);
         const [key, visits] = Object.entries(state.visits).find(([, all]) => all.some((v) => same(v.id, visitId))) ?? [];
         const visit = visits?.find((v) => same(v.id, visitId));

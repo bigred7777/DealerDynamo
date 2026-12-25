@@ -127,11 +127,17 @@ test.afterAll(async () => {
 });
 
 test("two salespeople join the up queue and see no manager's buttons", async () => {
+  // The store's day when the page drew it: at its midnight the page is drawn once more, for the new day.
+  let day = storeClock().day;
   await toShowroom(morganPage);
+  if (storeClock().day !== day) {
+    day = storeClock().day;
+    await morganPage.reload();
+  }
   await expect(morganPage.getByText("Nobody is in the up queue.")).toBeVisible();
   await expect(morganPage.getByText("Nobody is available. A walk-in needs a named salesperson.")).toBeVisible();
   await expect(openVisits(morganPage)).toContainText("Nobody is in the showroom.");
-  await expect(leftOn(morganPage, storeClock().day)).toContainText("No visits from this day have ended.");
+  await expect(leftOn(morganPage, day)).toContainText("No visits from this day have ended.");
   await expectAccessibleAtBothWidths(morganPage, "the empty Showroom page");
 
   for (const [page, name, place] of [

@@ -263,6 +263,16 @@ describe("the showroom fixture: logging a walk-in", () => {
     expect(errors(refused)).toEqual(["salespersonId", "customerId"]);
   });
 
+  it("A_refused_body_is_answered_as_the_server_writes_it", async () => {
+    startWith();
+    expect((await log({ upType: null, ...typed() })).error).toMatchObject({
+      status: 400,
+      title: "The request is not valid.",
+      detail: "One or more fields are invalid.",
+      errors: { upType: "Must be one of Fresh, BeBack, Appointment." },
+    });
+  });
+
   it("Shapes_are_checked_first_and_together", async () => {
     startWith();
     expect(errors(await log({ rooftopId: null, upType: null }))).toEqual(["rooftopId"]);

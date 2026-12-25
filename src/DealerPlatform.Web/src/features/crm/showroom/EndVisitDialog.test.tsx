@@ -340,7 +340,7 @@ describe("End visit", () => {
 
   it("The_server_s_own_refusal_of_the_outcome_is_said_at_the_field", async () => {
     const u = user();
-    await openDialog([jordan], { showroom: { failing: [failure("POST", "/depart", 400, "validation-failed", { errors: { outcome: ["Required, at most 200 characters."] } })] } });
+    await openDialog([jordan], { showroom: { failing: [failure("POST", "/depart", 400, "validation-failed", { errors: { outcome: "Required, at most 200 characters." } })] } });
     await u.click(press("Sold"));
     await u.click(press("End visit"));
     expect(await within(dialog()).findByText("Shorten the outcome: at most 200 characters.")).toBeInTheDocument();

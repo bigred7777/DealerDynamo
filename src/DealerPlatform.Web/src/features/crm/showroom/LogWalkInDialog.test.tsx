@@ -1144,7 +1144,7 @@ describe("Log a walk-in: an unclear outcome", () => {
 
 describe("Log a walk-in: refusals and rules", () => {
   it("Each_field_error_is_under_its_field", async () => {
-    const errors = { "newCustomer.phone": ["Not a valid phone number."], "newCustomer.email": ["Not a valid email address."] };
+    const errors = { "newCustomer.phone": "Not a valid phone number.", "newCustomer.email": "Not a valid email address." };
     const app = await openDialog({ failing: [failure("POST", start, 400, "validation-failed", { errors })] });
     await typeNew({ "First name": "Alex", Phone: "(555) 010-0077", Email: "alex@example.com" });
     await save();
@@ -1172,7 +1172,7 @@ describe("Log a walk-in: refusals and rules", () => {
   });
 
   it("Anything_else_says_it_was_not_logged_and_keeps_what_was_typed", async () => {
-    const app = await openDialog({ failing: [failure("POST", start, 503, "service-unavailable"), failure("POST", start, 400, "validation-failed", { errors: { upType: ["Must be one of."] } })] });
+    const app = await openDialog({ failing: [failure("POST", start, 503, "service-unavailable"), failure("POST", start, 400, "validation-failed", { errors: { upType: "Must be one of Fresh, BeBack, Appointment." } })] });
     await typeNew({ "First name": "Alex" });
     await save();
     expect(await inside().findByText("The walk-in was not logged.")).toBeInTheDocument();
@@ -1330,7 +1330,7 @@ describe("Log a walk-in: refusals and rules", () => {
   it.each([
     ["nobody_available", failure("POST", start, 409, "no-salesperson-available"), nobody],
     ["lost_access", failure("POST", start, 403, "forbidden"), forbidden],
-    ["a_customer_who_is_gone", failure("POST", start, 400, "validation", { errors: { customerId: ["No such customer."] } }), "This customer is no longer in DealerDynamo. Choose another."],
+    ["a_customer_who_is_gone", failure("POST", start, 400, "validation-failed", { errors: { customerId: "No such customer." } }), "This customer is no longer in DealerDynamo. Choose another."],
   ])("Leaving_during_the_save_a_refusal_is_still_said_%s", async (_what, refusal, why) => {
     await leftDuringTheSave([refusal]);
     expect(await toast(`Bay Motors: The walk-in was not logged. ${why}`)).not.toHaveLength(0);
