@@ -669,6 +669,8 @@ otherwise (never in CI by default).
       table and blocks writes to it meanwhile: apply at a quiet hour on a large table.
 - [ ] **Showroom, the open-visit index is required.** The two reads of a store's open visits name `IX_ShowroomVisit_Open` in a hint and fail
       without it: never drop, disable or rename it.
+- [ ] **Showroom, the open-visit reads on Azure.** Run the two open-visit reads once on a staging Azure SQL database before go-live (open the
+      Showroom page, and end a visit of somebody in the up queue): the hint has only run on SQL Server 2022.
 - [ ] **Showroom, return visits: the Workers too.** The Workers must run the same build, or a salesperson who is called back or handed a visit is
       never told.
 - [ ] **Showroom, no overlap.** Deploys do not overlap: an older API instance writes walk-in events without who logged them, so a salesperson

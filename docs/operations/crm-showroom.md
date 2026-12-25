@@ -61,7 +61,8 @@ queue says "Nobody is in the up queue."
 - "Leave the queue" takes you out. If you join again, you start at the bottom.
 
 **How places change.** Whoever is given a customer becomes "With a customer" and goes to the bottom, also when they were named and it was
-not their turn. When their visit is ended they are Available again and keep the place they have then. Three things to know:
+not their turn. Only somebody who takes a colleague's customer themselves keeps their place. When their visit is ended, or somebody else gets
+it, they are Available again and keep the place they have then. Three things to know:
 
 - Someone who is Away can still be named for a customer. They then read "With a customer", and are Available when the visit ends.
 - If you step away while a customer is with you, you stay Away when the visit ends. Press "I'm back".
@@ -131,7 +132,8 @@ name. Look at the list first.
 
 ### The customer is in the showroom already
 
-Two people can greet the same customer. While a customer has a visit from today at the store, nobody can log a second one there: the page
+Two people can greet the same customer. While a customer has an open visit from today at the store, nobody can log a second one there (once it is
+ended, a customer who returns the same day is logged again as usual): the page
 stops before the walk-in is logged, or when you press "Log walk-in", and says who has them, for example "Riley Example has been with this
 customer since 2:10 PM." It then offers what you may do:
 
@@ -139,21 +141,22 @@ customer since 2:10 PM." It then offers what you may do:
   3:05 PM." Within a minute of that nothing more is sent: if somebody else has just told them, it says "Riley Example was already told in the
   last minute." That they were told does not mean that they saw it (see "You're up").
 - **"Hand to the next person up"** gives the visit to the first person in the queue who is Available, other than the one who has it. The page
-  names them: "Next up: Morgan Example". They go to the bottom of the queue, as with a walk-in. Managers can press it at once. Everybody else tells
-  the salesperson first, and gets the button two minutes later: "You can hand the customer to the next person up at 3:07 PM." It is there
-  at once when there is nobody to wait for: the visit has no salesperson, or theirs is Away, not in the queue, or cannot take customers here.
+  names them: "Next up: Morgan Example". They go to the bottom of the queue, as with a walk-in. Managers can press it at once. For everybody else
+  the button is in its place but does not work yet, and the page says why: "Tell Riley Example first. Two minutes later you can hand the customer
+  to the next person up." Once they were told it says when: "You can hand the customer to the next person up at 3:07 PM." It works at once when
+  there is nobody to wait for: the visit has no salesperson, or theirs is Away, not in the queue, or cannot take customers here.
 - **"Take this customer myself"** gives the visit to you, without waiting. You become "With a customer" and keep your place in the queue. You have
   it when you can take customers at the store.
 - **"Show the visit"** takes you to it on the Showroom page. If the visit is your own, this is all there is: "You have been with this customer
   since 2:10 PM."
 
-After a handover the page says "Jordan Sample's visit is now with Morgan Example." Both salespeople are told, and the customer's history says
-who asked whom to come back and who handed the visit to whom.
+After a handover the page says "Jordan Sample's visit is now with Morgan Example." The salesperson who had the visit is told, and so is the next
+person up when it goes to them. The customer's history says who was asked to come back, and by whom, and from whom to whom the visit was handed.
 
 If the visit ends while you look at it, the page says "The visit has ended. You can log the walk-in now."
 
-If somebody else handed it over or ended it a moment before you pressed, the page says "The visit changed." and "The list was read again. Check who has the customer before
-you try again." Nothing you pressed was done.
+If it ended a moment before you pressed, the page says the same. If somebody else handed it over a moment before you pressed, it says "The visit
+changed." and "The list was read again. Check who has the customer before you try again." Nothing you pressed was done.
 
 ### The customer comes back on another day
 
@@ -203,7 +206,7 @@ in the showroom." "Open the showroom" takes you to the page, at the store where 
   later. The greeter should still look for you.
 
 **When your customer is handed to somebody else,** a note says who has them now, for example "Jordan Sample's visit was handed to Morgan
-Example." It goes by itself after a few seconds, and it too appears only on CRM pages.
+Example." If you have more than one store, it begins with the store's name. It goes by itself after a few seconds, and it too appears only on CRM pages.
 
 ---
 
@@ -214,8 +217,16 @@ You do not need to open "Log a walk-in" to change who has a customer. Under each
 - Managers have "Hand to the next person up".
 - Everybody who can take customers at the store has "Take this customer myself" on a colleague's visit.
 
-One press does it; the page does not ask first. Both salespeople are told, and a visit can be handed back in the same way. Your own visit, and one from
-an earlier day, can only be ended.
+The page asks first, because this cannot be undone: a turn in the queue is used, people are told, and the customer's history says so. The
+dialog names the customer and who they are with, for example "Jordan Sample, with Riley Example." For the next person up it also says who that is
+now: "Next up: Morgan Example", "Nobody else is available to take the customer." or "Who is next up cannot be read right now." Press "Hand over" or
+"Take this customer" to do it, or "Cancel".
+
+The salesperson who had the visit is told, and so is the next person up when it goes to them. If the visit gets somebody else while the dialog is
+open, or ended just as you pressed, it says "The visit changed."; if it ends while you look at it, "The visit has ended." Nothing was done then:
+press "Close" and look at the list.
+
+Your own visit, and one from an earlier day, can only be ended.
 
 ---
 
@@ -257,16 +268,17 @@ zone, not your administrator.
 
 ## When the page could not tell, or cannot read names
 
-**"We could not tell whether the walk-in was logged."** (or "... the visit was ended.", "... the queue was changed.") The connection dropped,
-or DealerDynamo failed, before it answered. It may or may not have worked. Nothing is sent again by itself. The page reads the list again
+**"We could not tell whether the walk-in was logged."** (or "... the visit was ended.", "... the visit was handed over.", "... the queue was
+changed.") The connection dropped, DealerDynamo failed before it answered, or there was no answer within 30 seconds. It may or may not have worked. Nothing is sent again by itself. The page reads the list again
 and says whether it could. Look at the list before you try again.
 
 After such a walk-in, leave the dialog open and press "Log walk-in" again. The page says so: "The list was read again. You can press Log walk-in
-again: the visit is not logged twice." That is true whether the first try worked or not, as long as you change nothing. If you change something first, the page treats it as another walk-in, and says "Check who is in the
-showroom before you log it again." If you close the dialog, look at the list before you start again.
+again: the visit is not logged twice." That is true whether the first try worked or not, as long as you change nothing. If you change something, the page treats it as another walk-in, and says so at once: "Check who is in the
+showroom before you log it again." If the first try had worked and that visit has been ended meanwhile, it says "This walk-in was logged earlier,
+and that visit has since ended. If the customer is here, log a new walk-in." If you close the dialog, look at the list before you start again.
 
 "Another change at this store is still being saved." means that something you pressed a moment ago has not been answered yet. The button works
-again as soon as it has.
+again as soon as it has, or once the page has given up waiting.
 
 **"The names in the up queue cannot be read right now."** The service that protects names cannot be reached. "Try again in a few minutes." One
 name that cannot be read shows as "Name unavailable". If that lasts, contact DealerDynamo support.

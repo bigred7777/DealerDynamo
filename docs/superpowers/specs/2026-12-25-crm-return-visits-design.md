@@ -111,7 +111,8 @@ The same stop appears for "Log a showroom visit" on the customer and lead pages.
 The walk-in saves as usual. The toast adds: "Their visit of 23 Dec 2026 was still open and has been ended."
 
 ### 5.3 Open visits
-Each visit's menu gains "Hand to the next person up" for a manager, and "Take this customer myself" for a salesperson who may.
+Each visit gains "Hand to the next person up" for a manager, and "Take this customer myself" for a salesperson who may. Each opens a dialog that
+names the customer, their salesperson and, for the first, who is next up; only the dialog's own button does it (changed on 25 Dec 2026, see 9.2).
 
 ### 5.4 Retries
 The dialog makes one key when it opens and sends it with every try for the same person; it makes a new key whenever the person changes
@@ -143,7 +144,21 @@ The names of the words, the exact layout of the stop inside the dialog, and how 
 
 Built by the plan `docs/superpowers/plans/2026-12-25-crm-return-visits.md` (Tasks 1 to 5) on `feat/crm-return-visits`. Tasks 1 to 4 were
 reviewed one by one, and the findings that needed code were fixed in a later task. Earlier sections are left as they were written, except
-4.2, 4.5 and 5.4, which were corrected before or during the build. The dealer guide is `docs/operations/crm-showroom.md`.
+4.2, 4.5 and 5.4, which were corrected before or during the build, and 5.3, after the final review. The dealer guide is
+`docs/operations/crm-showroom.md`.
+
+**The final review** was on 25 Dec 2026: the server and data in one part, the web application, its tests and what the public repository may hold in
+another, and the last task's own review. It found nothing Critical and two things Important, both in the web application. One wave of fixes
+followed, without any change of the server's behaviour:
+
+- **Handing over or taking a visit in the list asks first.** This reverses the choice of one press made during the build. A second press, a held key
+  or a row that moved up could hand over the wrong visit, or the same one several times, and nothing can undo it.
+- **In the walk-in dialog "Hand to the next person up" has its place from the start** and waits, so no button moves when it opens.
+- **A write of the Showroom that is not answered within 30 seconds** counts as unclear. Before, one that was never answered held up every other
+  save at the store until the page was loaded again.
+- Smaller: a changed walk-in after an unclear try says at once to check who is here; a retry whose visit has ended since says so; the note to the
+  earlier salesperson names the store for a person with more than one; lead and reply notes do not repeat when the clock was set back; two
+  unreliable unit tests (9.3), one missing test and one missing end-to-end case; and the documents, this section included.
 
 ### 9.1 Server (section 4)
 
@@ -167,27 +182,34 @@ reviewed one by one, and the findings that needed code were fixed in a later tas
 
 ### 9.2 Screens, and where they differ from section 5
 
-- **5.3 says that each visit's menu gains the actions.** There is no menu: they are buttons under each visit.
+- **5.3 was written for a menu on each visit.** There is no menu: the actions are buttons under each visit.
 - **A visit left open since an earlier day has no handover buttons**, only End visit: that customer has most likely gone.
-- **One press hands over or takes a visit, without a question.** So when a visit leaves the list, the focus goes to the list's heading and never to
-  another visit's button.
+- **The two buttons in the list only open a dialog that asks**, so the "one press" of section 2 is given up there. What it sends
+  names the visit and the salesperson it shows, however the rows move meanwhile. When the visit ends or gets somebody else, it says so and can only
+  be closed. After it closes, and when a visit leaves the list, the focus goes to the list's heading, never to a button of another visit. In the
+  walk-in dialog nothing asks again: it is about one customer already.
 - "Hand to the next person up" in the list needs `lead.assign` and `lead.write` at the store.
 - One's own visit offers only "Show the visit" in the dialog, and only End visit in the list.
 - **The dialog also stops before anything is sent**, when the open visits on screen say that a chosen customer has been here since earlier today. The
   server is the judge.
 - **The two minutes** count from the first time that salesperson was told, in the page's memory: they go on when the dialog is closed, and start again
-  after a reload. A handover forgets them.
+  after a reload. A handover forgets them. 5.1 waits "without the visit being opened by them": the page cannot know that, and counts time only.
+- **The handover in the dialog is also open at once** when the salesperson cannot take customers any more. While the queue cannot be read it is not:
+  they are told first. Until it opens, the button is there and waits, and the words say what for.
+- **The toast of 5.2 has no date** when the list on screen did not hold the earlier visit: "Their earlier visit was still open and has been ended."
 - **"Tell first" is a rule of the page only.** The server does not check that the salesperson was called before a handover.
 - **The retry key (5.4) as built:** a new key on every opening of the dialog and for anything that is sent differently, not only the person. The key of
   each try with an unclear outcome is kept while the dialog is open, by what was sent, and goes with it when the same is sent again.
 - **One save at a time at a store** covers changes of the queue, walk-ins, End visit, telling and handing over, also across a store switch and back. A
   dialog whose button waits for one says "Another change at this store is still being saved."
+- **Each of these saves has 30 seconds to be answered**, and is then said to be unclear. The page waits 10 more seconds for the list it reads again
+  before it says that it could not read it. The server may still do the work after that; the page then shows it with the next read.
 - **"You're up"** comes for a start, a call and a handover. A call or handover raises it again after it was closed; the same one within 30 seconds is a
   repeat. It goes when the visit ends or is handed on. After a handover it is checked against the list, in case the push came late.
 - **After "Tell" the page reads the open visits before it says who was told**, because the server calls whoever has the visit now. When that is no
   longer the person on screen, it says that the visit changed.
-- **The note to the earlier salesperson names the customer**, unlike every other toast in the CRM. The push carries ids only; the names come from the
-  open visits, which the page may read.
+- **The note to the earlier salesperson names the customer**, unlike the other notes that come by a push. The push carries ids only; the names come
+  from the open visits, which the page may read.
 - A person who lost the store during a handover is told that "A customer's visit was handed over.", and no name.
 
 ### 9.3 Checks of record
@@ -197,23 +219,38 @@ On 25 Dec 2026, each on a clean tree. The server at e343d4a, the last commit tha
 none was there), part B 578 passed and 1 skipped (a live key vault). The Data tests last ran in Task 1 (372 passed); only comments changed in that project since. The web at 16e0d4a: API types up to date,
 type check, lint, 5,205 unit tests, build. End to end at 16e0d4a: the whole set 74 passed, the production-build project 7 passed.
 
-Two older unit tests can fail by timing on a slow machine: `At_the_store_s_midnight_the_check_is_for_the_new_day` timed out in two part runs, and
-`Losing_the_store_on_Leads_moves_focus_to_the_heading_when_it_had_been_in_what_went` failed once. Both passed in the full run above. The showroom
-tests' shared wait was also corrected: it could end before the page had asked for anything.
+After the final review's fixes, which changed the web application, its tests and one comment in the server's code, the web and end-to-end checks ran
+again, and no server test: at 75f0126 the solution's build with 0 warnings, API types up to date, type check, lint, 5,236 unit tests and the web
+build; end to end the whole set 75 passed and the production-build project 7 passed.
 
-**End to end.** `e2e/crm-showroom.spec.ts` gained four tests (15 now), in the pages of a manager and two salespeople, with the real broker and live
+Two older unit tests had failed now and then: `At_the_store_s_midnight_the_check_is_for_the_new_day` timed out in two part runs, and
+`Losing_the_store_on_Leads_moves_focus_to_the_heading_when_it_had_been_in_what_went` failed once. The probable causes are in the tests: the first
+ran a whole dialog on fake timers that move in small real steps, against a limit of 5 seconds; the second looked at the focus at once, while the
+page moves it a moment later. Both tests are corrected. By reading, the product is not at fault. The failures were not seen again, so
+the causes are not proven. The showroom tests' shared wait was also corrected: it could end before the page had asked for anything.
+
+**End to end.** `e2e/crm-showroom.spec.ts` gained five tests (16 now), in the pages of a manager and two salespeople, with the real broker and live
 connection: a salesperson who greets a customer who is here is stopped and tells their salesperson, in whose own page "You're up" appears, while a
-second call within the minute sends nothing; a manager hands the visit to the next person up and both salespeople are told; the other one
-takes it back from the list, and the customer's history names everybody; a walk-in for a person with a name only, whose first answer is
+second call within the minute sends nothing; a manager hands the visit to the next person up and both salespeople are told; the customer typed as
+new, under another name and with the same email, is stopped by the server's own refusal; the other salesperson takes the visit back from the list,
+once the dialog was confirmed, and the customer's history names everybody; a walk-in for a person with a name only, whose first answer is
 dropped, is one visit when it is sent again, with the same key. They were written after the code they test, so none was seen to fail first.
 
 Not end to end, and covered as said: **a return on a later day** (section 6 asks for it; the stack cannot move a store's day): server and unit
-tests. **"Hand to the next person up" appearing after two minutes**: unit tests only; the browser test checks that the button is not there yet and
-that the page says when it will be.
+tests. **"Hand to the next person up" opening after two minutes**: unit tests only; the browser test checks that the button waits and that the page
+says when it will work. **A write that is never answered**: unit tests only.
 
 ### 9.4 Not verified
 
-- Azure SQL Database: the index hint, the new migration, and how long its index takes to build on a large table.
+- Azure SQL Database: the index hint and the new migration never ran there, nor is it known how long its index takes to build on a large table. Run the
+  two reads of a store's open visits once on a staging Azure SQL database before go-live.
+- The server under `READ_COMMITTED_SNAPSHOT`: the tests of requests at the same moment ran with it off, and production must have it on. By reading the
+  rules hold: each read that decides begins after the store's queue lock.
+- The plan of the retry key's lookup, which also runs under the queue lock.
+- The day rule on a day the clocks change, and for an open visit dated in the future; and a handover at the same moment as a walk-in that picks the
+  same next person. No test covers them; by reading they are right.
+- Whether the two unit tests of 9.3 failed for the causes given there.
+- A connection that really hangs, and rows that move under a real pointer.
 - Two walk-ins or handovers at the same instant from two browsers; the server tests do overlap them.
 - A store with no time zone, or a store's midnight, in a browser.
 - A screen reader; browsers other than Chromium; more than one API instance.
@@ -221,8 +258,33 @@ that the page says when it will be.
 
 ### 9.5 Known gaps
 
-- **A person typed as new whom the server cannot match** (no email or phone, or another one) is a second customer with a second visit. The same goes
-  for one greeter who closes the dialog after an unclear try and types the person again: closing forgets the key.
+- **A customer can still be logged twice** when the server cannot find them. It finds a customer who was chosen, or a typed person by email, or by phone
+  and last name together. A chosen customer is never logged twice on one day, whatever the order of presses, retries and browsers. The ways that are left:
+
+  | Way | Why |
+  |---|---|
+  | Typed as new with no email and no phone | Nothing to match. The page warns when the name is that of somebody here. |
+  | Typed with another email or phone than the one on file | No match. |
+  | Typed with the right phone, and no last name or one spelt differently | A phone alone never matches. |
+  | Typed with an email or phone that several customers share | The server makes a new customer, marked as a possible duplicate. |
+  | An unclear try, then the dialog is closed and the person typed again | Closing forgets the retry key. |
+  | An unclear try, then something is changed in the open dialog | What is sent is another walk-in, with its own key. The page says to check who is here first. |
+  | An unclear try, then a reload, or the session ends and the greeter signs in again | The key is gone, and nothing is said to whoever signs in. |
+  | Two greeters, or two tabs, type the same unknown person at the same moment | Each has a key of its own. |
+  | The customer's record exists twice, and each is chosen once | There is no merging of customers. |
+
+  A customer may also have one open visit at each of two stores of a dealership: the rule is for one store.
+- **Nothing checks at start-up that the database's schema is current.** With people-encryption rollout step (d) pending, the migrator holds back
+  `ShowroomOpenVisitIndex` and `ShowroomVisitClientKey` and still exits 0, and this build then answers 500 on every read and write of the Showroom.
+- **The sentence of a call's note must not change without its reader** (`VisitNotes`, and the call window in `ShowroomService`): the server finds the
+  calls of the last minute by the end of the stored text.
+- **The stop before anything is sent goes by the browser's clock.** On a device whose clock is a day behind, it stops a return that the server would
+  log. End the open visit, or take it.
+- **A handover's push that comes late** makes the page forget that the present salesperson was told, so the two minutes start again.
+- **The same retry key sent at two stores twice within one request's time** ends in a 500. Sent again, it gets its answer.
+- **A handover that moves the opportunity to another owner sends no event for that.** Screens read it again because of the handover's own event.
+- **Handovers have no limit** like the call's minute: somebody with `lead.write` can hand a visit to and fro, with a note and two pushes each time.
+- **The API document gives in words only** the three fields of the 409 `customer-already-in-showroom`, and that a retry's answer is a 201 too.
 - **A call or a handover reaches only somebody who is in the CRM area and connected.** It is not repeated later. After a reconnect the lists are
   right and an outdated "You're up" goes, but none is raised.
 - **More than 200 open visits at a store:** the dialog's stop does not notice that an old visit has ended. Changing a field, or opening the dialog again,
@@ -239,8 +301,10 @@ that the page says when it will be.
 
 - The two questions of section 8 were answered with the approval of 25 Dec 2026: two minutes, and tell first.
 - **Who can take a visit** is anyone with `lead.write` at the store, BDC agents included: the up queue's own rule. Every such person sees "Take this
-  customer myself" on each colleague's open visit, one press and no question. Decision 4 was about somebody who was stopped at a walk-in.
+  customer myself" on each colleague's open visit; it asks first now. Decision 4 was about somebody who was stopped at a walk-in.
   Should the list offer it too? Open.
+- **A check at start-up that the schema is current** would close the rollout gap of 9.5 for good. It is a later change.
 - A salesperson in Chat, in Administration or offline is never told of a call or a handover.
 - **People-encryption rollout step (d) comes before this build**, or it fails with "Invalid column name 'ClientKey'": see the go-live checklist in
   `docs/operations/crm-intake.md`.
+- **The two unreliable unit tests** of 9.3 are corrected for their probable causes, which nobody has seen happen.
