@@ -26,6 +26,8 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     private const string NoSalespersonAvailable = "https://dealer-platform/errors/no-salesperson-available";
     private const string VisitAlreadyEnded = "https://dealer-platform/errors/visit-already-ended";
     private const string Conflict = "https://dealer-platform/errors/conflict";
+    private const string AlreadyHere = "https://dealer-platform/errors/customer-already-in-showroom";
+    private const string EndedByReturn = "Ended when the customer came back.";
     private const string Eastern = "Eastern Standard Time";
 
     private static readonly string[] Desk = ["lead.read", "lead.write", "lead.assign"];
@@ -42,13 +44,14 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
     // ---------------------------------------------------------------- helpers
 
-    /// <summary>A tenant (zone Eastern) with a signed-in user holding <paramref name="permissions"/> at rooftop A.</summary>
-    private async Task<(SignedInUser User, Guid TenantId, Guid A, Guid B)> SetupAsync(string[]? permissions = null)
+    /// <summary>A tenant (<paramref name="zone"/>; null: none set) with a signed-in user holding <paramref name="permissions"/> at rooftop A.</summary>
+    private async Task<(SignedInUser User, Guid TenantId, Guid A, Guid B)> SetupAsync(string[]? permissions = null, string? zone = Eastern)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Showroom");
-        await using (var db = TenantScope.Create(Sql, tenantId))
+        if (zone is not null)
         {
-            db.Add(new TenantSetting { TenantId = tenantId, Key = RooftopClock.SettingKey, Value = Eastern });
+            await using var db = TenantScope.Create(Sql, tenantId);
+            db.Add(new TenantSetting { TenantId = tenantId, Key = RooftopClock.SettingKey, Value = zone });
             await db.SaveChangesAsync();
         }
 
@@ -122,10 +125,11 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
     private static Task<HttpResponseMessage> WalkInAsync(
         SignedInUser user, Guid rooftopId, Guid? customerId = null, object? newCustomer = null, Guid? salespersonId = null,
-        Guid? opportunityId = null, string upType = "Fresh") =>
+        Guid? opportunityId = null, string upType = "Fresh", Guid? clientKey = null) =>
         user.Client.PostAsJsonAsync("/api/showroom/visits", new
         {
             rooftopId, customerId, newCustomer = customerId is null ? newCustomer ?? NewCustomer() : null, upType, salespersonId, opportunityId,
+            clientKey,
         });
 
     private static async Task<(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid? SalespersonId)> WalkInOkAsync(
@@ -433,6 +437,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await WalkInAsync(user, a, customerId: closed, opportunityId: lostOpp), HttpStatusCode.BadRequest, ValidationFailed);
         await ProblemAsync(await WalkInAsync(user, a, customerId: closed, opportunityId: earlyOpp), HttpStatusCode.BadRequest, ValidationFailed);
         Assert.Equal(queueBefore, await QueueAsync(tenantId, a));
+        await JsonAsync(await DepartAsync(user, v1.VisitId), HttpStatusCode.OK); // a second open visit on one day is refused
         var v4 = await WalkInOkAsync(user, a, customerId: early, opportunityId: earlyOpp);
         Assert.Equal(earlyOpp, v4.OpportunityId);
     }
@@ -1264,8 +1269,10 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         async Task<(Guid CustomerId, bool Created)> StartAsync(Guid? customerId, object? newCustomer)
         {
             var body = await JsonAsync(await WalkInAsync(user, a, customerId, newCustomer, salespersonId: user.UserId), HttpStatusCode.Created);
-            Assert.Equal(["customerCreated", "customerId", "opportunityId", "salespersonId", "visitId"],
+            Assert.Equal(["customerCreated", "customerId", "endedEarlierVisitId", "opportunityId", "replayed", "salespersonId", "visitId"],
                 body.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            // Ended again: a second open visit of one customer on one day is refused.
+            await JsonAsync(await DepartAsync(user, body.GetProperty("visitId").GetGuid()), HttpStatusCode.OK);
             return (body.GetProperty("customerId").GetGuid(), body.GetProperty("customerCreated").GetBoolean());
         }
 
@@ -1300,6 +1307,348 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         var old = JsonSerializer.Deserialize<Contracts.ShowroomVisitStartedEvent>(
             $$"""{ "visitId": "{{Guid.NewGuid()}}", "rooftopId": "{{a}}", "salespersonId": "{{rep}}" }""", JsonSerializerOptions.Web)!;
         Assert.Equal((a, rep, (Guid?)null), (old.RooftopId, old.SalespersonId, old.ActorUserId));
+    }
+
+    // ---------------------------------------------------------------- return visits, Task 1
+
+    /// <summary>
+    /// Moves the host clock to <paramref name="local"/> on a day two or three days ahead in <paramref name="zone"/>. Call before
+    /// <see cref="SetupAsync"/>, so the session is issued on the moved clock. Returns that instant (UTC).
+    /// </summary>
+    private DateTime PinStoreTime(string zone, TimeOnly local)
+    {
+        var tz = TimeZoneInfo.FindSystemTimeZoneById(zone);
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, tz)).AddDays(2);
+        var utc = TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(local, DateTimeKind.Unspecified), tz);
+        _api.Time.Advance(utc - now);
+        return utc;
+    }
+
+    /// <summary>Everything a walk-in can write at a dealership, to show that a refusal or a replay wrote nothing.</summary>
+    private Task<string> WrittenAsync(Guid tenantId) => ReadAsync(tenantId, async db => JsonSerializer.Serialize(new
+    {
+        Visits = await db.Set<ShowroomVisit>().OrderBy(v => v.Id).Select(v => new { v.Id, v.DepartedAt, v.Outcome, v.SalespersonId }).ToListAsync(),
+        Queue = await db.Set<UpQueue>().OrderBy(q => q.Id).Select(q => new { q.UserId, q.Position, q.Status }).ToListAsync(),
+        Opportunities = await db.Set<Opportunity>().OrderBy(o => o.Id).Select(o => new { o.Id, o.Stage, o.SalespersonId }).ToListAsync(),
+        Customers = await db.Set<Customer>().CountAsync(),
+        Emails = await db.Set<CustomerEmail>().CountAsync(),
+        Phones = await db.Set<CustomerPhone>().CountAsync(),
+        Activities = await db.Set<Activity>().CountAsync(),
+        Events = await db.Set<OutboxMessage>().CountAsync(),
+    }));
+
+    private Task<ShowroomVisit> VisitAsync(Guid tenantId, Guid visitId) =>
+        ReadAsync(tenantId, db => db.Set<ShowroomVisit>().AsNoTracking().SingleAsync(v => v.Id == visitId));
+
+    private static Guid? GuidOrNull(JsonElement body, string name) =>
+        body.GetProperty(name) is { ValueKind: not JsonValueKind.Null } value ? value.GetGuid() : null;
+
+    [Fact]
+    public async Task A_replayed_key_answers_the_first_visit_and_writes_nothing()
+    {
+        PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (rep, UpQueueStatus.Available));
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var key = Guid.NewGuid();
+
+        var first = await JsonAsync(await WalkInAsync(user, a, customer, clientKey: key), HttpStatusCode.Created);
+        Assert.False(first.GetProperty("replayed").GetBoolean());
+        Assert.Null(GuidOrNull(first, "endedEarlierVisitId"));
+        Assert.Equal(key, (await VisitAsync(tenantId, first.GetProperty("visitId").GetGuid())).ClientKey);
+
+        // Nobody is available any more and the customer is here: the key is judged before either.
+        var written = await WrittenAsync(tenantId);
+        await AssertReplayAsync(first, false, await WalkInAsync(user, a, customer, clientKey: key));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+
+        // The same after the visit ended: the retry does not log a second one.
+        await JsonAsync(await DepartAsync(user, first.GetProperty("visitId").GetGuid()), HttpStatusCode.OK);
+        written = await WrittenAsync(tenantId);
+        await AssertReplayAsync(first, false, await WalkInAsync(user, a, customer, clientKey: key));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+
+        // A person typed as new: the replay still says that the customer was made.
+        var typed = NewCustomer();
+        var typedKey = Guid.NewGuid();
+        var made = await JsonAsync(await WalkInAsync(user, a, newCustomer: typed, clientKey: typedKey), HttpStatusCode.Created);
+        Assert.True(made.GetProperty("customerCreated").GetBoolean());
+        written = await WrittenAsync(tenantId);
+        await AssertReplayAsync(made, true, await WalkInAsync(user, a, newCustomer: typed, clientKey: typedKey));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+
+        // That customer's second visit did not make them, and neither does its replay.
+        await JsonAsync(await DepartAsync(user, made.GetProperty("visitId").GetGuid()), HttpStatusCode.OK);
+        _api.Time.Advance(TimeSpan.FromMinutes(5));
+        var secondKey = Guid.NewGuid();
+        var second = await JsonAsync(await WalkInAsync(user, a, newCustomer: typed, clientKey: secondKey), HttpStatusCode.Created);
+        Assert.False(second.GetProperty("customerCreated").GetBoolean());
+        await AssertReplayAsync(second, false, await WalkInAsync(user, a, newCustomer: typed, clientKey: secondKey));
+
+        static async Task AssertReplayAsync(JsonElement first, bool created, HttpResponseMessage response)
+        {
+            var again = await JsonAsync(response, HttpStatusCode.Created);
+            Assert.True(again.GetProperty("replayed").GetBoolean());
+            Assert.Equal(created, again.GetProperty("customerCreated").GetBoolean());
+            foreach (var id in new[] { "visitId", "customerId", "opportunityId", "salespersonId", "endedEarlierVisitId" })
+                Assert.Equal(GuidOrNull(first, id), GuidOrNull(again, id));
+        }
+    }
+
+    [Fact]
+    public async Task A_key_used_at_another_store_or_for_another_customer_is_a_conflict()
+    {
+        PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, b) = await SetupAsync();
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Desk, b);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var other = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Sample");
+        var key = Guid.NewGuid();
+        var first = await JsonAsync(await WalkInAsync(user, a, customer, salespersonId: user.UserId, clientKey: key), HttpStatusCode.Created);
+        var written = await WrittenAsync(tenantId);
+
+        await ProblemAsync(await WalkInAsync(user, b, customer, salespersonId: user.UserId, clientKey: key), HttpStatusCode.Conflict, Conflict);
+        await ProblemAsync(await WalkInAsync(user, a, other, salespersonId: user.UserId, clientKey: key), HttpStatusCode.Conflict, Conflict);
+        Assert.Equal(written, await WrittenAsync(tenantId));
+
+        // The key of a visit that was deleted since is still used.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<ShowroomVisit>().Where(v => v.Id == first.GetProperty("visitId").GetGuid()).ExecuteUpdateAsync(u => u.SetProperty(v => v.IsDeleted, true));
+        await ProblemAsync(await WalkInAsync(user, a, customer, salespersonId: user.UserId, clientKey: key), HttpStatusCode.Conflict, Conflict);
+
+        // Another dealership's keys are its own.
+        var (stranger, _, store, _) = await SetupAsync();
+        await JsonAsync(await WalkInAsync(stranger, store, salespersonId: stranger.UserId, clientKey: key), HttpStatusCode.Created);
+    }
+
+    /// <summary>
+    /// The queue lock does not cover two stores: this walk-in has looked its key up (unused) and waits for the customer's row while another
+    /// store's visit takes the key. The unique index refuses the insert, and the second run finds the key.
+    /// </summary>
+    [Fact]
+    public async Task A_key_taken_at_another_store_in_the_middle_of_a_walk_in_is_a_conflict()
+    {
+        PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, b) = await SetupAsync();
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var key = Guid.NewGuid();
+
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlAsync($"SELECT TOP (1) 1 FROM crm.Customer WITH (UPDLOCK, ROWLOCK) WHERE Id = {customer}");
+        var walkIn = WalkInAsync(user, a, customer, salespersonId: user.UserId, clientKey: key);
+        Assert.NotSame(walkIn, await Task.WhenAny(walkIn, Task.Delay(TimeSpan.FromSeconds(3))));
+        var elsewhere = new ShowroomVisit
+        {
+            TenantId = tenantId, RooftopId = b, CustomerId = customer, UpType = UpType.Fresh, ArrivedAt = _api.Time.GetUtcNow().UtcDateTime, ClientKey = key,
+        };
+        holder.Add(elsewhere);
+        await holder.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        await ProblemAsync(await walkIn, HttpStatusCode.Conflict, Conflict);
+        Assert.Equal([elsewhere.Id], await ReadAsync(tenantId, db => db.Set<ShowroomVisit>().Select(v => v.Id).ToListAsync()));
+        Assert.Empty(await OutboxAsync(tenantId, "crm.showroom.visit_started"));
+    }
+
+    /// <summary>Ten to midnight and ten past, at the store: two store days, one UTC date.</summary>
+    [Theory]
+    [InlineData("America/New_York")]
+    [InlineData("Pacific/Kiritimati")]
+    public async Task An_open_visit_from_an_earlier_store_day_is_ended_and_a_new_one_recorded(string zone)
+    {
+        var now = PinStoreTime(zone, new TimeOnly(0, 10));
+        var (user, tenantId, a, _) = await SetupAsync(zone: zone);
+        var next = await RepAsync(tenantId, Sales, a);
+        var before = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (next, UpQueueStatus.Available), (before, UpQueueStatus.WithCustomer));
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var arrived = now.AddMinutes(-20);
+        Assert.Equal(DateOnly.FromDateTime(arrived), DateOnly.FromDateTime(now));
+        var old = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, before, arrived));
+        var key = Guid.NewGuid();
+
+        var body = await JsonAsync(await WalkInAsync(user, a, customer, clientKey: key), HttpStatusCode.Created);
+
+        Assert.Equal((old, false), (GuidOrNull(body, "endedEarlierVisitId"), body.GetProperty("replayed").GetBoolean()));
+        Assert.Equal(next, body.GetProperty("salespersonId").GetGuid());
+        var ended = await VisitAsync(tenantId, old);
+        var started = await VisitAsync(tenantId, body.GetProperty("visitId").GetGuid());
+        Assert.Equal((EndedByReturn, (DateTime?)started.ArrivedAt), (ended.Outcome, ended.DepartedAt));
+        Assert.Equal((null, UpType.Fresh), (started.DepartedAt, started.UpType)); // the up type stays as sent
+        // The earlier salesperson is free again where they stood; the next one up took the turn.
+        Assert.Equal([(before, 1, UpQueueStatus.Available), (next, 2, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+        var events = await ReadAsync(tenantId, db => db.Set<OutboxMessage>().OrderBy(m => m.OccurredAt).ThenBy(m => m.Id).Select(m => m.RoutingKey).ToListAsync());
+        Assert.Equal(["crm.showroom.visit_ended", "crm.showroom.visit_started", "crm.upqueue.changed"], events);
+
+        // A retry says the same, the visit it ended included.
+        var written = await WrittenAsync(tenantId);
+        var again = await JsonAsync(await WalkInAsync(user, a, customer, clientKey: key), HttpStatusCode.Created);
+        Assert.Equal((old, true), (GuidOrNull(again, "endedEarlierVisitId"), again.GetProperty("replayed").GetBoolean()));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task The_salesperson_an_earlier_day_visit_held_can_take_the_new_one()
+    {
+        var now = PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (rep, UpQueueStatus.WithCustomer));
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        // Two old visits of one customer, both with the only salesperson: each is ended, and only then is the salesperson free.
+        var old = await SeedVisitsAsync(tenantId, a, customer, rep, now.AddDays(-2), now.AddDays(-1));
+
+        var body = await JsonAsync(await WalkInAsync(user, a, customer), HttpStatusCode.Created);
+
+        Assert.Equal((rep, old[1]), (body.GetProperty("salespersonId").GetGuid(), GuidOrNull(body, "endedEarlierVisitId")));
+        foreach (var id in old)
+            Assert.Equal(EndedByReturn, (await VisitAsync(tenantId, id)).Outcome);
+        Assert.Equal([(rep, 1, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+        Assert.Equal(2, (await OutboxAsync(tenantId, "crm.showroom.visit_ended")).Count);
+        Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+    }
+
+    [Fact]
+    public async Task An_earlier_day_visit_stays_open_when_nobody_can_take_the_customer()
+    {
+        var now = PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, _) = await SetupAsync();
+        var rep = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (rep, UpQueueStatus.WithCustomer));
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var someoneElse = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Sample");
+        await SeedVisitsAsync(tenantId, a, customer, rep, now.AddDays(-1));
+        await SeedVisitsAsync(tenantId, a, someoneElse, rep, now.AddMinutes(-10)); // so the salesperson stays with a customer
+        var written = await WrittenAsync(tenantId);
+
+        await ProblemAsync(await WalkInAsync(user, a, customer), HttpStatusCode.Conflict, NoSalespersonAvailable);
+
+        Assert.Equal(written, await WrittenAsync(tenantId));
+    }
+
+    /// <summary>Half past eight in the evening at the store; the open visit arrived three hours before, on the previous UTC date.</summary>
+    [Fact]
+    public async Task An_open_visit_from_today_refuses_the_walk_in()
+    {
+        var now = PinStoreTime(Eastern, new TimeOnly(20, 30));
+        var (user, tenantId, a, b) = await SetupAsync();
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Desk, b);
+        var rep = await RepAsync(tenantId, Sales, a);
+        var next = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (rep, UpQueueStatus.WithCustomer), (next, UpQueueStatus.Available));
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var arrived = now.AddHours(-3);
+        Assert.NotEqual(DateOnly.FromDateTime(arrived), DateOnly.FromDateTime(now));
+        // One from an earlier day too: today's refuses, and nothing is ended.
+        var visits = await SeedVisitsAsync(tenantId, a, customer, rep, now.AddDays(-1), arrived);
+        var written = await WrittenAsync(tenantId);
+
+        await AssertRefusedAsync(await WalkInAsync(user, a, customer, clientKey: Guid.NewGuid()));
+        await AssertRefusedAsync(await WalkInAsync(user, a, customer, salespersonId: next));
+        // Also when nobody could take them.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<UpQueue>().Where(q => q.UserId == next).ExecuteUpdateAsync(u => u.SetProperty(q => q.Status, UpQueueStatus.Away));
+        await AssertRefusedAsync(await WalkInAsync(user, a, customer));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<UpQueue>().Where(q => q.UserId == next).ExecuteUpdateAsync(u => u.SetProperty(q => q.Status, UpQueueStatus.Available));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+
+        // Another store has its own showroom.
+        await JsonAsync(await WalkInAsync(user, b, customer, salespersonId: user.UserId), HttpStatusCode.Created);
+
+        async Task AssertRefusedAsync(HttpResponseMessage response)
+        {
+            var problem = await ProblemAsync(response, HttpStatusCode.Conflict, AlreadyHere);
+            Assert.Equal((visits[1], rep), (problem.GetProperty("visitId").GetGuid(), problem.GetProperty("salespersonId").GetGuid()));
+            Assert.Equal((await VisitAsync(tenantId, visits[1])).ArrivedAt, problem.GetProperty("arrivedAt").GetDateTime());
+        }
+    }
+
+    [Fact]
+    public async Task A_typed_customer_who_matches_someone_here_today_is_refused_and_nothing_is_kept()
+    {
+        var now = PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, _) = await SetupAsync();
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample", phones: ["+15550100125"]);
+        var visit = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, null, now.AddMinutes(-5)));
+        var written = await WrittenAsync(tenantId);
+
+        // Matched by phone and last name; the email is new to them and would be added.
+        var problem = await ProblemAsync(
+            await WalkInAsync(user, a, salespersonId: user.UserId,
+                newCustomer: new { firstName = "Jordan", lastName = "Sample", phone = "+15550100125", email = "jordan.sample@example.com" }),
+            HttpStatusCode.Conflict, AlreadyHere);
+
+        Assert.Equal((visit, (Guid?)null), (problem.GetProperty("visitId").GetGuid(), GuidOrNull(problem, "salespersonId")));
+        Assert.Equal(written, await WrittenAsync(tenantId));
+        Assert.False(await ReadAsync(tenantId, db => db.Set<CustomerEmail>().AnyAsync(e => e.Address == "jordan.sample@example.com")));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Mars Standard Time")]
+    public async Task A_store_with_no_time_zone_refuses_as_today(string? zone)
+    {
+        var (user, tenantId, a, _) = await SetupAsync(zone: zone);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var visit = Assert.Single(await SeedVisitsAsync(tenantId, a, customer, null, _api.Time.GetUtcNow().UtcDateTime.AddDays(-3)));
+
+        var problem = await ProblemAsync(await WalkInAsync(user, a, customer, salespersonId: user.UserId), HttpStatusCode.Conflict, AlreadyHere);
+        Assert.Equal(visit, problem.GetProperty("visitId").GetGuid());
+        Assert.Null((await VisitAsync(tenantId, visit)).DepartedAt);
+
+        // Somebody who is not here is logged as ever.
+        await WalkInOkAsync(user, a, salespersonId: user.UserId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Two_walk_ins_at_once_for_one_customer_make_one_visit(bool typed)
+    {
+        PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, _) = await SetupAsync();
+        var reps = new[] { await RepAsync(tenantId, Sales, a), await RepAsync(tenantId, Sales, a) };
+        await SeedQueueAsync(tenantId, a, [.. reps.Select(r => (r, UpQueueStatus.Available))]);
+        Guid? customer = typed ? null : await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var person = NewCustomer();
+
+        using var gate = new SemaphoreSlim(0);
+        var calls = Enumerable.Range(0, 2).Select(async _ =>
+        {
+            await gate.WaitAsync();
+            return await WalkInAsync(user, a, customer, person, clientKey: Guid.NewGuid());
+        }).ToList();
+        gate.Release(2);
+        var responses = (await Task.WhenAll(calls)).OrderBy(r => r.StatusCode).ToList();
+
+        var logged = await JsonAsync(responses[0], HttpStatusCode.Created);
+        var refused = await ProblemAsync(responses[1], HttpStatusCode.Conflict, AlreadyHere);
+        Assert.Equal(logged.GetProperty("visitId").GetGuid(), refused.GetProperty("visitId").GetGuid());
+        Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<ShowroomVisit>().CountAsync()));
+        Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<Customer>().CountAsync()));
+        Assert.Equal([(reps[1], 1, UpQueueStatus.Available), (reps[0], 2, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+    }
+
+    [Fact]
+    public async Task Visits_that_are_already_double_can_each_be_ended()
+    {
+        var now = PinStoreTime(Eastern, new TimeOnly(12, 0));
+        var (user, tenantId, a, _) = await SetupAsync();
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample");
+        var visits = await SeedVisitsAsync(tenantId, a, customer, null, now.AddMinutes(-20), now.AddMinutes(-10));
+
+        foreach (var id in visits)
+        {
+            await ProblemAsync(await WalkInAsync(user, a, customer, salespersonId: user.UserId), HttpStatusCode.Conflict, AlreadyHere);
+            await JsonAsync(await DepartAsync(user, id), HttpStatusCode.OK);
+            Assert.Equal("Test drive, will return", (await VisitAsync(tenantId, id)).Outcome);
+        }
+
+        await WalkInOkAsync(user, a, customer, salespersonId: user.UserId);
     }
 
     // ---------------------------------------------------------------- people data encryption, Task 5

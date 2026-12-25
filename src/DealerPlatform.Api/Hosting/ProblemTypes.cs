@@ -38,6 +38,13 @@ public static class ProblemTypes
     public const string NoSenderAddress = Base + "no-sender-address";
     public const string NoSalespersonAvailable = Base + "no-salesperson-available";
     public const string VisitAlreadyEnded = Base + "visit-already-ended";
+
+    /// <summary>
+    /// The customer has an open visit from today at the store (CRM return visits Task 1). The <c>visitId</c>, <c>arrivedAt</c> and
+    /// <c>salespersonId</c> extensions say which.
+    /// </summary>
+    public const string CustomerAlreadyInShowroom = Base + "customer-already-in-showroom";
+
     public const string Overlap = Base + "overlap";
     public const string InvalidStatus = Base + "invalid-status";
     public const string OptedOut = Base + "opted-out";

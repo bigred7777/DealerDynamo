@@ -21,8 +21,10 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// a member past <c>passingUserId</c>, the neighbour the screen showed in that direction: 200 with the queue; 409 <c>conflict</c> with nothing
 /// changed when that person is not the neighbour there now; 404 for a non-member <c>userId</c>.</item>
 /// <item><c>POST /api/showroom/visits {rooftopId, customerId?|newCustomer{firstName,lastName,phone?,email?}, upType, salespersonId?,
-/// opportunityId?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId, customerCreated}</c>
-/// (<c>customerCreated</c> false when an existing customer was used); 409 <c>no-salesperson-available</c>. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
+/// opportunityId?, clientKey?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId, customerCreated, replayed,
+/// endedEarlierVisitId}</c> (<c>customerCreated</c> false when an existing customer was used; <c>replayed</c> true when <c>clientKey</c> was sent
+/// before and this is the visit it logged then); 409 <c>no-salesperson-available</c>, <c>customer-already-in-showroom</c> (with <c>visitId</c>,
+/// <c>arrivedAt</c>, <c>salespersonId</c>), or <c>conflict</c> for a key of another store's or customer's visit. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
 /// <item><c>POST /api/showroom/visits/{id}/depart {outcome}</c> (<c>lead.write</c>) → 200; 409 <c>visit-already-ended</c>.</item>
 /// <item><c>GET /api/showroom/{rooftopId}/board?date=yyyy-MM-dd</c> (<c>lead.read</c>): that rooftop-local day's visits (default today
 /// there), newest first; dates outside 1900-01-01..9998-12-31 are 400; 409 <c>no-time-zone</c> when the rooftop has no known time zone.</item>
@@ -41,9 +43,11 @@ public static class ShowroomEndpoints
     public sealed record NewCustomerRequest(string? FirstName, string? LastName, string? Phone, string? Email);
 
     public sealed record StartVisitRequest(
-        Guid? RooftopId, Guid? CustomerId, NewCustomerRequest? NewCustomer, string? UpType, Guid? SalespersonId, Guid? OpportunityId);
+        Guid? RooftopId, Guid? CustomerId, NewCustomerRequest? NewCustomer, string? UpType, Guid? SalespersonId, Guid? OpportunityId,
+        Guid? ClientKey);
 
-    public sealed record StartVisitResponse(Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId, bool CustomerCreated);
+    public sealed record StartVisitResponse(
+        Guid VisitId, Guid CustomerId, Guid OpportunityId, Guid SalespersonId, bool CustomerCreated, bool Replayed, Guid? EndedEarlierVisitId);
 
     public sealed record DepartRequest(string? Outcome);
 
@@ -101,7 +105,10 @@ public static class ShowroomEndpoints
             .Documented().WithName("startShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<StartVisitResponse>(StatusCodes.Status201Created)
             .WithProblem(StatusCodes.Status404NotFound, "The rooftop is outside your lead.write rooftops (problem type not-found).")
             .WithProblem(StatusCodes.Status409Conflict,
-                "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available).");
+                "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or "
+                + "the customer has an open visit from today at the store (problem type customer-already-in-showroom, with that visit's visitId, "
+                + "arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit (problem type conflict). "
+                + "Nothing was logged.");
         showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write")
             .Documented().WithName("endShowroomVisit").WithTags(OpenApiSetup.CrmTag).Produces<DepartResponse>()
             .WithProblem(StatusCodes.Status409Conflict, "The visit has already ended (problem type visit-already-ended).");
@@ -202,15 +209,18 @@ public static class ShowroomEndpoints
             newCustomer = NewCustomerFrom(person, rooftopId, errors);
         if (body.NewCustomer is not null && body.OpportunityId is not null)
             errors["opportunityId"] = "A new customer has no opportunity yet.";
+        if (body.ClientKey == Guid.Empty)
+            errors["clientKey"] = "Must not be all zeros."; // what a client that forgot to make one sends: they would all share it
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
 
         var result = await showroom.StartVisitAsync(
-            new StartVisit(rooftopId, body.CustomerId, newCustomer, upType!.Value, body.SalespersonId, body.OpportunityId), ct);
+            new StartVisit(rooftopId, body.CustomerId, newCustomer, upType!.Value, body.SalespersonId, body.OpportunityId, body.ClientKey), ct);
         if (result.Outcome != ShowroomOutcome.Ok)
             return Problem(result);
         var v = result.Visit!;
-        return TypedResults.Created((string?)null, new StartVisitResponse(v.VisitId, v.CustomerId, v.OpportunityId, v.SalespersonId, v.CustomerCreated));
+        return TypedResults.Created((string?)null, new StartVisitResponse(
+            v.VisitId, v.CustomerId, v.OpportunityId, v.SalespersonId, v.CustomerCreated, v.Replayed, v.EndedEarlierVisitId));
     }
 
     private static NewCustomer? NewCustomerFrom(NewCustomerRequest p, Guid rooftopId, Dictionary<string, string> errors)
@@ -282,6 +292,15 @@ public static class ShowroomEndpoints
         ShowroomOutcome.AlreadyInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are already in the up queue."),
         ShowroomOutcome.NotInQueue => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "You are not in the up queue."),
         ShowroomOutcome.QueueChanged => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The queue changed."),
+        ShowroomOutcome.CustomerAlreadyHere => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.CustomerAlreadyInShowroom,
+            "The customer is in the showroom already.", extensions: new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["visitId"] = result.OpenVisit!.VisitId,
+                ["arrivedAt"] = result.OpenVisit.ArrivedAt,
+                ["salespersonId"] = result.OpenVisit.SalespersonId,
+            }),
+        ShowroomOutcome.Conflict => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict,
+            "This walk-in's key belongs to another visit."),
         _ => throw new InvalidOperationException($"No answer for {result.Outcome}."),
     };
 }

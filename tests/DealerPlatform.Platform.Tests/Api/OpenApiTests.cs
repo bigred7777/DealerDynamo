@@ -950,7 +950,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      ("stepAwayFromUpQueue", "409", ["conflict", "not in"]), ("returnToUpQueue", "409", ["conflict", "not in"]),
                      ("moveInUpQueue", "409", ["conflict", "passingUserId", "nothing changed"]), ("moveInUpQueue", "404", ["not-found", "member"]),
                      ("removeFromUpQueue", "404", ["not-found", "member"]), ("startShowroomVisit", "404", ["not-found"]),
-                     ("startShowroomVisit", "409", ["no-salesperson-available"]), ("endShowroomVisit", "409", ["visit-already-ended"]),
+                     ("startShowroomVisit", "409", ["no-salesperson-available", "customer-already-in-showroom", "conflict", "clientKey"]), ("endShowroomVisit", "409", ["visit-already-ended"]),
                      ("getShowroomBoard", "409", ["no-time-zone"]), ("getUpQueue", "503", ["service-unavailable"]),
                      ("getOpenShowroomVisits", "503", ["service-unavailable"]),
                  })
@@ -960,7 +960,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                 Assert.True(description.Contains(word, StringComparison.Ordinal), $"{id} {status} does not say '{word}': {description}");
         }
 
-        foreach (var (schema, member) in new[] { ("UpQueueEntry", "canTakeCustomers"), ("OpenVisits", "more"), ("ShowroomStartVisitResponse", "customerCreated") })
+        foreach (var (schema, member) in new[] { ("UpQueueEntry", "canTakeCustomers"), ("OpenVisits", "more"), ("ShowroomStartVisitResponse", "customerCreated"),
+                     ("ShowroomStartVisitResponse", "replayed") })
         {
             Assert.Equal("boolean", schemas.GetProperty(schema).GetProperty("properties").GetProperty(member).GetProperty("type").GetString());
             Assert.Contains(member, schemas.GetProperty(schema).GetProperty("required").EnumerateArray().Select(r => r.GetString()));

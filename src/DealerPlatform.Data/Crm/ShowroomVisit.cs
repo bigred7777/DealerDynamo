@@ -15,6 +15,11 @@ public class ShowroomVisit : RooftopEntity, ISoftDeletable
     public UpType UpType { get; set; }
     public string? Outcome { get; set; }
     public bool IsDeleted { get; set; }
+
+    /// <summary>
+    /// The key the client made for this walk-in and sends again with every retry, so that a walk-in sent twice is one visit. Null: none was sent.
+    /// </summary>
+    public Guid? ClientKey { get; set; }
 }
 
 public class ShowroomVisitConfiguration : IEntityTypeConfiguration<ShowroomVisit>
@@ -35,5 +40,7 @@ public class ShowroomVisitConfiguration : IEntityTypeConfiguration<ShowroomVisit
         // CRM showroom Task 2: "in the showroom now" (a store's open visits, newest first) seeks this small filtered index instead of reading
         // every visit the store ever logged. The filter is what the query says: DepartedAt == null, and the soft-delete filter.
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.ArrivedAt }, "IX_ShowroomVisit_Open").HasFilter("[DepartedAt] IS NULL AND [IsDeleted] = 0");
+        // CRM return visits Task 1: a retry key is used once in a dealership. A deleted visit keeps its key.
+        b.HasIndex(x => new { x.TenantId, x.ClientKey }, "IX_ShowroomVisit_ClientKey").IsUnique().HasFilter("[ClientKey] IS NOT NULL");
     }
 }

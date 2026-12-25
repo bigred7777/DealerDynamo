@@ -190,6 +190,66 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{s.A}/board?date=yesterday"), HttpStatusCode.BadRequest, "validation-failed");
     }
 
+    /// <summary>Return visits Task 1: the answer to a walk-in, the refusal of a second one (ids and a time only) and a key used elsewhere.</summary>
+    [Fact]
+    public async Task A_walk_in_answers_its_key_and_a_second_one_is_refused_with_ids_only()
+    {
+        var s = await StoreAsync("ShowroomWalkInKey");
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, user.UserId, Salesperson, s.B);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, s.First, Salesperson, s.A); // so that they can take the walk-in
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        var clientKey = Guid.NewGuid();
+        Task<HttpResponseMessage> WalkIn(Guid rooftopId, Guid? key) =>
+            user.Client.PostAsJsonAsync("/api/showroom/visits", new { rooftopId, customerId = customer, upType = "Fresh", clientKey = key });
+
+        foreach (var replayed in new[] { false, true })
+        {
+            var response = await WalkIn(s.A, clientKey);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+            Assert.Equal(["customerCreated", "customerId", "endedEarlierVisitId", "opportunityId", "replayed", "salespersonId", "visitId"],
+                answer.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(replayed, answer.GetProperty("replayed").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, answer.GetProperty("endedEarlierVisitId").ValueKind);
+        }
+
+        // Without a key, or with a new one, it is a second walk-in.
+        foreach (var key in new Guid?[] { null, Guid.NewGuid() })
+        {
+            var refused = await ProblemAsync(await WalkIn(s.A, key), HttpStatusCode.Conflict, "customer-already-in-showroom", "The customer is in the showroom already.");
+            Assert.Empty(refused.EnumerateObject().Select(p => p.Name)
+                .Except(["type", "title", "status", "detail", "instance", "traceId", "correlationId", "visitId", "arrivedAt", "salespersonId"]));
+            Assert.Equal(s.First, refused.GetProperty("salespersonId").GetGuid());
+            Assert.NotEqual(Guid.Empty, refused.GetProperty("visitId").GetGuid());
+            Assert.EndsWith("Z", refused.GetProperty("arrivedAt").GetString());
+            Assert.DoesNotContain("Morgan", refused.GetRawText(), StringComparison.Ordinal);
+        }
+
+        await ProblemAsync(await WalkIn(s.B, clientKey), HttpStatusCode.Conflict, "conflict");
+        // A store outside the caller's scope is 404 whatever the key.
+        var other = await StoreAsync("ShowroomWalkInKeyOther");
+        await ProblemAsync(await WalkIn(other.A, clientKey), HttpStatusCode.NotFound, "not-found", "The rooftop was not found.");
+    }
+
+    [Fact]
+    public async Task A_bad_client_key_is_400()
+    {
+        var s = await StoreAsync("ShowroomBadKey");
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        Task<HttpResponseMessage> WalkIn(string clientKey) =>
+            user.Client.PostAsJsonAsync("/api/showroom/visits", new { rooftopId = s.A, customerId = customer, upType = "Fresh", clientKey });
+
+        foreach (var key in new[] { "", "x", "123" })
+            await ProblemAsync(await WalkIn(key), HttpStatusCode.BadRequest, "validation-failed");
+        // All zeros is what a client that forgot to make a key sends: every such client would share it.
+        var zero = await ProblemAsync(await WalkIn(Guid.Empty.ToString()), HttpStatusCode.BadRequest, "validation-failed");
+        Assert.Equal("Must not be all zeros.", zero.GetProperty("errors").GetProperty("clientKey").GetString());
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        Assert.False(await db.Set<ShowroomVisit>().AnyAsync());
+    }
+
     // ---- Helpers ----
 
     private sealed record Store(Guid TenantId, Guid A, Guid B, Guid First, Guid Second);
