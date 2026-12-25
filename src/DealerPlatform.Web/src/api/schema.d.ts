@@ -3734,6 +3734,8 @@ export interface components {
             salespersonId?: null | string;
             /** Format: uuid */
             opportunityId?: null | string;
+            /** Format: uuid */
+            clientKey?: null | string;
         };
         ShowroomStartVisitResponse: {
             /** Format: uuid */
@@ -3745,6 +3747,9 @@ export interface components {
             /** Format: uuid */
             salespersonId: string;
             customerCreated: boolean;
+            replayed: boolean;
+            /** Format: uuid */
+            endedEarlierVisitId: null | string;
         };
         SourceStats: {
             /** Format: uuid */
@@ -12053,7 +12058,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available). */
+            /** @description No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or the customer has an open visit from today at the store (problem type customer-already-in-showroom, with that visit's visitId, arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit (problem type conflict). Nothing was logged. */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -11554,7 +11554,7 @@
             }
           },
           "409": {
-            "description": "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available).",
+            "description": "No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or the customer has an open visit from today at the store (problem type customer-already-in-showroom, with that visit's visitId, arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit (problem type conflict). Nothing was logged.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21710,6 +21710,13 @@
               "string"
             ],
             "format": "uuid"
+          },
+          "clientKey": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -21719,7 +21726,9 @@
           "customerId",
           "opportunityId",
           "salespersonId",
-          "customerCreated"
+          "customerCreated",
+          "replayed",
+          "endedEarlierVisitId"
         ],
         "type": "object",
         "properties": {
@@ -21741,6 +21750,16 @@
           },
           "customerCreated": {
             "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "endedEarlierVisitId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
