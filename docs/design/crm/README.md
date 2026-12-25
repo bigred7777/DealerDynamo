@@ -65,13 +65,15 @@ showroom, [`docs/superpowers/specs/2026-12-23-crm-showroom-design.md`](../../sup
 | `mockups/ShowroomWalkInAppointment.dc.html` | The chosen customer has a Sales appointment today: it says when and with whom, and Appointment and that salesperson are chosen; both can be changed |
 | `mockups/ShowroomWalkInNobody.dc.html` | Nobody in the queue is available: Next up cannot be chosen, with the reason, and Someone else is, with a salesperson named |
 | `mockups/ShowroomWalkInAlreadyHere.dc.html` | The chosen customer has been in the showroom since earlier today, for a sales manager: who has them and since when, no way to log them again, and what can be done: tell the salesperson, hand the visit to the next person up (named) at once, take it, or show it |
-| `mockups/ShowroomWalkInHereSalesperson.dc.html` | The same for a salesperson: tell the customer's salesperson first, or take the customer; handing over to the next person up is not offered yet |
-| `mockups/ShowroomWalkInHereTold.dc.html` | The salesperson was told: when, and from when the visit can be handed to the next person up (two minutes after the first time) |
-| `mockups/ShowroomWalkInHereHandOver.dc.html` | Two minutes later: Hand to the next person up is offered, with who that is |
+| `mockups/ShowroomWalkInHereSalesperson.dc.html` | The same for a salesperson: tell the customer's salesperson first, or take the customer; Hand to the next person up is in its place and waits, and the page says that they must be told first |
+| `mockups/ShowroomWalkInHereTold.dc.html` | The salesperson was told: when, and from when the visit can be handed to the next person up (two minutes after the first time); until then its button waits |
+| `mockups/ShowroomWalkInHereHandOver.dc.html` | Two minutes later: Hand to the next person up can be pressed, with who that is |
 | `mockups/ShowroomWalkInHereNobody.dc.html` | The customer's open visit has no salesperson: nobody to tell, so it can be handed to the next person up or taken at once |
 | `mockups/ShowroomWalkInCameBack.dc.html` | Just after a walk-in was logged for a customer whose visit of the day before nobody had ended: the toast says that it was ended, and the new visit is in the list |
 | `mockups/ShowroomYoureUp.dc.html` | My day for a salesperson when somebody else logs a walk-in for them: the "You're up" toast, which names no customer, with its link to the showroom; it stays until it is closed or followed, or the visit ends or is handed to somebody else |
 | `mockups/ShowroomHandedOver.dc.html` | The Showroom page of a salesperson whose visit was just handed to somebody else: an ordinary toast says whose customer it was and who has them now, and the list shows it |
+| `mockups/ShowroomHandOver.dc.html` | Hand to the next person up in the list, for a manager: the dialog asks first, with the customer, who has them and who is next up; Hand over or Cancel |
+| `mockups/ShowroomTake.dc.html` | Take this customer myself in the list, for a salesperson: the dialog asks first, with the customer and who has them; Take this customer or Cancel |
 | `mockups/CustomerLogVisit.dc.html` | Log a showroom visit from a customer's page (a lead's page has the same button): the Log a walk-in dialog with the customer given, and no search |
 | `mockups/CustomerInShowroom.dc.html` | A customer's page while they are in the showroom (since earlier today): "In the showroom now", a link to the Showroom page, in the button's place |
 | `mockups/canvas.json` | Layout of the screens on the design canvas: one row per task, left to right in the order they were built |

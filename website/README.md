@@ -38,8 +38,8 @@ group's `id`:
 | `screens/people.html` | People | 33 |
 | `screens/chat.html` | Chat | 34 |
 | `screens/crm-daily-work.html` | CRM: daily work | 47 |
-| `screens/crm-showroom.html` | CRM: showroom | 21 |
-| | In all | 188 |
+| `screens/crm-showroom.html` | CRM: showroom | 23 |
+| | In all | 190 |
 
 A group page has a breadcrumb back to the overview, the group's title and introduction, a heading with its number of screens, the
 screens themselves (each an `<article class="screen">` with an `id`), and links to the previous and next group at the bottom. The
