@@ -203,6 +203,9 @@ describe("The customer is here: telling the salesperson", () => {
     expect(inside().getByText(opens())).toBeInTheDocument();
     await pass(120_000);
     expect(offered()).toContain(next);
+    // The minute has passed, and it is no longer said to be the last one.
+    expect(inside().getByText("Riley Example was told just before 10:00 AM.")).toBeInTheDocument();
+    expect(inside().queryByText(/in the last minute/)).not.toBeInTheDocument();
   });
 
   it("Not_sent_because_somebody_else_has_the_visit_now", async () => {

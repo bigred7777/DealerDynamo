@@ -194,6 +194,8 @@ export const showroomWords = {
     tell: (name: string) => `Tell ${name} the customer is waiting`,
     told: (name: string, time: string) => `${startWithCapital(name)} was told at ${time}.`,
     toldByAnother: (name: string) => `${startWithCapital(name)} was already told in the last minute.`,
+    /** The same, once that minute has passed: only the end of it is known. */
+    toldBefore: (name: string, time: string) => `${startWithCapital(name)} was told just before ${time}.`,
     opensAt: (time: string) => `You can hand the customer to the next person up at ${time}.`,
     next: "Hand to the next person up",
     nobodyElse: "Nobody else is available to take the customer.",

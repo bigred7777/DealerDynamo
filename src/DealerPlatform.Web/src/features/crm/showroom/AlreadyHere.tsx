@@ -10,7 +10,7 @@ import styles from "./AlreadyHere.module.css";
 import { useCallSalesperson, useHandOver, type HandOver, type VisitChangeRefusal } from "./handOver";
 import { CALL_INTERVAL_MS, HAND_OVER_WAIT_MS } from "./showroomTiming";
 import { showroomWords } from "./showroomWords";
-import { useVisitCall } from "./visitCalls";
+import { useVisitCall, type VisitCall } from "./visitCalls";
 import { whoHasThem } from "./visitNames";
 import { nextUp, sameName } from "./walkInRules";
 
@@ -187,6 +187,10 @@ export function AlreadyHere(props: AlreadyHereProps) {
   // A list whose names cannot be read, or a customer with none, tells nobody anything.
   const matched = typed && visit?.customerName !== undefined && visit.customerName.trim() !== "" && !sameName(visit.customerName, customerName) ? visit.customerName : undefined;
   const time = (ms: number) => formatStoreTime(new Date(ms).toISOString(), zone);
+  const toldLine = ({ last, byAnother }: VisitCall) => {
+    if (!byAnother) return words.told(name, time(last));
+    return at - last < CALL_INTERVAL_MS ? words.toldByAnother(name) : words.toldBefore(name, time(last));
+  };
   /** One of the buttons: the others wait while it works. */
   const doing = (action: Action) => ({
     busy: running === action,
@@ -205,7 +209,7 @@ export function AlreadyHere(props: AlreadyHereProps) {
           <Banner tone="warn" title={whoHasThem(visit, me.userId, nameOf, now, zone)} live={false}>
             <div className={styles.lines}>
               {matched !== undefined && <p dir="auto">{words.matched(matched)}</p>}
-              {can.tell && told !== undefined && <p>{told.byAnother ? words.toldByAnother(name) : words.told(name, time(told.last))}</p>}
+              {can.tell && told !== undefined && <p>{toldLine(told)}</p>}
               {/* Never earlier than it is: up to the next whole minute. */}
               {can.tell && !can.next && opensAt !== undefined && <p>{words.opensAt(time(Math.ceil(opensAt / minute) * minute))}</p>}
               {can.next && queue !== undefined && <p id={nextId}>{nextLine}</p>}
