@@ -29,9 +29,9 @@ export function useWalkInTries(storeId: string) {
       settle: (saved: SavedWalkIn) => {
         change((current) => settledBy(current, saved));
       },
-      /** The dialog closes after it said what the open visits say of these tries. */
-      shown: (open: OpenVisits | undefined) => {
-        change((current) => afterShown(current, open));
+      /** The dialog closes after it named the visits `shown` (lower-cased ids) to the person. */
+      shown: (open: OpenVisits | undefined, shown: ReadonlySet<string>) => {
+        change((current) => afterShown(current, open, shown));
       },
     }),
     [list, change],

@@ -89,6 +89,27 @@ describe("Log what happened", () => {
     expect(logRequests(app)[0]?.body).toEqual({ kind: "Visit", customerId: workspaceCustomerId });
   });
 
+  it("Log_a_visit_says_it_only_adds_to_the_history", async () => {
+    const user = userEvent.setup();
+    await openWorkspace();
+    await user.click(screen.getByRole("button", { name: "Log a visit" }));
+    expect(dialog()).toHaveAccessibleDescription(
+      "This goes on the customer's open lead at Example Motors. This only adds to the history. If the customer is in the showroom now, use Log a showroom visit.",
+    );
+    await noAxeViolations();
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Log a call" }));
+    expect(dialog()).toHaveAccessibleDescription("This goes on the customer's open lead at Example Motors.");
+  });
+
+  it("Log_a_visit_names_the_other_button_only_to_people_who_have_it", async () => {
+    const user = userEvent.setup();
+    await openWorkspace({ stores: [customersOnly] });
+    expect(screen.queryByRole("button", { name: "Log a showroom visit" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Log a visit" }));
+    expect(dialog()).toHaveAccessibleDescription("This goes on the customer's record. This only adds to the history.");
+  });
+
   it("Nothing_to_log_with_neither_permission", async () => {
     const app = await openWorkspace({ stores: [readOnly] });
     expect(screen.queryByRole("button", { name: "Log a call" })).not.toBeInTheDocument();

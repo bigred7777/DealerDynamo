@@ -710,6 +710,83 @@ describe("Log a walk-in: an unclear outcome", () => {
     expect(sameNameTick()).toBeInTheDocument();
   }, 30_000);
 
+  it("The_same_email_under_another_spelling_is_asked_about_after_the_dialog_closed", async () => {
+    const app = await openDialog({ failing: [lost()] });
+    await typeNew({ "First name": "Pat", "Last name": "Sample", Email: "pat@example.com" });
+    await save();
+    expect(await inside().findByText(/^Pat Sample is already in the showroom/)).toBeInTheDocument();
+    await reopen();
+    await typeNew({ "First name": "Patricia", "Last name": "Sample", Email: "Pat@example.com" });
+    expect(inside().getByText("Pat Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
+    await noAxeViolations();
+    await save();
+    await waitFor(() => {
+      expect(tick()).toHaveFocus();
+    });
+    expect(posts(app)).toHaveLength(1);
+    expect(app.crm.state.showroom.visits[storeId]).toHaveLength(1);
+  });
+
+  it("A_try_nobody_was_shown_is_not_settled_by_what_is_said_of_somebody_else", async () => {
+    const app = await openDialog({ visits: [visitOfJordan()] });
+    await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    const sent = app.crm.hold("POST", start);
+    await save();
+    await sent.arrived;
+    app.crm.state.showroom.failing = [lost(), failure("GET", "/open-visits", 503, "service-unavailable")];
+    sent.release();
+    expect(await inside().findByText(notRead)).toBeInTheDocument();
+    await user().click(press("Cancel"));
+    await closed();
+    await returnToWindow();
+    await user().click(opener());
+    await choose();
+    expect(inside().getByText(/^Jordan Sample is already in the showroom/)).toBeInTheDocument();
+    await reopen();
+    await typeNew({ "First name": "Patricia" });
+    expect(tick()).toBeInTheDocument();
+    expect(inside().getByText("Pat Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
+    expect(posts(app)).toHaveLength(1);
+  });
+
+  it("After_a_try_whose_visit_has_another_name_only_the_first_walk_in_is_stopped", async () => {
+    const app = await openDialog({ queue: queueOf(p.morgan, p.riley, p.avery, p.pat, p.me), failing: [lost()] });
+    await typeNew({ "First name": "J", Email: "customer1@example.com" });
+    await save();
+    await inside().findByText("It may be this visit:");
+    await user().click(press("Cancel"));
+    await closed();
+    for (let n = 0; n < 4; n += 1) {
+      app.crm.state.showroom.visits[storeId]?.push(visitOf(20 + n, { customerName: `Other ${String(n)}`, arrivedAt: `2026-12-18T15:00:1${String(n)}Z` }));
+      await returnToWindow();
+      await user().click(opener());
+      await typeNew({ "First name": "Casey", "Last name": ["One", "Two", "Three", "Four"][n] ?? "" });
+      if (n === 0) {
+        expect(inside().getByText("Jordan Sample, with Morgan Example, since 10:00 AM")).toBeInTheDocument();
+        expect(inside().queryByText(/^Other/)).not.toBeInTheDocument();
+        await user().click(tick());
+      } else expect(inside().queryByRole("checkbox")).not.toBeInTheDocument();
+      await user().click(radio("Someone else"));
+      await user().selectOptions(picker(), p.riley);
+      await save();
+      await closed();
+    }
+    expect(posts(app)).toHaveLength(5);
+  }, 30_000);
+
+  it("Show_the_visit_settles_the_try_too", async () => {
+    const app = await openDialog({ failing: [lost()] });
+    await typeNew({ "First name": "Pat", "Last name": "Sample" });
+    await save();
+    await inside().findByText(/^Pat Sample is already in the showroom/);
+    await user().click(press("Show the visit"));
+    await closed();
+    await user().click(opener());
+    await typeNew({ "First name": "Robin" });
+    expect(inside().queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(posts(app)).toHaveLength(1);
+  });
+
   it("A_try_doubts_only_the_visit_of_its_own_name", async () => {
     const app = await openDialog({ failing: [lost()] });
     await typeNew({ "First name": "Pat", "Last name": "Sample" });
@@ -1202,14 +1279,38 @@ describe("Log a walk-in: refusals and rules", () => {
     expect(await toast("Bay Motors: Walk-in logged for Morgan Example. An existing customer was used: Jordan Sample.")).not.toHaveLength(0);
   });
 
-  it("Leaving_during_the_save_a_refusal_is_still_said", async () => {
-    await leftDuringTheSave([failure("POST", start, 409, "no-salesperson-available")]);
-    expect(await toast(`Bay Motors: The walk-in was not logged. ${nobody}`)).not.toHaveLength(0);
+  it.each([
+    ["nobody_available", failure("POST", start, 409, "no-salesperson-available"), nobody],
+    ["lost_access", failure("POST", start, 403, "forbidden"), forbidden],
+    ["a_customer_who_is_gone", failure("POST", start, 400, "validation", { errors: { customerId: ["No such customer."] } }), "This customer is no longer in DealerDynamo. Choose another."],
+  ])("Leaving_during_the_save_a_refusal_is_still_said_%s", async (_what, refusal, why) => {
+    await leftDuringTheSave([refusal]);
+    expect(await toast(`Bay Motors: The walk-in was not logged. ${why}`)).not.toHaveLength(0);
+  });
+
+  it("The_answer_is_not_said_to_the_next_person_who_signs_in", async () => {
+    const app = await openDialog({ extra: <ReadMeAgain /> });
+    await choose();
+    const sent = app.crm.hold("POST", start);
+    await save();
+    await sent.arrived;
+    // Logged; then somebody else is found signed in while the list is read again.
+    const read = app.crm.hold("GET", paths.open);
+    sent.release();
+    await read.arrived;
+    app.account.state.userId = "00000000-0000-4000-8000-0000000000b2";
+    readMe();
+    await closed();
+    read.release();
+    await appSettled();
+    expect(posts(app)).toHaveLength(1);
+    expect(screen.queryByText(/Walk-in logged/)).not.toBeInTheDocument();
   });
 
   it("Leaving_during_the_save_an_unclear_answer_is_said_and_asked_about_on_return", async () => {
     const { app, back } = await leftDuringTheSave([failure("POST", start, 500, "server-error", { afterCommit: true })]);
-    expect(await toast(`Bay Motors: ${unclear}`)).not.toHaveLength(0);
+    const [said] = await toast(`Bay Motors: ${unclear}`);
+    expect(said).toHaveTextContent(`Problem: Bay Motors: ${unclear}`);
     await back();
     await floorShown();
     await user().click(opener());

@@ -102,6 +102,15 @@
   scroll-padding-bottom: var(--toast-room);
 }
 
+/* Each further toast adds its height and the gap between two. */
+.roomForToasts:has(.toast:nth-child(2)) {
+  --toast-room: calc(var(--control-min-height) * 4 + var(--space-7) * 2 + var(--space-5));
+}
+
+.roomForToasts:has(.toast:nth-child(3)) {
+  --toast-room: calc(var(--control-min-height) * 6 + var(--space-7) * 2 + var(--space-5) * 2);
+}
+
 .roomForToasts main {
   padding-bottom: var(--toast-room);
 }

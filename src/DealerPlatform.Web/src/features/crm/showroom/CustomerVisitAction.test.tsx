@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -255,6 +255,27 @@ describe("Log a showroom visit: in the showroom now", () => {
     expect(h1()).toHaveFocus();
   });
 
+  it("The_window_losing_focus_does_not_lose_the_control_s", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await openPage("customer");
+    await connected();
+    act(() => {
+      button().focus();
+      // As a browser does: the control is blurred and stays the page's active element.
+      fireEvent.blur(button());
+    });
+    expect(button()).toHaveFocus();
+    app.crm.state.showroom.visits[example.rooftopId] = [jordanHere()];
+    act(() => {
+      fakeRealtime().emitCrm("notify", "crm.showroom.visit_started", { rooftopId: example.rooftopId, visitId: jordanHere().id, salespersonId: p.riley });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await appSettled();
+    expect(link()).toHaveFocus();
+  });
+
   it("When_the_right_goes_the_focus_goes_to_the_heading", async () => {
     const app = await openPage("customer");
     act(() => {
@@ -336,6 +357,23 @@ describe("Log a showroom visit: the dialog on these pages", () => {
     comeBack();
     await appSettled();
     expect(button()).toBeInTheDocument();
+  });
+
+  it("Saved_with_the_list_unread_it_says_so_for_that_store_only", async () => {
+    const app = await openPage("customer", { stores: [bay, example], at: bay.rooftopId });
+    await open();
+    const held = app.crm.hold("POST", start);
+    await save();
+    await held.arrived;
+    app.crm.state.showroom.failing = [failure("GET", "/open-visits", 503, "service-unavailable", { times: 2 })];
+    held.release();
+    await closed();
+    expect(link()).toBeInTheDocument();
+    // The other store's list cannot be read either: nothing says they are there.
+    await user().selectOptions(storeChoice(), example.rooftopId);
+    await appSettled();
+    expect(button()).toBeInTheDocument();
+    noLink();
   });
 
   it("Cancel_changes_nothing_and_returns_to_the_button", async () => {

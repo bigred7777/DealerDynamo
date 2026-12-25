@@ -122,7 +122,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
 
   // Another chosen customer is told by their id from a try for a chosen one; a typed one may be anybody a try was for.
-  const unsettled = attempts.filter((attempt) => concerns(attempt, theirName));
+  const unsettled = attempts.filter((attempt) => concerns(attempt, found === undefined ? { name: typedName, email: person.email, phone: person.phone } : { name: theirName }));
   const doubtful = found === undefined ? unsettled : unsettled.filter((attempt) => attempt.customerId === null);
   /** What the open visits say about who is being logged: here already, or visits that may be an earlier try's. */
   const judge = (visits: OpenVisits | undefined): { here?: BoardVisit | undefined; doubts: BoardVisit[] } => {
@@ -141,12 +141,12 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
   const isNamesake = (v: BoardVisit) => sameName(theirName, v.customerName ?? "");
   const [namesakes, maybe] = [doubts.filter(isNamesake), doubts.filter((v) => !isNamesake(v))];
   const namesake = saving || lost || mode !== "new" || namesakes.length > 0 ? undefined : open.data?.visits.find(isNamesake);
-  // Whether the person was shown what the list says of a try: then the try needs no more asking about others (`tries.shown`).
-  const wasShown = useRef(false);
+  // The visits the person was told of: a try whose own visit is among them needs no more asking about others (`tries.shown`).
+  const wereShown = useRef(new Set<string>());
   const showing = here !== undefined || doubts.length > 0;
   useEffect(() => {
-    if (showing) wasShown.current = true;
-  }, [showing]);
+    for (const visit of here === undefined ? doubts : [here]) wereShown.current.add(visit.id.toLowerCase());
+  });
 
   // Focus follows what happened, once it is on screen.
   const [focusOn, setFocusOn] = useState<{ target: string } | undefined>(undefined);
@@ -169,7 +169,7 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
 
   const close = (how: WalkInClosing) => {
     closing.current = how;
-    if (wasShown.current) tries.shown(starting.openNow());
+    if (wereShown.current.size > 0) tries.shown(starting.openNow(), new Set(wereShown.current));
     onClose(how);
   };
   const choose = (next: ChosenCustomer | undefined) => {
@@ -246,9 +246,10 @@ export function LogWalkInDialog({ store, customer, tries, onLogged, onClose, ret
     const session = currentSessionGeneration();
     const outcome = await send();
     underWay.current = false;
+    // Nothing is said to whoever signs in next (the session can end a moment before the dialog goes).
+    if (session !== currentSessionGeneration()) return;
     if (!onScreen.current) {
-      // Not to whoever signs in next.
-      if (session === currentSessionGeneration()) sayElsewhere(outcome);
+      sayElsewhere(outcome);
       return;
     }
     if (outcome?.kind === "saved") {

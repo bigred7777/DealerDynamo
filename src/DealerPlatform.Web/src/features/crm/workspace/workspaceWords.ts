@@ -169,6 +169,9 @@ export const workspaceWords = {
     visit: "Log a visit",
     toLead: (store: string) => `This goes on the customer's open lead at ${store}.`,
     toCustomer: "This goes on the customer's record.",
+    /** Log a visit only: it is not the showroom's own Log a showroom visit, which people with that button are pointed to. */
+    visitOnly: "This only adds to the history.",
+    visitInstead: "If the customer is in the showroom now, use Log a showroom visit.",
     direction: "Who called",
     outbound: "You called them",
     inbound: "They called you",

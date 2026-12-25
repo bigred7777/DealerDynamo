@@ -38,7 +38,7 @@ const titles: Record<LogKind, string> = { Call: words.call, Note: words.note, Vi
  * What was typed is kept through any refusal and never logged, stored, put in an address or announced.
  */
 export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName, zone, onClose }: LogActivityDialogProps) {
-  const { now, viewerZone } = useCrmArea();
+  const { now, viewerZone, can } = useCrmArea();
   const log = useLogActivity();
   const queryClient = useQueryClient();
   const auth = useAuth();
@@ -111,11 +111,17 @@ export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName
 
   const echoTime = values.time === "" ? "" : zone === viewerZone ? formatTimeOfDay(values.time) : workspaceWords.tasks.zoneEcho(formatTimeOfDay(values.time), zoneName(zone));
   const busy = log.isPending;
+  const about = [leadId === undefined ? words.toCustomer : words.toLead(storeName)];
+  if (kind === "Visit") {
+    about.push(words.visitOnly);
+    // The rule of the button itself (`CustomerVisitAction`).
+    if (can("lead.read", storeId) && can("lead.write", storeId)) about.push(words.visitInstead);
+  }
 
   return (
     <Dialog
       title={titles[kind]}
-      description={leadId === undefined ? words.toCustomer : words.toLead(storeName)}
+      description={about.join(" ")}
       onClose={onClose}
       busy={busy}
       footer={

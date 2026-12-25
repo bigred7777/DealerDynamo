@@ -146,7 +146,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorPr
       )}
       {endingVisit !== undefined && (
         <EndVisitDialog
-          storeId={storeId}
+          store={store}
           visit={endingVisit.visit}
           open={open}
           ending={ending}

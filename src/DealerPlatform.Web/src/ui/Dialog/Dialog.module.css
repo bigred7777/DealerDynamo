@@ -9,15 +9,22 @@
   inset: 0;
   z-index: 100;
   display: grid;
+  /* The dialog is centred in the whole screen, whatever comes after it, so it does not move when a toast comes or goes. */
+  grid-template-rows: minmax(100%, auto);
   place-items: center;
   padding: var(--space-4);
-  /* While toasts show (they lie above dialogs), room to scroll the dialog's last buttons clear of them: set in Toast.module.css. */
-  padding-bottom: calc(var(--space-4) + var(--toast-room, 0px));
   scroll-padding-bottom: var(--toast-room, 0px);
   overflow-y: auto;
+  scrollbar-gutter: stable;
   background: color-mix(in srgb, var(--color-text) 55%, transparent);
   /* Radix turns pointer events off on the body while a modal is open; the backdrop takes clicks so they can close the dialog. */
   pointer-events: auto;
+}
+
+/* While toasts show (they lie above dialogs), room to scroll the dialog's last buttons clear of them: set in Toast.module.css. */
+.backdrop::after {
+  content: "";
+  height: var(--toast-room, 0px);
 }
 
 .dialog {

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { currentSessionGeneration } from "../../../api/queryClient";
 import { Banner, Button, CharacterCount, Dialog, Field, TextInput, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
-import type { BoardVisit, OpenVisits } from "../crmTypes";
+import type { BoardVisit, MeRooftop, OpenVisits } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import type { OpenVisitsQuery } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
@@ -25,7 +26,7 @@ function hasLeft(open: OpenVisits | undefined, visit: BoardVisit): boolean {
 }
 
 export interface EndVisitDialogProps {
-  storeId: string;
+  store: MeRooftop;
   /** The visit as its row showed it when End visit was pressed. */
   visit: BoardVisit;
   /** The open visits on screen: they say when the visit ends meanwhile. */
@@ -40,16 +41,17 @@ export interface EndVisitDialogProps {
 /**
  * Ends a visit with an outcome (design 5.4): a quick choice fills the text, or it is typed. The page holds this dialog, so it stays when
  * its row leaves the list: it then says that the visit has ended, keeps what was typed to read, and leaves only Close. It never closes by
- * itself except after its own save.
+ * itself except after its own save. How a save went is always said: in a toast that names the store when the dialog has gone meanwhile.
  */
-export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClose, returnFocusTo }: EndVisitDialogProps) {
+export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose, returnFocusTo }: EndVisitDialogProps) {
   const { can } = useCrmArea();
+  const storeId = store.rooftopId;
   const toast = useToast();
   const formId = useId();
   const outcomeRef = useRef<HTMLInputElement>(null);
   const saved = useRef(false);
   const underWay = useRef(false);
-  // The dialog goes with its store's page: a save that succeeds after that is not announced at another store.
+  // The dialog goes with its store's page, also during a save.
   const onScreen = useRef(false);
   useEffect(() => {
     onScreen.current = true;
@@ -71,6 +73,34 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
   const final = lost || ended;
 
   const check = (text: string) => (text === "" ? words.outcomeMissing : text.length > maxOutcome ? words.outcomeTooLong : undefined);
+  /** Says how a save went whose dialog has gone (another store or page was opened during it). */
+  const sayElsewhere = (result: EndVisitOutcome) => {
+    const say = (what: string, tone?: "bad" | "warn") => {
+      toast.show(words.elsewhere(store.name, what), tone && { tone });
+    };
+    switch (result.kind) {
+      case "ignored":
+        return;
+      case "saved":
+        say(savedWords);
+        return;
+      case "unclear":
+        say(words.unclear, "bad");
+        return;
+      case "alreadyEnded":
+        say(everUnclear ? `${words.hasEnded} ${words.hasEndedNext}` : words.alreadyEnded, "warn");
+        return;
+      case "lostAccess":
+        say(`${words.notEnded} ${crmWords.problems.forbidden}`, "bad");
+        return;
+      case "badOutcome":
+        say(`${words.notEnded} ${words.outcomeTooLong}`, "bad");
+        return;
+      case "notEnded":
+        say(`${words.notEnded} ${result.line}`, "bad");
+    }
+  };
+
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A second press can come before the busy state is on screen.
@@ -85,9 +115,15 @@ export function EndVisitDialog({ storeId, visit, open, ending, savedWords, onClo
     setRefusal(undefined);
     setSaving(true);
     underWay.current = true;
+    const session = currentSessionGeneration();
     const result = await ending.end(visit.id, text);
     underWay.current = false;
-    if (!onScreen.current) return;
+    // Nothing is said to whoever signs in next (the session can end a moment before the dialog goes).
+    if (session !== currentSessionGeneration()) return;
+    if (!onScreen.current) {
+      sayElsewhere(result);
+      return;
+    }
     if (result.kind === "saved") {
       saved.current = true;
       onClose();

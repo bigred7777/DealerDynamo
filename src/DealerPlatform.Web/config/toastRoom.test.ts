@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 // jsdom lays nothing out, so the rules are read: while toasts show, the page and an open dialog keep the same room below their content.
 const read = (path: string) => readFileSync(new URL(`../src/ui/${path}`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-const rule = (css: string, selector: string) => new RegExp(`(?:^|\\})\\s*${selector.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+const rule = (css: string, selector: string) => new RegExp(`(?:^|\\})\\s*${selector.replace(/[.()]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
 
 describe("the room kept for toasts", () => {
   it("is one length, set only while toasts show", () => {
@@ -14,9 +14,19 @@ describe("the room kept for toasts", () => {
     expect(rule(toast, ".roomForToasts main")).toMatch(/padding-bottom:\s*var\(--toast-room\)/);
   });
 
-  it("is kept by a dialog's backdrop too, so its last buttons can be scrolled clear of a toast that stays", () => {
-    const backdrop = rule(read("Dialog/Dialog.module.css"), ".backdrop");
-    expect(backdrop).toMatch(/padding-bottom:\s*calc\(var\(--space-4\) \+ var\(--toast-room, 0px\)\)/);
+  it("grows with the number of toasts, up to the three that can show", () => {
+    const toast = read("Toast/Toast.module.css");
+    for (const n of [2, 3]) expect(rule(toast, `.roomForToasts:has(.toast:nth-child(${String(n)}))`)).toMatch(/--toast-room:\s*calc\(/);
+  });
+
+  it("is kept after a dialog, in a row of its own, so its last buttons can be scrolled clear and it does not move", () => {
+    const dialog = read("Dialog/Dialog.module.css");
+    const backdrop = rule(dialog, ".backdrop");
+    expect(backdrop).toMatch(/grid-template-rows:\s*minmax\(100%, auto\)/);
     expect(backdrop).toMatch(/scroll-padding-bottom:\s*var\(--toast-room, 0px\)/);
+    // The room is no part of what the dialog is centred in, and the scroll bar it brings takes no width.
+    expect(backdrop).not.toMatch(/padding-bottom:\s*calc/);
+    expect(backdrop).toMatch(/scrollbar-gutter:\s*stable/);
+    expect(rule(dialog, ".backdrop::after")).toMatch(/height:\s*var\(--toast-room, 0px\)/);
   });
 });

@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { crmStore, crmStoreIds, exampleStore } from "../../../test/fixtures/crm";
+import { fakeRealtime } from "../../../test/fakeRealtime";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea } from "../../../test/crmArea";
 import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, type BoardVisit } from "../../../test/fixtures/crmShowroom";
@@ -396,7 +397,7 @@ describe("End visit", () => {
     expect(writes(app)).toHaveLength(1);
   });
 
-  it("A_store_switch_during_the_save_shows_nothing_at_the_other_store_and_keeps_the_answer_with_its_own", async () => {
+  it("A_store_switch_during_the_save_says_the_answer_with_the_store_s_name", async () => {
     const [bay, harbor] = [crmStoreIds.bay, crmStoreIds.harbor];
     const app = renderCrmArea("/crm/showroom", {
       stores: [crmStore({ rooftopId: bay, name: "Bay Motors" }), crmStore({ rooftopId: harbor, name: "Harbor Motors" })],
@@ -422,7 +423,57 @@ describe("End visit", () => {
     });
     await appSettled();
     expect(visitors(here())).toEqual(["Taylor Mock"]);
-    expect(screen.queryByText(/Visit ended|no longer have access to this\./)).not.toBeInTheDocument();
+    expect(await screen.findAllByText("Bay Motors: Visit ended.")).not.toHaveLength(0);
+  });
+
+  /** A visit is being ended at Bay Motors when "Open the showroom" of a visit at Harbor Motors is pressed. */
+  async function leftDuringTheSave(failing: ReturnType<typeof failure>[]) {
+    const [bay, harbor] = [crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" }), crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" })];
+    const app = renderCrmArea("/crm/showroom", { stores: [bay, harbor], crm: { showroom: { visits: { [bay.rooftopId]: [jordan] }, failing } }, extra: <ReadMeAgain /> });
+    await floorShown();
+    await waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    await user().click(opener("Jordan Sample"));
+    await user().click(press("Sold"));
+    const held = app.crm.hold("POST", paths.end(jordan));
+    await user().click(press("End visit"));
+    await held.arrived;
+    act(() => {
+      fakeRealtime().emitCrm("assigned", "crm.showroom.visit_started", { visitId: visitOf(9).id, rooftopId: harbor.rooftopId, salespersonId: p.me, actorUserId: p.avery });
+    });
+    // No stylesheet here: the page under a dialog takes no clicks, the toasts do.
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByRole("link", { name: "Open the showroom", hidden: true }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    return { app, held };
+  }
+
+  it.each([
+    ["saved", [], "Bay Motors: Visit ended."],
+    ["unclear", [failure("POST", "/depart", 500, "server-error", { afterCommit: true })], `Problem: Bay Motors: ${unclear}`],
+    ["already_ended", [failure("POST", "/depart", 409, "visit-already-ended")], `Warning: Bay Motors: ${endedByOther}`],
+    ["not_ended", [failure("POST", "/depart", 403, "forbidden")], `Problem: Bay Motors: The visit was not ended. ${forbidden}`],
+  ])("Leaving_during_the_save_the_answer_is_still_said_%s", async (_what, failing, said) => {
+    const { held } = await leftDuringTheSave(failing);
+    held.release();
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent(said);
+    });
+  });
+
+  it("The_answer_is_not_said_to_the_next_person_who_signs_in", async () => {
+    const { app, held } = await leftDuringTheSave([failure("POST", "/depart", 409, "visit-already-ended")]);
+    const read = app.crm.hold("GET", `/api/showroom/${crmStoreIds.bay}/open-visits`);
+    held.release();
+    await read.arrived;
+    app.account.state.userId = "00000000-0000-4000-8000-0000000000b2";
+    readMe();
+    await appSettled();
+    read.release();
+    await appSettled();
+    expect(screen.queryByText(/already ended this visit/)).not.toBeInTheDocument();
   });
 
   it("Going_away_and_back_during_a_save_does_not_allow_a_second_one", async () => {

@@ -53,16 +53,43 @@ describe("walkInRules", () => {
   it("A_try_whose_customer_was_shown_is_over_only_on_a_whole_list", () => {
     const visit = visitOf(1, { customerId: "AB", customerName: "Pat Sample" });
     const chosen = attemptOf({ visits: [], more: false }, { customerId: "ab", upType: "Fresh", salespersonId: null });
-    expect(afterShown([chosen], { visits: [visit], more: true })).toEqual([chosen]);
-    expect(afterShown([chosen], { visits: [], more: false })).toEqual([chosen]);
-    expect(afterShown([chosen], undefined)).toEqual([chosen]);
-    expect(afterShown([chosen], { visits: [visit], more: false })).toEqual([]);
+    const shown = new Set([visit.id.toLowerCase()]);
+    expect(afterShown([chosen], { visits: [visit], more: true }, shown)).toEqual([chosen]);
+    expect(afterShown([chosen], { visits: [], more: false }, shown)).toEqual([chosen]);
+    expect(afterShown([chosen], undefined, shown)).toEqual([chosen]);
+    expect(afterShown([chosen], { visits: [visit], more: false }, new Set(["another"]))).toEqual([chosen]);
+    expect(afterShown([chosen], { visits: [visit], more: false }, shown)).toEqual([]);
     // A typed one stays for its own name only, also once that visit has ended.
     const typed = attemptOf({ visits: [], more: false }, { customerId: null, newCustomer: { firstName: "Pat", lastName: "Sample", phone: null, email: null }, upType: "Fresh", salespersonId: null });
-    const [left] = afterShown([typed], { visits: [visit], more: false });
+    // Not when what was shown is somebody else's visit.
+    expect(afterShown([typed], { visits: [visit], more: false }, new Set(["another"]))).toEqual([typed]);
+    const [left] = afterShown([typed], { visits: [visit], more: false }, shown);
     if (left === undefined) throw new Error("The try went.");
-    expect([concerns(typed, "Alex"), concerns(left, "Alex"), concerns(left, "pat sample")]).toEqual([true, false, true]);
+    expect([concerns(typed, { name: "Alex" }), concerns(left, { name: "Alex" }), concerns(left, { name: "pat sample" })]).toEqual([true, false, true]);
     expect(doubtedBy({ visits: [visitOf(2)], more: false }, left)).toEqual([]);
+  });
+
+  it("A_try_whose_visit_was_shown_still_concerns_the_same_email_or_phone", () => {
+    const visit = visitOf(1, { customerName: "Pat Sample" });
+    const sent = { customerId: null, newCustomer: { firstName: "Pat", lastName: "Sample", phone: "(555) 010-0077", email: " Pat@Example.com " }, upType: "Fresh" as const, salespersonId: null };
+    const [told] = afterShown([attemptOf({ visits: [], more: false }, sent)], { visits: [visit], more: false }, new Set([visit.id.toLowerCase()]));
+    if (told === undefined) throw new Error("The try went.");
+    const about = (email: string, phone: string) => concerns(told, { name: "Patricia Sample", email, phone });
+    expect([about("pat@example.com", ""), about("", "+1 555 010 0077"), about("other@example.com", "(555) 010-0078"), about("", "")]).toEqual([true, true, false, false]);
+    // Nothing typed is not the same as nothing typed.
+    const [bare] = afterShown([attemptOf({ visits: [], more: false }, { ...sent, newCustomer: { ...sent.newCustomer, phone: null, email: null } })], { visits: [visit], more: false }, new Set([visit.id.toLowerCase()]));
+    expect(bare !== undefined && concerns(bare, { name: "Alex", email: "", phone: "" })).toBe(false);
+  });
+
+  it("The_visits_doubted_when_the_dialog_closed_are_a_try_s_only_candidates", () => {
+    const [jordan, later] = [visitOf(1), visitOf(2)];
+    const typed = attemptOf({ visits: [], more: false }, { customerId: null, newCustomer: { firstName: "J", lastName: null, phone: null, email: null }, upType: "Fresh", salespersonId: null });
+    const shown = new Set([jordan.id.toLowerCase()]);
+    const after = (open: Parameters<typeof afterShown>[1]) => doubtedBy({ visits: [jordan, later], more: false }, afterShown([typed], open, shown)[0] ?? typed);
+    expect(after({ visits: [jordan], more: false })).toEqual([jordan]);
+    // One that was not on screen yet, or a list cut off, may still hold the try's own.
+    expect(after({ visits: [jordan, later], more: false })).toEqual([jordan, later]);
+    expect(after({ visits: [jordan], more: true })).toEqual([jordan, later]);
   });
 
   it("A_visit_told_apart_is_known_to_the_other_tries_but_not_to_its_own_name_s", () => {
@@ -73,6 +100,9 @@ describe("walkInRules", () => {
     const saved = { visitId: "x", customerId: "y", name: "Patricia Sample", apart: [pat, other] };
     const left = settledBy([typed("Pat", "Sample"), typed("Alex", "Fictional")], saved);
     expect(left.map((attempt) => doubtedBy(open, attempt))).toEqual([[pat], []]);
+    // Nor to the try for the customer it is of.
+    const chosen = attemptOf({ visits: [], more: false }, { customerId: pat.customerId.toUpperCase(), upType: "Fresh", salespersonId: null });
+    expect(settledBy([chosen], saved).map((attempt) => doubtedBy(open, attempt))).toEqual([[pat]]);
   });
 
   it("Names_are_the_same_whatever_the_case_and_spaces", () => {

@@ -1,3 +1,4 @@
+import { emailKey, phoneKey } from "../customers/customerForm";
 import type { AppointmentItem, BoardVisit, OpenVisits, StartVisitRequest, UpQueueEntry } from "../crmTypes";
 
 /** What the up queue, today's appointments and the open visits say about a walk-in (CRM showroom design 5.3). Pure. */
@@ -27,12 +28,17 @@ export interface Attempt {
   customerId: string | null;
   /** The name that was typed; empty when an existing customer was sent. */
   name: string;
+  /** What was typed, as the server matches it: it finds the same customer by these, whatever name is typed. Undefined: nothing typed. */
+  email: string | undefined;
+  phone: string | undefined;
   upType: StartVisitRequest["upType"];
   salespersonId: string | null;
   /** The visits that cannot be this try's (lower-cased ids): those listed before it, and those known to be another walk-in's. */
   known: ReadonlySet<string>;
   /** Its visit was shown to the person under the name that was typed: from then on only that name is asked about. */
   told?: true;
+  /** The visits (lower-cased ids) that were asked about when the dialog closed: one that begins later cannot be this try's. */
+  candidates?: ReadonlySet<string>;
   /** When the list before it left visits out (all older than its oldest one): the time of that one. */
   cutAt: number | undefined;
 }
@@ -44,6 +50,8 @@ export function attemptOf(open: OpenVisits | undefined, sent: Sent): Attempt {
   return {
     customerId: sent.customerId ?? null,
     name: `${sent.newCustomer?.firstName ?? ""} ${sent.newCustomer?.lastName ?? ""}`,
+    email: emailKey(sent.newCustomer?.email ?? ""),
+    phone: phoneKey(sent.newCustomer?.phone ?? ""),
     upType: sent.upType ?? null,
     salespersonId: sent.salespersonId ?? null,
     known: new Set(open?.visits.map((v) => v.id.toLowerCase())),
@@ -73,20 +81,43 @@ export function settledBy(attempts: readonly Attempt[], saved: SavedWalkIn): Att
 }
 
 /**
- * The tries left once the person was shown what the open visits say of them. One for a chosen customer who is there is over (only a list
- * with nothing cut off counts); a typed one whose own name is there is from now on about that name only, so other people are not held up.
+ * The tries left once the dialog has closed. `shown`: the visits it named to the person (lower-cased ids); a try none of whose visits is
+ * among them is left as it is. One for a chosen customer who was shown is over (only a list with nothing cut off counts); a typed one whose
+ * own name was shown is from now on about that person only, so other people are not held up. One that may have been logged under another
+ * name keeps the visits asked about as its only candidates, once the person has seen all there are.
  */
-export function afterShown(attempts: readonly Attempt[], open: OpenVisits | undefined): Attempt[] {
-  return attempts
-    .filter((a) => a.customerId === null || open?.more !== false || openVisitOf(open, a.customerId) === undefined)
-    .map((a) => (ownVisits(begunSince(open, a), a).length === 0 ? a : { ...a, told: true as const }));
+export function afterShown(attempts: readonly Attempt[], open: OpenVisits | undefined, shown: ReadonlySet<string>): Attempt[] {
+  const seen = (visit: BoardVisit) => shown.has(visit.id.toLowerCase());
+  const whole = open?.more === false;
+  return attempts.flatMap((attempt) => {
+    if (attempt.customerId !== null) {
+      const visit = openVisitOf(open, attempt.customerId);
+      return whole && visit !== undefined && seen(visit) ? [] : [attempt];
+    }
+    const since = begunSince(open, attempt);
+    if (ownVisits(since, attempt).some(seen)) return [{ ...attempt, told: true as const }];
+    return whole && since.length > 0 && since.every(seen) ? [{ ...attempt, candidates: new Set(since.map((v) => v.id.toLowerCase())) }] : [attempt];
+  });
 }
 
 const ownVisits = (visits: BoardVisit[], attempt: Attempt) => visits.filter((v) => sameName(attempt.name, v.customerName ?? ""));
 
-/** Whether a walk-in for `name` may be the one `attempt` was for. */
-export function concerns(attempt: Attempt, name: string): boolean {
-  return attempt.told !== true || sameName(attempt.name, name);
+/** Who is being logged now: a chosen customer has a name only. */
+export interface WhoIsLogged {
+  name: string;
+  email?: string | undefined;
+  phone?: string | undefined;
+}
+
+/** Whether a walk-in for `who` may be the one `attempt` was for: after its visit was shown, only by the same name, email or phone. */
+export function concerns(attempt: Attempt, who: WhoIsLogged): boolean {
+  const { email, phone } = attempt;
+  return (
+    attempt.told !== true ||
+    sameName(attempt.name, who.name) ||
+    (email !== undefined && email === emailKey(who.email ?? "")) ||
+    (phone !== undefined && phone === phoneKey(who.phone ?? ""))
+  );
 }
 
 /** The open visits that must be told apart because of `attempt`: the one under its own name when there is one, else all that may be its. */
@@ -102,10 +133,11 @@ export function doubtedBy(open: OpenVisits | undefined, attempt: Attempt): Board
  * servers' clocks can differ, so a new visit can say it began before one already listed.) This computer's clock is never used.
  */
 export function begunSince(open: OpenVisits | undefined, attempt: Attempt): BoardVisit[] {
-  const { known, cutAt, customerId, salespersonId, upType } = attempt;
+  const { known, candidates, cutAt, customerId, salespersonId, upType } = attempt;
   return (open?.visits ?? []).filter(
     (v) =>
       !known.has(v.id.toLowerCase()) &&
+      (candidates === undefined || candidates.has(v.id.toLowerCase())) &&
       (cutAt === undefined || Date.parse(v.arrivedAt) >= cutAt) &&
       v.upType === upType &&
       (salespersonId === null || same(v.salespersonId, salespersonId)) &&

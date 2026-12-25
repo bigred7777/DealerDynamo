@@ -1,6 +1,9 @@
 /** "1 minute", "3 minutes". */
 const count = (n: number, unit: string) => `${String(n)} ${unit}${n === 1 ? "" : "s"}`;
 
+/** The answer to a save whose dialog went (another store or page was opened meanwhile): it names its store. */
+const elsewhere = (store: string, what: string) => `${store}: ${what}`;
+
 /**
  * The Showroom page's words (CRM showroom design 5.2), in the dealer's voice: "store", never "rooftop"; no em dashes; dates come from
  * `crmTime.ts`. The queue's names are the store's own people; a customer's name comes in only from the row it is shown on.
@@ -120,6 +123,7 @@ export const showroomWords = {
     unclearNotListed: "The list was read again. Check it before you try again.",
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
     notEnded: "The visit was not ended.",
+    elsewhere,
   },
   /** On a customer's page and a lead's page: starting a visit, or going to the one they are in. */
   fromCustomer: {
@@ -180,7 +184,6 @@ export const showroomWords = {
     maybeVisit: (name: string, person: string | undefined, since: string) => `${name}${person === undefined ? "" : `, with ${person}`}, since ${since}`,
     notThem: "This is not the same person",
     sameNameApart: "This is a different person with the same name",
-    /** The answer to a save whose dialog went (another store or page was opened meanwhile): it names its store. */
-    elsewhere: (store: string, what: string) => `${store}: ${what}`,
+    elsewhere,
   },
 } as const;
