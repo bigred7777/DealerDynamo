@@ -10,9 +10,9 @@ namespace DealerPlatform.Data.Migrations
     /// dealership when given. Additive only: a nullable column (existing visits have no key) and its filtered index; Down drops both.
     /// <para>
     /// <b>This build needs it.</b> Its id sorts after <c>PeoplePlaintextRemoved</c>, so a migrator run that holds rollout step (d) back holds this
-    /// migration back too and still succeeds. Unlike <c>ShowroomOpenVisitIndex</c>, an index without which the answers are the same, this is a
-    /// mapped column: without it every read or write of a whole visit (the board, the open visits, walk-ins, ending a visit) fails with
-    /// "Invalid column name 'ClientKey'". Apply step (d) before this build starts.
+    /// migration back too and still succeeds. This is a mapped column: without it every read or write of a whole visit (the board, the open
+    /// visits, walk-ins, ending a visit) fails with "Invalid column name 'ClientKey'". The index of <c>ShowroomOpenVisitIndex</c>, held back
+    /// in the same way, is needed too: the reads of the open visits name it. Apply step (d) before this build starts.
     /// </para>
     /// </summary>
     public partial class ShowroomVisitClientKey : Migration

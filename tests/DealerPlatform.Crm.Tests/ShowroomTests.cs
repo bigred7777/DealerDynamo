@@ -1209,46 +1209,70 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     /// <summary>
-    /// SQL Server answers the open-visits query with a seek on IX_ShowroomVisit_Open: the plan it really runs, unhinted, for the command EF sends,
-    /// with its values as parameters (Task 3 review: values it does not know are estimated from the whole table's averages, so from other tests'
-    /// rows). The store has a history of ended visits, and another dealership has 2,000 visits nobody ended. Only what matters is pinned: the
-    /// index is sought and the table is never scanned; which other operators the optimizer adds is its own business.
+    /// The two reads of a store's open visits, the list and "has this person another one" (which runs under the queue lock), always seek
+    /// IX_ShowroomVisit_Open on the dealership and the store: the plan each really runs with, for the command EF sends. Left to itself SQL Server
+    /// chooses by how many visits the average dealership has, so other dealerships' data decides whether a store's whole history is read. The
+    /// seek must therefore be a forced one: that it is chosen here would say nothing about other data. The store has a history of ended
+    /// visits, and another dealership has 2,000 visits nobody ended.
     /// </summary>
-    [Fact]
-    public async Task Open_visits_query_seeks_the_open_visit_index()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Open_visits_query_seeks_the_open_visit_index(bool ofOnePerson)
     {
-        var (_, tenantId, a, _) = await SeedHistoryAsync();
+        var (user, tenantId, a, _) = await SeedHistoryAsync();
         await using var db = TenantScope.Create(Sql, tenantId);
-        await using var command = Showroom.ShowroomService.OpenVisitsQuery(db, a).CreateDbCommand();
+        var query = ofOnePerson ? Showroom.UpQueueService.OpenVisitsOf(db, a, user.UserId, Guid.NewGuid()) : Showroom.ShowroomService.OpenVisitsQuery(db, a);
+        await using var command = query.CreateDbCommand();
 
         var plan = await PlanAsync(tenantId, command.CommandText, command.Parameters);
 
-        // Every read of the visits: the operator and the index (none: the heap itself).
+        // Every read of the visits: the operator, the index (none: the heap itself), whether it was forced, and what it seeks by.
         var reads = plan.Descendants().Where(e => e.Name.LocalName == "RelOp")
-            .Select(op => (Operator: (string)op.Attribute("PhysicalOp")!, Object: op.Elements().SelectMany(e => e.Elements()).FirstOrDefault(e => e.Name.LocalName == "Object")))
-            .Where(r => (string?)r.Object?.Attribute("Table") == "[ShowroomVisit]")
-            .Select(r => $"{r.Operator} {(string?)r.Object!.Attribute("Index")}").ToList();
-        var why = $"The visits were read by: {string.Join(", ", reads)}. This is the optimizer's choice on this SQL Server image, not a product fault: "
-            + "the answer does not depend on the index. Look at the plan after an image upgrade before changing the query.";
-        Assert.True(reads.Contains("Index Seek [IX_ShowroomVisit_Open]"), why);
-        Assert.False(reads.Exists(r => r.Contains("Scan", StringComparison.Ordinal)), why);
+            .Select(op => (Operator: (string)op.Attribute("PhysicalOp")!, Read: op.Elements().FirstOrDefault(e => e.Elements().Any(o => o.Name.LocalName == "Object"))))
+            .Where(r => (string?)r.Read?.Elements().First(e => e.Name.LocalName == "Object").Attribute("Table") == "[ShowroomVisit]")
+            .Select(r => (Name: $"{r.Operator} {(string?)r.Read!.Elements().First(e => e.Name.LocalName == "Object").Attribute("Index")}",
+                Forced: (string?)r.Read.Attribute("ForceSeek") is "true" or "1",
+                By: string.Join(',', r.Read.Descendants().Where(e => e.Name.LocalName == "RangeColumns").SelectMany(e => e.Elements()).Select(c => (string?)c.Attribute("Column")))))
+            .ToList();
+        var why = $"The visits were read by: {string.Join("; ", reads)}.";
+        Assert.True(reads.Contains(("Index Seek [IX_ShowroomVisit_Open]", true, "TenantId,RooftopId")), why);
+        Assert.False(reads.Exists(r => r.Name.Contains("Scan", StringComparison.Ordinal)), why);
     }
 
-    /// <summary>
-    /// A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open and 8,000 ended ones; the statistics are fresh.
-    /// The ended ones keep the average dealership large: SQL Server judges a read of all of a dealership's visits by that average, which the
-    /// few visits of every other test's dealership in this database pull down, until reading them all looks cheaper than the index.
-    /// </summary>
+    /// <summary>Neither read counts a deleted visit, an ended one, another store's or another dealership's.</summary>
+    [Fact]
+    public async Task Open_visits_leave_out_deleted_ones_and_other_stores_and_dealerships()
+    {
+        var (user, tenantId, a, b) = await SetupAsync();
+        var (_, otherTenant, otherStore, _) = await SetupAsync();
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Morgan", "Example");
+        var ids = await SeedVisitsAsync(tenantId, a, customer, user.UserId, now.AddMinutes(-9), now.AddMinutes(-8), now.AddMinutes(-7));
+        await SeedVisitsAsync(tenantId, b, customer, user.UserId, now.AddMinutes(-6));
+        await SeedVisitsAsync(otherTenant, otherStore, await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample"), null, now);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<ShowroomVisit>().Where(v => v.Id == ids[0]).ExecuteUpdateAsync(u => u.SetProperty(v => v.IsDeleted, true));
+        await JsonAsync(await DepartAsync(user, ids[1]), HttpStatusCode.OK);
+
+        Assert.Equal([ids[2]], Ids((await OpenVisitsAsync(user, a)).Visits));
+
+        await using var read = TenantScope.Create(Sql, tenantId);
+        Task<bool> HasAsync(Guid store, Guid? except) => Showroom.UpQueueService.HasOpenVisitAsync(read, store, user.UserId, except, CancellationToken.None);
+        Assert.True(await HasAsync(a, null));
+        Assert.False(await HasAsync(a, ids[2]));
+        Assert.True(await HasAsync(b, ids[2]));
+        Assert.False(await HasAsync(otherStore, null)); // another dealership's store
+        Assert.False(await Showroom.UpQueueService.HasOpenVisitAsync(read, a, Guid.NewGuid(), null, CancellationToken.None));
+    }
+
+    /// <summary>A store with 5 open visits and 1,995 ended ones, and another dealership with 2,000 open ones; the statistics are fresh.</summary>
     private async Task<(SignedInUser User, Guid TenantId, Guid A, Guid B)> SeedHistoryAsync()
     {
         var now = _api.Time.GetUtcNow().UtcDateTime;
         DateTime[] hourly = [.. Enumerable.Range(1, 2000).Select(i => now.AddHours(-i))];
         var (_, otherTenant, otherStore, _) = await SetupAsync();
-        var pat = await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample");
-        await SeedVisitsAsync(otherTenant, otherStore, pat, null, hourly);
-        await SeedVisitsAsync(otherTenant, otherStore, pat, null, [.. Enumerable.Range(2001, 8000).Select(i => now.AddHours(-i))]);
-        await using (var other = TenantScope.Create(Sql, otherTenant))
-            await other.Set<ShowroomVisit>().Where(v => v.ArrivedAt < now.AddHours(-2000)).ExecuteUpdateAsync(u => u.SetProperty(v => v.DepartedAt, now));
+        await SeedVisitsAsync(otherTenant, otherStore, await CrmTestData.CustomerAsync(Sql, otherTenant, "Pat", "Sample"), null, hourly);
         var store = await SetupAsync();
         await SeedVisitsAsync(store.TenantId, store.A, await CrmTestData.CustomerAsync(Sql, store.TenantId, "Morgan", "Example"), null, hourly);
         await using var db = TenantScope.Create(Sql, store.TenantId);

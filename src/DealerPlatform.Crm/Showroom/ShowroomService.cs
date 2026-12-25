@@ -480,19 +480,29 @@ public sealed class ShowroomService(
         return new OpenVisits(await RowsAsync(visits, ct), more);
     }
 
+    /// <summary>The newest open visits, newest first, one past the cap (that one only says there are more, so nothing is counted).</summary>
+    internal static IQueryable<ShowroomVisit> OpenVisitsQuery(PlatformDbContext db, Guid rooftopId) =>
+        OpenVisitsAt(db, rooftopId).AsNoTracking()
+            .OrderByDescending(v => v.ArrivedAt).ThenByDescending(v => v.Id).Take(MaxOpenVisits + 1);
+
     /// <summary>
-    /// The newest open visits, newest first, one past the cap (that one only says there are more, so nothing is counted). Two things keep it a
-    /// seek on <c>IX_ShowroomVisit_Open</c> instead of a read of all the visits there ever were: the predicate implies that index's filter
-    /// (<c>DepartedAt IS NULL</c> here, <c>IsDeleted = 0</c> from the soft-delete filter), and the dealership is named (row-level security
-    /// checks it anyway, but in the plans checked for this query, SQL Server 2022 with a few thousand rows, it read all of the
-    /// dealership's visits without this term).
+    /// The rooftop's visits with no <c>DepartedAt</c>, to compose on: always a seek on <c>IX_ShowroomVisit_Open</c>, by dealership and rooftop.
+    /// <c>FORCESEEK</c>, as in <see cref="UpQueueService.LockAsync"/>, because left to itself SQL Server judges a read of all of a dealership's
+    /// visits by the average dealership: with many small ones, one with a long history has all of it read (seen on SQL Server 2022).
+    /// <para>
+    /// Two things follow. The index is required: without it the query fails, so it is not to be dropped or renamed (the note on its migration,
+    /// that answers are the same without it, was written before this). And the index's filter must stay written out here
+    /// (<c>DepartedAt IS NULL AND IsDeleted = 0</c>, no parameters), or SQL Server refuses the query. The soft-delete filter and row-level
+    /// security apply as to every read.
+    /// </para>
     /// </summary>
-    internal static IQueryable<ShowroomVisit> OpenVisitsQuery(PlatformDbContext db, Guid rooftopId)
+    internal static IQueryable<ShowroomVisit> OpenVisitsAt(PlatformDbContext db, Guid rooftopId)
     {
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Showroom visits need a tenant context.");
-        return db.Set<ShowroomVisit>().AsNoTracking()
-            .Where(v => v.TenantId == tenantId && v.RooftopId == rooftopId && v.DepartedAt == null)
-            .OrderByDescending(v => v.ArrivedAt).ThenByDescending(v => v.Id).Take(MaxOpenVisits + 1);
+        return db.Set<ShowroomVisit>().FromSql($"""
+            SELECT * FROM crm.ShowroomVisit WITH (FORCESEEK (IX_ShowroomVisit_Open (TenantId, RooftopId)))
+            WHERE TenantId = {tenantId} AND RooftopId = {rooftopId} AND DepartedAt IS NULL AND IsDeleted = 0
+            """);
     }
 
     /// <summary>

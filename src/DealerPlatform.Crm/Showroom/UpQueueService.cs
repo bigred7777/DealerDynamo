@@ -171,14 +171,15 @@ public sealed class UpQueueService(PlatformDbContext db, PeopleDirectory people)
     }
 
     /// <summary>Whether <paramref name="userId"/> has a visit at the rooftop with no <c>DepartedAt</c> (other than <paramref name="except"/>).</summary>
-    internal static Task<bool> HasOpenVisitAsync(PlatformDbContext db, Guid rooftopId, Guid userId, Guid? except, CancellationToken ct)
-    {
-        // Read under the queue lock: names the dealership, as ShowroomService.OpenVisitsQuery does.
-        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Showroom visits need a tenant context.");
-        return db.Set<ShowroomVisit>().AnyAsync(
-            v => v.TenantId == tenantId && v.RooftopId == rooftopId && v.SalespersonId == userId && v.DepartedAt == null
-                 && (except == null || v.Id != except), ct);
-    }
+    internal static Task<bool> HasOpenVisitAsync(PlatformDbContext db, Guid rooftopId, Guid userId, Guid? except, CancellationToken ct) =>
+        OpenVisitsOf(db, rooftopId, userId, except).AnyAsync(ct);
+
+    /// <summary>
+    /// The open visits <see cref="HasOpenVisitAsync"/> asks for. Read under the queue lock, where every walk-in at the rooftop would wait for a
+    /// slow read, so only the rooftop's open visits are looked at (<see cref="ShowroomService.OpenVisitsAt"/>), never its history.
+    /// </summary>
+    internal static IQueryable<ShowroomVisit> OpenVisitsOf(PlatformDbContext db, Guid rooftopId, Guid userId, Guid? except) =>
+        ShowroomService.OpenVisitsAt(db, rooftopId).Where(v => v.SalespersonId == userId && (except == null || v.Id != except));
 
     internal static void EnqueueChanged(PlatformDbContext db, Guid rooftopId) =>
         db.Outbox.Enqueue(ShowroomEvents.UpQueueChanged, new UpQueueChangedEvent(rooftopId), rooftopId);
