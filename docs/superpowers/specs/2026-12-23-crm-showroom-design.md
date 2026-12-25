@@ -419,8 +419,9 @@ What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or 
 - It is raised once for each visit, not once in 60 seconds. After a reconnect it is closed when a complete list of open visits no longer
   holds its visit, or the store is no longer the person's.
 - Its link selects the visit's store.
-- At most three toasts show. A fourth takes the place of the oldest one that goes by itself; one that stays gives way only to another that
-  stays. While three that stay show, an ordinary toast is announced to screen readers and not shown (12.7).
+- At most three toasts show, and a new one takes the place of the oldest that goes by itself. Beside three that stay there is one more place,
+  for one ordinary toast, so that a problem is always seen; the next ordinary one replaces it. One that stays gives way only to a fourth that
+  stays.
 - **Following its link closes an open dialog**, and what was typed there is lost: the person chose to go to the customer who waits.
 
 **In the whole application, found by this project's tests in a real browser**
@@ -444,7 +445,8 @@ manager removes a salesperson; a lead's page offers the visit. `production-build
 and an ordinary toast under the API's Content Security Policy.
 
 The last runs, on 25 Dec 2026 at 6837b67, after the fixes of the final review: the whole suite 70 passed, the production-build project 7
-passed. What was committed after them is one picture, website text and documents.
+passed. Of what was committed after them only the toasts' fourth place (12.2) is code: the showroom test ran again with it, at 5a94979, and
+passed. The rest is one picture, website text and documents.
 
 Axe runs at 1280 and 1024 px on the states the journey visits, contrast included. Visited without a check:
 
@@ -544,7 +546,6 @@ The page's rules lean on two things the server does and no web test pins: a visi
   another chosen customer. Reloading the page is the way on.
 - **Older dialogs:** a toast's link followed while a dialog of the daily-work screens is saving takes the dialog away, and a refusal or
   unclear outcome is then not said. A success still is.
-- **An ordinary toast while three "You're up" show** is read out by a screen reader and not seen.
 - **Toasts:** below 1024 px they lie over a dialog, whose buttons can be scrolled clear. While a dialog is open a toast's Close cannot be
   reached by keyboard. "You're up" does not name its store. Its link opened in another tab shows that tab's own store.
 - **Customer pages:** a visit somebody else logs does not refresh the open customer's History, because the push names no customer. When a visit
@@ -555,3 +556,5 @@ The page's rules lean on two things the server does and no web test pins: a visi
 - **Focus** falls to the page body when a person loses only the right to log walk-ins while the page's "Log a walk-in" button has it.
 - **Tests:** the fake server has one fixed clock, so it cannot show two servers that disagree about the time. Two guards could be removed with
   no test failing, each behind another that does the same. States without an accessibility check are in 12.3.
+- **Not verified:** the unit test `A_typed_name_of_someone_here_is_said_and_does_not_block` failed once, on 24 Dec 2026, while the page was still
+  loading. It has passed in every run since, and the cause was not found. Four toasts at once were seen by unit tests only, not in a browser.

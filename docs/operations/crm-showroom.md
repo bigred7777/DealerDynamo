@@ -165,7 +165,7 @@ in the showroom." "Open the showroom" takes you to the page, at the store where 
 - It never names the customer. The name is on the Showroom page.
 - It stays while you are on CRM pages, until you press "Close" or "Open the showroom", or the visit is ended. Other notes go by themselves
   after a few seconds.
-- It is gone if you open Chat or Administration, or reload the page. At most three notes show at once, so a fourth "You're up" closes the
+- It is gone if you open Chat or Administration, or reload the page. At most three "You're up" show at once: a fourth closes the
   oldest. The Showroom page always shows who is waiting.
 - You get none for a walk-in you logged yourself.
 - It appears only on CRM pages, not in Chat or Administration, and not when DealerDynamo is closed. The greeter should still look for you.
