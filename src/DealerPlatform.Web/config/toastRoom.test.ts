@@ -14,6 +14,15 @@ describe("the room kept for toasts", () => {
     expect(rule(toast, ".roomForToasts main")).toMatch(/padding-bottom:\s*var\(--toast-room\)/);
   });
 
+  it("is not needed beside a dialog where the window has space: the toasts are narrow enough to stand next to it", () => {
+    const css = read("Toast/Toast.module.css");
+    const beside = /@media \(min-width: 64rem\) \{\s*:global\(body\):has\(:global\(\[role="dialog"\]\)\) \.list \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const width = /max-width:\s*(\d+rem)/.exec(rule(read("Dialog/Dialog.module.css"), ".dialog"))?.[1];
+    // Half of what the centred dialog leaves, less the gap on either side.
+    expect(width).toBeDefined();
+    expect(beside).toContain(`calc((100vw - ${String(width)}) / 2 - var(--space-4) * 2)`);
+  });
+
   it("grows with the number of toasts, up to the three that can show", () => {
     const toast = read("Toast/Toast.module.css");
     for (const n of [2, 3]) expect(rule(toast, `.roomForToasts:has(.toast:nth-child(${String(n)}))`)).toMatch(/--toast-room:\s*calc\(/);

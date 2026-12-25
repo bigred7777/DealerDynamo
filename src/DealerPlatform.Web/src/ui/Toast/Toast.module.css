@@ -21,6 +21,16 @@
   list-style: none;
 }
 
+/*
+ * Beside an open dialog (34rem wide, centred: Dialog.module.css) when the window has space there: narrower, so that however many toasts
+ * show, none lies over the dialog's buttons. In a narrower window they do, and the dialog can be scrolled clear of them (`--toast-room`).
+ */
+@media (min-width: 64rem) {
+  :global(body):has(:global([role="dialog"])) .list {
+    max-width: min(24rem, calc((100vw - 34rem) / 2 - var(--space-4) * 2));
+  }
+}
+
 .toast {
   display: flex;
   flex-wrap: wrap;
