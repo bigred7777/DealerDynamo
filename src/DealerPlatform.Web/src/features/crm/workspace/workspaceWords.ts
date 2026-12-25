@@ -264,6 +264,7 @@ export const workspaceWords = {
     personGone: "That person can no longer take tasks here. Pick someone else.",
     unclear: { title: "We could not tell whether this was saved.", next: "Check the tasks before you add it again." },
     unclearChange: "The tasks were read again. Check the task before you try again.",
+    unclearNotRead: "We could not read the tasks again. Check your connection, then reload the page before you try again.",
     zoneEcho: (time: string, zone: string) => `${time}, ${zone}`,
   },
   appointments: {

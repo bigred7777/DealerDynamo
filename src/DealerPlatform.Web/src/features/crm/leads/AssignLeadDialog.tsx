@@ -10,6 +10,7 @@ import { crmKeys } from "../crmKeys";
 import { pickerPeople, useAssignablePeople } from "../crmPeople";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { LeadDetail } from "../crmTypes";
+import { useReadAgain } from "../readAgain";
 import { readLead } from "./leadQueries";
 import { canAssignFrom } from "./leadTransitions";
 import { useAssignLead } from "./leadWrites";
@@ -59,6 +60,7 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
   const auth = useAuth();
   const toast = useToast();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const formId = useId();
   const storeId = opened.rooftopId;
   const people = useAssignablePeople(storeId);
@@ -152,18 +154,22 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
             return;
           }
         }
-        if (isUnclearOutcome(error) || (error instanceof ApiError && error.status === 404)) {
-          void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
+        if (isUnclearOutcome(error)) {
+          const answered = await again.record(crmKeys.lead(opened.id));
+          setRefusal({ title: leadWords.unclear.assign, line: answered ? leadWords.unclear.next : leadWords.unclear.notRead });
+          return;
         }
         if (mayBeAccessChange(error)) void auth.refresh();
-        if (isUnclearOutcome(error)) setRefusal({ title: leadWords.unclear.assign, line: leadWords.unclear.next });
-        else if (error instanceof ApiError && error.status === 404) setRefusal({ title: leadWords.gone, final: true });
-        else setRefusal({ title: leadWords.notSaved, line: crmErrorMessage(error) });
+        if (error instanceof ApiError && error.status === 404) {
+          void queryClient.invalidateQueries({ queryKey: crmKeys.lead(opened.id) });
+          setRefusal({ title: leadWords.gone, final: true });
+        } else setRefusal({ title: leadWords.notSaved, line: crmErrorMessage(error) });
       }
     });
   };
 
-  const busy = assign.isPending || reloading;
+  const saving = assign.isPending || again.reading;
+  const busy = saving || reloading;
   const final = refusal?.final === true;
   const currentUser =
     lead.assignedUserId === null ? undefined : { id: lead.assignedUserId, name: lead.assignedUserDisplayName ?? leadWords.nameUnavailable };
@@ -180,7 +186,7 @@ export function AssignLeadDialog({ lead: opened, storeName, onClose, returnFocus
             {words.cancel}
           </Button>
           {!final && (
-            <Button variant="primary" type="submit" form={formId} busy={assign.isPending}>
+            <Button variant="primary" type="submit" form={formId} busy={saving}>
               {words.save}
             </Button>
           )}

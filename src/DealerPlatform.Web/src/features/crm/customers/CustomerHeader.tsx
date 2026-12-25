@@ -6,7 +6,9 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Pill } from "../../../ui";
 import { CrmPageHeader } from "../area/CrmPageHeader";
 import { useCrmArea } from "../area/useCrmArea";
+import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
+import { useReadAgain } from "../readAgain";
 import { CustomerVisitAction } from "../showroom/CustomerVisitAction";
 import { etagOf, type CustomerRead } from "./customerQueries";
 import { customerDisplayName, customerWords } from "./customerWords";
@@ -34,6 +36,7 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
   const { me, canAnywhere, store: selected } = useCrmArea();
   const auth = useAuth();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const update = useUpdateCustomer();
   const [refusal, setRefusal] = useState<Refusal | undefined>(undefined);
   const { customer } = read;
@@ -60,8 +63,8 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
           // It may have been cleared: the customer is read again, and the words say we could not tell. If it was, the re-read takes
           // away the button just pressed, so the page's h1 takes focus first (final re-review m1).
           document.querySelector<HTMLElement>("main h1")?.focus();
-          onReload();
-          setRefusal({ stale: false, unclear: true, line: words.unclear.next });
+          const answered = await again.record(crmKeys.customer(customer.id));
+          setRefusal({ stale: false, unclear: true, line: answered ? words.unclear.next : words.unclear.notRead });
           return;
         }
         if (error instanceof ApiError && error.status === 403) void auth.refresh();
@@ -78,7 +81,7 @@ export function CustomerHeader({ read, onReload }: { read: CustomerRead; onReloa
         actions={
           <>
             {customer.possibleDuplicate && canAnywhere("customer.write") && (
-              <Button variant="secondary" busy={update.isPending} onClick={() => void notDuplicate()}>
+              <Button variant="secondary" busy={update.isPending || again.reading} onClick={() => void notDuplicate()}>
                 {words.notDuplicate}
               </Button>
             )}

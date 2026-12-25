@@ -7,6 +7,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Dialog } from "../../../ui";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
+import { useReadAgain } from "../readAgain";
 import { customerWords } from "./customerWords";
 import { useRecordConsent } from "./customerWrites";
 
@@ -37,9 +38,12 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
   const queryClient = useQueryClient();
   const auth = useAuth();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   // `final`: nothing more to try here (the customer opted out, or the point is gone): the confirming button goes.
   const [refusal, setRefusal] = useState<{ title?: string | undefined; line: string; final: boolean } | undefined>(undefined);
   const agreeing = status === "OptIn";
+
+  const busy = record.isPending || again.reading;
 
   const confirm = () =>
     runOnce(async () => {
@@ -62,8 +66,8 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
         }
         if (isUnclearOutcome(error)) {
           // It may have been recorded: read the customer again and say so, rather than "Nothing was recorded."
-          void queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) });
-          setRefusal({ title: words.unclear.title, line: words.unclear.next, final: false });
+          const answered = await again.record(crmKeys.customer(customerId));
+          setRefusal({ title: words.unclear.title, line: answered ? words.unclear.next : words.unclear.notRead, final: false });
           return;
         }
         if (error instanceof ApiError && error.status === 403) void auth.refresh();
@@ -76,15 +80,15 @@ export function ConsentDialog({ customerId, channel, status, contactPoint, shown
       title={agreeing ? words.agreeTitle(channel) : words.stopTitle(channel)}
       description={agreeing ? words.agreeText[channel](shown) : words.stopText[channel](shown)}
       onClose={onClose}
-      busy={record.isPending}
+      busy={busy}
       returnFocusTo={returnFocusTo}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} aria-disabled={record.isPending ? true : undefined}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
             {customerWords.points.cancel}
           </Button>
           {refusal?.final !== true && (
-            <Button variant={agreeing ? "primary" : "danger"} busy={record.isPending} onClick={() => void confirm()}>
+            <Button variant={agreeing ? "primary" : "danger"} busy={busy} onClick={() => void confirm()}>
               {agreeing ? words.agreeConfirm : words.stopConfirm}
             </Button>
           )}

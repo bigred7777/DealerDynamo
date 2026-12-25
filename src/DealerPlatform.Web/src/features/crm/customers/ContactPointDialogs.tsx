@@ -1,4 +1,3 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type SubmitEvent } from "react";
 import { ApiError } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
@@ -7,6 +6,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Checkbox, Dialog, Field, Select, TextInput } from "../../../ui";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
+import { useReadAgain } from "../readAgain";
 import { contactLabels, emailKey, phoneKey, type ContactLabel } from "./customerForm";
 import { customerWords } from "./customerWords";
 import { useAddEmail, useAddPhone, useClearBounce, useRemovePoint } from "./customerWrites";
@@ -25,10 +25,9 @@ interface Refused {
  * 5xx that is not the API's own "unavailable", may have been saved (Task 13 review I3): the customer is read again and the person is
  * asked to check it first.
  */
-function refusalOf(error: unknown, auth: { refresh: () => Promise<void> }, queryClient: QueryClient, customerId: string): Refused {
+async function refusalOf(error: unknown, auth: { refresh: () => Promise<void> }, again: ReturnType<typeof useReadAgain>, customerId: string): Promise<Refused> {
   if (isUnclearOutcome(error)) {
-    void queryClient.invalidateQueries({ queryKey: crmKeys.customer(customerId) });
-    return { line: words.unclear.next, unclear: true };
+    return { line: (await again.record(crmKeys.customer(customerId))) ? words.unclear.next : words.unclear.notRead, unclear: true };
   }
   if (error instanceof ApiError && error.status === 404) return { line: words.gone };
   if (error instanceof ApiError && error.status === 409) return { line: words.changedMeanwhile };
@@ -43,7 +42,7 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
   const addPhone = useAddPhone();
   const add = phone ? addPhone : addEmail;
   const auth = useAuth();
-  const queryClient = useQueryClient();
+  const again = useReadAgain();
   const runOnce = useSingleFlight();
   const formId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -51,6 +50,7 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
   const [label, setLabel] = useState<ContactLabel>(phone ? "Mobile" : "Other");
   const [primary, setPrimary] = useState(false);
   const [fieldError, setFieldError] = useState<string | undefined>(undefined);
+  const busy = add.isPending || again.reading;
   const [refusal, setRefusal] = useState<Refused | undefined>(undefined);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -78,7 +78,7 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
           setRefusal({ line: phone ? words.hasPhone : words.hasEmail });
           return;
         }
-        setRefusal(refusalOf(error, auth, queryClient, customerId));
+        setRefusal(await refusalOf(error, auth, again, customerId));
       }
     });
   };
@@ -87,13 +87,13 @@ export function AddPointDialog({ customerId, point, onClose }: { customerId: str
     <Dialog
       title={phone ? words.addPhone : words.addEmail}
       onClose={onClose}
-      busy={add.isPending}
+      busy={busy}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} aria-disabled={add.isPending ? true : undefined}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
             {words.cancel}
           </Button>
-          <Button variant="primary" type="submit" form={formId} busy={add.isPending}>
+          <Button variant="primary" type="submit" form={formId} busy={busy}>
             {words.add}
           </Button>
         </>
@@ -157,8 +157,9 @@ export interface RemovePointDialogProps {
 export function RemovePointDialog({ customerId, point, pointId, shown, primary, onClose, returnFocusTo }: RemovePointDialogProps) {
   const remove = useRemovePoint();
   const auth = useAuth();
-  const queryClient = useQueryClient();
+  const again = useReadAgain();
   const runOnce = useSingleFlight();
+  const busy = remove.isPending || again.reading;
   const [refusal, setRefusal] = useState<Refused | undefined>(undefined);
   const confirm = () =>
     runOnce(async () => {
@@ -168,7 +169,7 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
         onClose();
       } catch (error) {
         if (isSessionEnded(error)) return;
-        setRefusal(refusalOf(error, auth, queryClient, customerId));
+        setRefusal(await refusalOf(error, auth, again, customerId));
       }
     });
   return (
@@ -176,14 +177,14 @@ export function RemovePointDialog({ customerId, point, pointId, shown, primary, 
       title={words.removeTitle[point]}
       description={primary ? `${words.removeText(shown)} ${words.nextPrimary[point]}` : words.removeText(shown)}
       onClose={onClose}
-      busy={remove.isPending}
+      busy={busy}
       returnFocusTo={returnFocusTo}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} aria-disabled={remove.isPending ? true : undefined}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
             {words.cancel}
           </Button>
-          <Button variant="danger" busy={remove.isPending} onClick={() => void confirm()}>
+          <Button variant="danger" busy={busy} onClick={() => void confirm()}>
             {words.remove}
           </Button>
         </>
@@ -213,8 +214,9 @@ export function ClearBounceDialog({
 }) {
   const clear = useClearBounce();
   const auth = useAuth();
-  const queryClient = useQueryClient();
+  const again = useReadAgain();
   const runOnce = useSingleFlight();
+  const busy = clear.isPending || again.reading;
   const [refusal, setRefusal] = useState<Refused | undefined>(undefined);
   const confirm = () =>
     runOnce(async () => {
@@ -224,7 +226,7 @@ export function ClearBounceDialog({
         onClose();
       } catch (error) {
         if (isSessionEnded(error)) return;
-        setRefusal(refusalOf(error, auth, queryClient, customerId));
+        setRefusal(await refusalOf(error, auth, again, customerId));
       }
     });
   return (
@@ -232,14 +234,14 @@ export function ClearBounceDialog({
       title={words.clearTitle}
       description={words.clearText}
       onClose={onClose}
-      busy={clear.isPending}
+      busy={busy}
       returnFocusTo={returnFocusTo}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} aria-disabled={clear.isPending ? true : undefined}>
+          <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
             {words.cancel}
           </Button>
-          <Button variant="primary" busy={clear.isPending} onClick={() => void confirm()}>
+          <Button variant="primary" busy={busy} onClick={() => void confirm()}>
             {words.clearBounce}
           </Button>
         </>

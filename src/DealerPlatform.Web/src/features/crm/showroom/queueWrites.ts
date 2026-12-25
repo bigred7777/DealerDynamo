@@ -10,7 +10,7 @@ import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { UpQueueEntry } from "../crmTypes";
 import { crmWords } from "../crmWords";
-import { readAgain } from "./readAgain";
+import { readAgain } from "../readAgain";
 import { isNamesOutage } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 

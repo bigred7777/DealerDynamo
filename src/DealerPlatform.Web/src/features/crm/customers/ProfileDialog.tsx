@@ -8,6 +8,7 @@ import { Banner, Button, Dialog, Field, Select, TextInput } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome } from "../crmProblems";
+import { useReadAgain } from "../readAgain";
 import { companyMax, nameMax } from "./customerForm";
 import { profilePatch, type ProfileValues } from "./customerProfilePatch";
 import { etagOf, type CustomerRead, type CustomerRecord } from "./customerQueries";
@@ -75,6 +76,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
   const queryClient = useQueryClient();
   const update = useUpdateCustomer();
   const runOnce = useSingleFlight();
+  const again = useReadAgain();
   const formId = useId();
   const [pinned, setPinned] = useState<{ etag: string; values: ProfileValues }>(() => ({ etag: etagOf(read), values: profileValuesOf(read.customer) }));
   const [values, setValues] = useState<ProfileValues>(pinned.values);
@@ -187,8 +189,8 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
         }
         if (isUnclearOutcome(error)) {
           // It may have been saved (Task 13 review I3): read the customer again; what was typed stays, and Save compares with it.
-          void queryClient.invalidateQueries({ queryKey: crmKeys.customer(id) });
-          setRefusal({ title: words.unclear.title, line: words.unclear.next, stale: false });
+          const answered = await again.record(crmKeys.customer(id));
+          setRefusal({ title: words.unclear.title, line: answered ? words.unclear.next : words.unclear.notRead, stale: false });
           return;
         }
         setRefusal({ title: words.notSaved, line: crmErrorMessage(error), stale: false });
@@ -200,7 +202,8 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
   const current = pinned.values.primaryRooftopId;
   const currentListed = current === "" || writable.some((s) => s.rooftopId.toLowerCase() === current.toLowerCase());
   const currentName = me.rooftops.find((s) => s.rooftopId.toLowerCase() === current.toLowerCase())?.name ?? words.otherStore;
-  const busy = update.isPending || reloading;
+  const saving = update.isPending || again.reading;
+  const busy = saving || reloading;
 
   return (
     <Dialog
@@ -212,7 +215,7 @@ export function ProfileDialog({ read, onReload, onClose }: { read: CustomerRead;
           <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
             {words.cancel}
           </Button>
-          <Button variant="primary" type="submit" form={formId} busy={update.isPending}>
+          <Button variant="primary" type="submit" form={formId} busy={saving}>
             {words.save}
           </Button>
         </>

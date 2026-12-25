@@ -8,7 +8,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { BoardVisit, OpenVisits, StartVisitRequest, StartVisitResponse } from "../crmTypes";
-import { readAgain } from "./readAgain";
+import { readAgain } from "../readAgain";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
