@@ -205,6 +205,26 @@ describe("Dialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([1, 2, 3])("stays open when one of %i toasts is closed over it", async (n) => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const onClose = vi.fn();
+    render(
+      <ToastProvider>
+        <ToastingDialog onClose={onClose} />
+      </ToastProvider>,
+    );
+    for (let i = 0; i < n; i += 1) await user.click(await screen.findByRole("button", { name: "Show toast" }));
+    const items = () => [...document.querySelectorAll<HTMLElement>("[data-toast-id]")];
+    expect(items()).toHaveLength(n);
+    // The toast has left its list by the time Radix asks whether the click was outside.
+    await user.click(within(items()[0] as HTMLElement).getByText("Close"));
+    await waitFor(() => {
+      expect(items()).toHaveLength(n - 1);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
   it("can be controlled with open", async () => {
     const onClose = vi.fn();
     const { rerender } = render(

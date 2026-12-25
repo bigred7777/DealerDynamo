@@ -4,7 +4,7 @@ import { Button } from "../Button/Button";
 import { cx } from "../cx";
 import type { Tone } from "../palette";
 import shared from "../shared.module.css";
-import { ToastContext, toastRegionAttribute, type ToastApi, type ToastLink, type ToastOptions } from "./toastContext";
+import { ToastContext, toastIdAttribute, toastRegionAttribute, type ToastApi, type ToastLink, type ToastOptions } from "./toastContext";
 import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
@@ -22,8 +22,6 @@ interface ToastEntry {
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
 
-/** Marks each visible toast with its number, so `dismiss(id)` can tell whether focus is inside it. */
-const toastIdAttribute = "data-toast-id";
 /** Marks a visible toast that stays until it is closed. */
 const toastStaysAttribute = "data-toast-stays";
 

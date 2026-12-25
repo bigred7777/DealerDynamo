@@ -41,3 +41,6 @@ export const ToastContext = createContext<ToastApi | null>(null);
 
 /** Marks the visible toast list. Dialog ignores outside clicks that start inside it, so clicking a toast never closes a dialog. */
 export const toastRegionAttribute = "data-toast-region";
+
+/** Marks each visible toast with its number, so `dismiss(id)` can tell whether focus is inside it, and Dialog a click on one that has just gone. */
+export const toastIdAttribute = "data-toast-id";
