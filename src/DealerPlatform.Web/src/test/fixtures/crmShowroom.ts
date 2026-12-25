@@ -17,8 +17,12 @@ import { customer360, emailPoint, normalizeEmail, normalizePhone, phonePoint, ty
  * with the app's own `crmTime.ts`.
  *
  * And logging a walk-in (Task 6), as `ShowroomEndpoints.StartAsync`, `StartVisitAsync` and `CustomerMatcher` do: the checks in their order
- * and under their keys, the matching rule, who takes the customer and what happens to the queue. A second open visit for the same customer
- * is accepted, as there. Not modelled: the opportunity's stage, the Visit activity, and phone rules beyond ten digits.
+ * and under their keys, the matching rule, who takes the customer and what happens to the queue. Not modelled: the opportunity's stage and
+ * owner, the activities, and phone rules beyond ten digits.
+ *
+ * And return visits (CRM return visits design 4): a retry key answers the visit it logged; an open visit from an earlier store day is ended
+ * when the customer comes back; one from today refuses (at a store with no time zone, one of any day); calling a visit's salesperson, at
+ * most once a minute; and handing a visit to the next person up or to the caller. A refusal writes nothing.
  */
 type Schemas = components["schemas"];
 type MeRooftop = Schemas["MeRooftop"];
@@ -52,6 +56,13 @@ export interface ShowroomFailure {
   afterCommit?: boolean;
 }
 
+export interface UsedKey {
+  storeId: string;
+  visitId: string;
+  customerCreated: boolean;
+  endedEarlierVisitId: string | null;
+}
+
 export interface ShowroomState {
   /** Each store's queue in order, by store id (lower-case); a member's position is their place in the list. */
   queues: Record<string, QueueMember[]>;
@@ -59,6 +70,10 @@ export interface ShowroomState {
   people: Record<string, QueuePerson>;
   /** Each store's visits, by store id (lower-case). One with no `departedAt` is open: its salesperson is with a customer. */
   visits: Record<string, BoardVisit[]>;
+  /** The retry keys used so far, by key (lower-case), with what the first answer said of the visit each logged. */
+  keys: Record<string, UsedKey>;
+  /** The calls sent to visits' salespeople, in order. */
+  calls: { visitId: string; salespersonId: string; at: string }[];
   failing: ShowroomFailure[];
   /** The server's time (ISO), for what "today" is and when a visit ends. */
   clock: string;
@@ -87,6 +102,8 @@ export function emptyShowroom(): ShowroomState {
       [showroomPeople.pat]: { displayName: "Pat Sample", canTakeCustomers: true },
     },
     visits: {},
+    keys: {},
+    calls: [],
     failing: [],
     clock: "2026-12-18T15:00:00Z",
   };
@@ -110,6 +127,9 @@ export function visitOf(n: number, over: Partial<BoardVisit> = {}): BoardVisit {
     ...over,
   };
 }
+
+/** The outcome of a visit the server ended because its customer came back (`ShowroomService.EndedByReturnOutcome`). */
+export const endedByReturn = "Ended when the customer came back.";
 
 /** How many open visits the server answers at most (`ShowroomService.MaxOpenVisits`). */
 export const maxOpenVisits = 200;
@@ -264,9 +284,22 @@ export function showroomHandlers(
   const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
   const conflict = (title: string) => problemResponse(409, "conflict", title);
   const noMember = () => problemResponse(404, "not-found", "No such member of the up queue.");
+  const hasOpen = (visits: BoardVisit[], userId: string) => visits.some((v) => v.departedAt === null && v.salespersonId !== null && same(v.salespersonId, userId));
   /** `WithCustomer` while they have an open visit at the store, else `Available`. */
-  const statusNow = (storeId: string, userId: string): QueueMember["status"] =>
-    (state.visits[storeId.toLowerCase()] ?? []).some((v) => v.departedAt === null && v.salespersonId !== null && same(v.salespersonId, userId)) ? "WithCustomer" : "Available";
+  const statusNow = (storeId: string, userId: string): QueueMember["status"] => (hasOpen(state.visits[storeId.toLowerCase()] ?? [], userId) ? "WithCustomer" : "Available");
+  /** The queue once a visit is no longer `userId`'s: Available where they stand, if they were with a customer and have no other open visit. */
+  const freed = (queue: QueueMember[], visits: BoardVisit[], userId: string | null): QueueMember[] =>
+    userId === null || hasOpen(visits, userId) ? queue : queue.map((m) => (same(m.userId, userId) && m.status === "WithCustomer" ? { ...m, status: "Available" } : m));
+  /** `visit` as it stands once it has ended now. */
+  const ended = (visit: BoardVisit, outcome: string): BoardVisit => ({ ...visit, departedAt: Date.parse(state.clock) < Date.parse(visit.arrivedAt) ? visit.arrivedAt : state.clock, outcome });
+  const noVisit = () => problemResponse(404, "not-found", "The visit was not found.");
+  const nobodyUp = () => problemResponse(409, "no-salesperson-available", "No salesperson is available.", { detail: "Nobody in the up queue is available and able to take customers." });
+  /** A visit by its id, at a store where the caller holds `lead.write`. */
+  const visitFor = (visitId: string) => {
+    const [key, visits] = Object.entries(state.visits).find(([, all]) => all.some((v) => same(v.id, visitId))) ?? [];
+    const visit = visits?.find((v) => same(v.id, visitId));
+    return key === undefined || visits === undefined || visit === undefined || storeWith(key, "lead.write") === undefined ? undefined : { key, visits, visit };
+  };
 
   type Params = { params: Record<string, string | readonly string[] | undefined>; request: Request };
   const storeOf = ({ params }: Params) => String(params["rooftop"]);
@@ -339,7 +372,8 @@ export function showroomHandlers(
       handle(info.request, "lead.write", (body) => {
         const storeId = text(body["rooftopId"]);
         if (storeId === undefined) return invalid({ rooftopId: "Required." });
-        if (storeWith(storeId, "lead.write") === undefined) return noStore();
+        const store = storeWith(storeId, "lead.write");
+        if (store === undefined) return noStore();
         const key = storeId.toLowerCase();
         const errors: Record<string, string> = {};
         const upType = (["Fresh", "BeBack", "Appointment"] as const).find((t) => t.toLowerCase() === text(body["upType"])?.trim().toLowerCase());
@@ -363,7 +397,19 @@ export function showroomHandlers(
         }
         const opportunity = text(body["opportunityId"]);
         if (typed !== undefined && opportunity !== undefined) errors["opportunityId"] = "A new customer has no opportunity yet.";
+        const clientKey = text(body["clientKey"])?.toLowerCase();
+        if (clientKey === "00000000-0000-0000-0000-000000000000") errors["clientKey"] = "Must not be all zeros.";
         if (upType === undefined || Object.keys(errors).length > 0) return invalid(errors);
+
+        // A walk-in that was logged already, before any other check.
+        const used = clientKey === undefined ? undefined : state.keys[clientKey];
+        if (used !== undefined) {
+          const logged = state.visits[key]?.find((v) => same(v.id, used.visitId));
+          if (used.storeId !== key || logged === undefined || (given !== undefined && !same(given, logged.customerId))) return conflict("This walk-in's key belongs to another visit.");
+          const { customerCreated, endedEarlierVisitId } = used;
+          const { id: visitId, customerId, opportunityId, salespersonId } = logged;
+          return HttpResponse.json({ visitId, customerId, opportunityId, salespersonId, customerCreated, replayed: true, endedEarlierVisitId }, { status: 201 });
+        }
 
         // Everything that can refuse the walk-in, before anything is written.
         const { customers } = options.customers;
@@ -374,25 +420,33 @@ export function showroomHandlers(
         let customer = given === undefined ? undefined : customers.find((c) => same(c.id, given));
         if (given !== undefined && customer === undefined) errors["customerId"] = "No such customer.";
         if (Object.keys(errors).length > 0) return invalid(errors);
-        const queue = state.queues[key] ?? [];
+        const match = customer === undefined ? matchCustomer(customers, { email, phone, lastName }) : { found: customer, ambiguous: false };
+        customer = match.found;
+
+        // Their open visits here: one from today refuses, and one whose day nobody can tell; older ones end.
+        const today = dayIn(store.timeZone, state.clock);
+        const mine = (state.visits[key] ?? []).filter((v) => v.departedAt === null && customer !== undefined && same(v.customerId, customer.id)).sort(newestFirst);
+        const [newest] = mine;
+        if (newest !== undefined && mine.some((v) => today === undefined || (dayIn(store.timeZone, v.arrivedAt) ?? today) >= today)) {
+          const { id: visitId, arrivedAt, salespersonId } = newest;
+          return problemResponse(409, "customer-already-in-showroom", "The customer is in the showroom already.", { visitId, arrivedAt, salespersonId });
+        }
+        let visits = (state.visits[key] ?? []).map((v) => (mine.includes(v) ? ended(v, endedByReturn) : v));
+        let queue = state.queues[key] ?? [];
+        for (const { salespersonId } of mine) queue = freed(queue, visits, salespersonId);
+
         const taker = named === undefined ? takerOf(state, queue) : queue.find((m) => same(m.userId, named));
         const salespersonId = named ?? taker?.userId;
-        if (salespersonId === undefined) return problemResponse(409, "no-salesperson-available", "No salesperson is available.", { detail: "Nobody in the up queue is available and able to take customers." });
+        if (salespersonId === undefined) return nobodyUp();
 
         const n = 700 + Object.values(state.visits).flat().length;
-        let created = false;
-        if (customer === undefined) {
-          const match = matchCustomer(customers, { email, phone, lastName });
-          created = match.found === undefined;
-          customer =
-            match.found ??
-            customer360(1, { id: id("c", n), firstName, lastName, source: "Showroom", possibleDuplicate: match.ambiguous, primaryRooftopId: storeId, ssnLast4: null, sensitiveRowVersion: null, emails: [], phones: [] });
-          if (created) customers.push(customer);
-          // A match gets the points it did not have; a primary stays the primary.
-          if (email !== null && !customer.emails.some((e) => e.address === email)) customer.emails.push(emailPoint(n, { address: email, label: "Other", isPrimary: created }));
-          if (phone !== null && !customer.phones.some((p) => p.number === phone)) customer.phones.push(phonePoint(n, { number: phone, label: "Mobile", isPrimary: created }));
-        }
-        if (taker !== undefined) state.queues[key] = afterTaking(queue, taker);
+        const created = customer === undefined;
+        customer ??= customer360(1, { id: id("c", n), firstName, lastName, source: "Showroom", possibleDuplicate: match.ambiguous, primaryRooftopId: storeId, ssnLast4: null, sensitiveRowVersion: null, emails: [], phones: [] });
+        if (created) customers.push(customer);
+        // A match gets the points it did not have; a primary stays the primary.
+        if (email !== null && !customer.emails.some((e) => e.address === email)) customer.emails.push(emailPoint(n, { address: email, label: "Other", isPrimary: created }));
+        if (phone !== null && !customer.phones.some((p) => p.number === phone)) customer.phones.push(phonePoint(n, { number: phone, label: "Mobile", isPrimary: created }));
+        if (taker !== undefined) queue = afterTaking(queue, taker);
         const visit: BoardVisit = {
           id: id("f7", n),
           customerId: customer.id,
@@ -405,28 +459,72 @@ export function showroomHandlers(
           departedAt: null,
           outcome: null,
         };
-        state.visits[key] = [...(state.visits[key] ?? []), visit];
-        return HttpResponse.json({ visitId: visit.id, customerId: customer.id, opportunityId: visit.opportunityId, salespersonId, customerCreated: created }, { status: 201 });
+        visits = [...visits, visit];
+        state.visits[key] = visits;
+        state.queues[key] = queue;
+        const endedEarlierVisitId = newest?.id ?? null;
+        if (clientKey !== undefined) state.keys[clientKey] = { storeId: key, visitId: visit.id, customerCreated: created, endedEarlierVisitId };
+        return HttpResponse.json(
+          { visitId: visit.id, customerId: customer.id, opportunityId: visit.opportunityId, salespersonId, customerCreated: created, replayed: false, endedEarlierVisitId },
+          { status: 201 },
+        );
       }),
     ),
     http.post("/api/showroom/visits/:visitId/depart", (info) =>
       handle(info.request, "lead.write", (body) => {
         const outcome = (text(body["outcome"]) ?? "").trim();
         if (outcome === "" || outcome.length > 200) return invalid({ outcome: "Required, at most 200 characters." });
-        const visitId = String(info.params["visitId"]);
-        const [key, visits] = Object.entries(state.visits).find(([, all]) => all.some((v) => same(v.id, visitId))) ?? [];
-        const visit = visits?.find((v) => same(v.id, visitId));
-        if (key === undefined || visits === undefined || visit === undefined || storeWith(key, "lead.write") === undefined) {
-          return problemResponse(404, "not-found", "The visit was not found.");
-        }
+        const found = visitFor(String(info.params["visitId"]));
+        if (found === undefined) return noVisit();
+        const { key, visit } = found;
         if (visit.departedAt !== null) return problemResponse(409, "visit-already-ended", "The visit has already ended.");
-        const departedAt = Date.parse(state.clock) < Date.parse(visit.arrivedAt) ? visit.arrivedAt : state.clock;
-        state.visits[key] = visits.map((v) => (v === visit ? { ...v, departedAt, outcome } : v));
-        const { salespersonId } = visit;
-        if (salespersonId !== null && statusNow(key, salespersonId) === "Available") {
-          state.queues[key] = (state.queues[key] ?? []).map((m) => (same(m.userId, salespersonId) && m.status === "WithCustomer" ? { ...m, status: "Available" } : m));
-        }
+        const visits = found.visits.map((v) => (v === visit ? ended(v, outcome) : v));
+        state.visits[key] = visits;
+        state.queues[key] = freed(state.queues[key] ?? [], visits, visit.salespersonId);
         return HttpResponse.json({ visitId: visit.id });
+      }),
+    ),
+    http.post("/api/showroom/visits/:visitId/call", (info) =>
+      handle(info.request, "lead.write", () => {
+        const found = visitFor(String(info.params["visitId"]));
+        if (found === undefined) return noVisit();
+        const { id: visitId, departedAt, salespersonId } = found.visit;
+        if (departedAt !== null) return problemResponse(409, "visit-already-ended", "The visit has already ended.");
+        const now = Date.parse(state.clock);
+        const lately = state.calls.some((c) => same(c.visitId, visitId) && now - Date.parse(c.at) < 60_000);
+        if (salespersonId === null || same(salespersonId, options.userId()) || lately) return HttpResponse.json({ called: false });
+        state.calls.push({ visitId, salespersonId, at: state.clock });
+        return HttpResponse.json({ called: true });
+      }),
+    ),
+    http.post("/api/showroom/visits/:visitId/handover", (info) =>
+      handle(info.request, "lead.write", (body) => {
+        const to = text(body["to"]);
+        if (to !== "next" && to !== "me") return invalid({ to: "Must be next or me." });
+        const found = visitFor(String(info.params["visitId"]));
+        if (found === undefined) return noVisit();
+        const { key, visit } = found;
+        const from = visit.salespersonId;
+        if (visit.departedAt !== null || (from?.toLowerCase() ?? null) !== (text(body["expectedSalespersonId"])?.toLowerCase() ?? null)) return conflict("The visit changed.");
+        const queue = state.queues[key] ?? [];
+        let taker: string;
+        let taken: QueueMember[];
+        if (to === "next") {
+          const next = takerOf(state, queue.filter((m) => from === null || !same(m.userId, from)));
+          if (next === undefined) return nobodyUp();
+          taker = next.userId;
+          taken = afterTaking(queue, next);
+        } else {
+          taker = options.userId();
+          if (from !== null && same(from, taker)) return HttpResponse.json({ salespersonId: taker });
+          if (state.people[taker.toLowerCase()]?.canTakeCustomers !== true) return invalid({ to: "You cannot take customers at this store." });
+          // Nobody's turn is taken: they stay where they stand.
+          taken = queue.map((m) => (same(m.userId, taker) ? { ...m, status: "WithCustomer" } : m));
+        }
+        const visits = found.visits.map((v) => (v === visit ? { ...v, salespersonId: taker, salespersonName: state.people[taker.toLowerCase()]?.displayName ?? null } : v));
+        state.visits[key] = visits;
+        state.queues[key] = freed(taken, visits, from);
+        return HttpResponse.json({ salespersonId: taker });
       }),
     ),
   ];

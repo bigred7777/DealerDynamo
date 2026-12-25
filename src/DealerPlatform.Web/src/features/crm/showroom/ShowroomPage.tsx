@@ -19,7 +19,6 @@ import { UpQueuePanel, type QueueNotice } from "./UpQueuePanel";
 import { useTickingNow } from "./useTickingNow";
 import { visitTarget } from "./visitFocus";
 import { useEndVisit } from "./visitWrites";
-import { useWalkInTries, type WalkInTries } from "./walkInTries";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords;
@@ -53,12 +52,10 @@ interface FloorProps {
   logging: boolean;
   onLoggingDone: () => void;
   logButton: RefObject<HTMLButtonElement | null>;
-  /** The page's unclear tries to log a walk-in here: an answer can come when this floor has gone. */
-  tries: WalkInTries;
 }
 
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
-function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorProps) {
+function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
   const storeId = store.rooftopId;
   const { me, storeZone, storeHasZone, showroomDay } = useCrmArea();
   const onRead = useAccessCheck();
@@ -134,11 +131,10 @@ function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorPr
       {logging && (
         <LogWalkInDialog
           store={store}
-          tries={tries}
           onClose={onLoggingDone}
           returnFocusTo={(how) => {
             if (openRef.current === null) return null;
-            if (how.kind === "shown") return visitTarget(openRef.current, { row: { id: how.visitId, index: 0 }, control: "end" });
+            if (how.kind === "shown" || how.kind === "handedOver") return visitTarget(openRef.current, { row: { id: how.visitId, index: 0 }, control: "end" });
             // The button goes with the right to log one.
             return (how.kind === "cancelled" ? logButton.current : null) ?? visitTarget(openRef.current, { row: undefined, control: undefined });
           }}
@@ -190,7 +186,6 @@ export function ShowroomPage() {
   const [loggingAt, setLoggingAt] = useState<string | undefined>(undefined);
   if (loggingAt !== undefined && loggingAt !== key) setLoggingAt(undefined);
   const logButton = useRef<HTMLButtonElement>(null);
-  const tries = useWalkInTries(store.rooftopId);
   return (
     <div className={styles.page}>
       <CrmPageHeader
@@ -220,7 +215,6 @@ export function ShowroomPage() {
           setLoggingAt(undefined);
         }}
         logButton={logButton}
-        tries={tries}
       />
     </div>
   );

@@ -222,26 +222,8 @@ describe("Showroom: a push under an open dialog", () => {
     app.crm.state.showroom.visits[storeId] = [visitOf(1, { customerId: person.id })];
     pushStarted();
     await advance(5000);
-    expect(inside.getByText("Jordan Sample is already in the showroom with Riley Example since 9:25 AM.")).toBeInTheDocument();
+    expect(inside.getByText("Riley Example has been with this customer since 9:25 AM.")).toBeInTheDocument();
     expect(inside.queryByRole("button", { name: "Log walk-in" })).not.toBeInTheDocument();
     expect(dialog("Log a walk-in").contains(document.activeElement)).toBe(true);
-  });
-
-  it("A_push_during_the_read_before_a_save_does_not_stop_the_save", async () => {
-    const opened = await walkInDialog();
-    const { app, u, inside } = opened;
-    await chooseJordan(opened);
-    pushStarted(9);
-    const held = app.crm.hold("GET", paths.open);
-    await u.click(inside.getByRole("button", { name: "Log walk-in" }));
-    await held.arrived;
-    // The push's own read takes the place of the one the save waits for.
-    await advance(5000);
-    held.release();
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    expect(writes(app)).toHaveLength(1);
-    expect(visitors(here())).toEqual(["Jordan Sample"]);
   });
 });

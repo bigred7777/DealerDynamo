@@ -239,8 +239,7 @@ describe("the showroom fixture: logging a walk-in", () => {
     expect(answer.data).toMatchObject({ customerId: jordan.id, salespersonId: p.morgan, customerCreated: false });
     expect(queue(fake)).toEqual([[p.riley, "Away"], [p.me, "Available"], [p.morgan, "WithCustomer"]]);
     expect(fake.state.showroom.visits[harbor]).toMatchObject([{ id: answer.data?.visitId, customerName: "Jordan Sample", salespersonName: "Morgan Example", departedAt: null }]);
-    // A second open visit for the same customer is accepted, as on the server.
-    expect((await log({ customerId: jordan.id })).response.status).toBe(201);
+    expect((await log({ customerId: casey.id })).response.status).toBe(201);
     // Now nobody: refused, and nothing is written.
     const before = structuredClone(fake.state.showroom);
     const customers = fake.state.customers.customers.length;
@@ -295,6 +294,7 @@ describe("the showroom fixture: logging a walk-in", () => {
     const every = { salespersonId: p.morgan };
     const who = async (over: Typed) => {
       const { data } = await log({ ...every, ...typed(over) });
+      fake.state.showroom.visits[harbor] = [];
       return [data?.customerId, data?.customerCreated];
     };
     // The email decides, whatever the name and the phone say; the match gets the new phone.
@@ -314,5 +314,141 @@ describe("the showroom fixture: logging a walk-in", () => {
     expect((await log({ salespersonId: p.morgan, ...typed({ ...shared, phone: "555-010-0003", lastName: "Example" }) })).data).toMatchObject({ customerId: twin.id, customerCreated: false });
     expect((await log({ salespersonId: p.morgan, ...typed(shared) })).data?.customerCreated).toBe(true);
     expect(fake.state.customers.customers.at(-1)).toMatchObject({ firstName: "Alex", possibleDuplicate: true });
+  });
+
+  // CRM return visits design 4.1 to 4.3.
+  const key = "00000000-0000-4000-8000-0000000000aa";
+  const visits = (fake: ReturnType<typeof start>) => fake.state.showroom.visits[harbor] ?? [];
+  const openOf = (over: Partial<ReturnType<typeof visitOf>> = {}) => visitOf(1, { customerId: jordan.id, customerName: "Jordan Sample", ...over });
+
+  it("Start_twice_with_one_key_is_one_visit_and_the_same_answer", async () => {
+    const fake = startWith();
+    const first = await log({ customerId: jordan.id, clientKey: key });
+    expect(first.data).toMatchObject({ replayed: false, endedEarlierVisitId: null });
+    const before = structuredClone(fake.state.showroom);
+    expect(await log({ customerId: jordan.id, clientKey: key.toUpperCase() })).toMatchObject({ response: { status: 201 }, data: { ...first.data, replayed: true } });
+    expect(fake.state.showroom).toEqual(before);
+    // Also once the visit has ended.
+    await api.POST("/api/showroom/visits/{id}/depart", { params: { path: { id: first.data?.visitId ?? "" } }, body: { outcome: "Sold" } });
+    expect((await log({ customerId: jordan.id, clientKey: key })).data).toMatchObject({ visitId: first.data?.visitId, replayed: true });
+    expect(visits(fake)).toHaveLength(1);
+  });
+
+  it("A_key_of_another_customer_or_store_is_409_conflict_and_all_zeros_400", async () => {
+    const fake = startWith({ stores: [manager, crmStore({ rooftopId: bay, name: "Bay Motors", permissions: managerCodes })] });
+    await log({ customerId: jordan.id, clientKey: key });
+    expect(refusal(await log({ customerId: casey.id, clientKey: key }))).toEqual([409, "conflict"]);
+    expect(refusal(await log({ rooftopId: bay, customerId: jordan.id, clientKey: key, salespersonId: p.morgan }))).toEqual([409, "conflict"]);
+    expect(errors(await log({ customerId: casey.id, clientKey: "00000000-0000-0000-0000-000000000000" }))).toEqual(["clientKey"]);
+    expect(visits(fake)).toHaveLength(1);
+  });
+
+  it("An_open_visit_from_today_refuses_with_its_ids_and_keeps_nothing", async () => {
+    const fake = startWith();
+    fake.state.showroom.visits[harbor] = [openOf()];
+    const before = structuredClone(fake.state);
+    // Chosen, or typed and matched by the email: the typed phone is not kept. Before "nobody available".
+    fake.state.showroom.queues[harbor] = before.showroom.queues[harbor] = [];
+    for (const who of [{ customerId: jordan.id }, typed({ email: "customer1@example.com", phone: "555-010-0077" })]) {
+      const refused = await log(who);
+      expect(refusal(refused)).toEqual([409, "customer-already-in-showroom"]);
+      expect(refused.error).toMatchObject({ visitId: openOf().id, arrivedAt: "2026-12-18T14:25:00Z", salespersonId: p.riley });
+    }
+    expect(fake.state).toEqual(before);
+  });
+
+  it("An_open_visit_from_an_earlier_store_day_is_ended_and_the_new_one_recorded", async () => {
+    // 11:59 PM on the 17th in New York; its salesperson is free again, and so is next up.
+    const fake = startWith({ showroom: { visits: { [harbor]: [openOf({ arrivedAt: "2026-12-18T04:59:00Z" })] }, queues: { [harbor]: queueOf([p.riley, "WithCustomer"], p.morgan) } } });
+    const { data } = await log({ customerId: jordan.id });
+    expect(data).toMatchObject({ salespersonId: p.riley, replayed: false, endedEarlierVisitId: openOf().id });
+    expect(visits(fake)).toMatchObject([{ id: openOf().id, departedAt: "2026-12-18T15:00:00Z", outcome: "Ended when the customer came back." }, { id: data?.visitId, departedAt: null }]);
+    expect(queue(fake)).toEqual([[p.morgan, "Available"], [p.riley, "WithCustomer"]]);
+  });
+
+  it("An_earlier_visit_stays_open_when_nobody_can_take_the_customer", async () => {
+    const fake = startWith();
+    fake.state.showroom.visits[harbor] = [openOf({ arrivedAt: "2026-12-17T15:00:00Z" })];
+    fake.state.showroom.queues[harbor] = [];
+    expect(refusal(await log({ customerId: jordan.id }))).toEqual([409, "no-salesperson-available"]);
+    expect(visits(fake)).toMatchObject([{ departedAt: null }]);
+  });
+
+  it("A_store_with_no_time_zone_refuses_for_an_open_visit_of_any_day", async () => {
+    startWith({ stores: [{ ...manager, timeZone: "" }], showroom: { visits: { [harbor]: [openOf({ arrivedAt: "2026-12-10T15:00:00Z" })] } } });
+    expect(refusal(await log({ customerId: jordan.id }))).toEqual([409, "customer-already-in-showroom"]);
+  });
+});
+
+// CRM return visits design 4.4 and 4.5.
+describe("the showroom fixture: calling and handing over", () => {
+  const visit = visitOf(1);
+  const path = (id = visit.id) => ({ params: { path: { id } } });
+  const call = (id?: string) => api.POST("/api/showroom/visits/{id}/call", path(id));
+  const handOver = (to: "next" | "me", expectedSalespersonId: string | null = p.riley) => api.POST("/api/showroom/visits/{id}/handover", { ...path(), body: { to, expectedSalespersonId } });
+  const startWith = (over: Partial<typeof visit> = {}, queue = queueOf([p.riley, "WithCustomer"], p.morgan, p.me), options: FakeCrmOptions = {}) =>
+    start({ ...options, showroom: { visits: { [harbor]: [{ ...visit, ...over }] }, queues: { [harbor]: queue } } });
+  const queue = (fake: ReturnType<typeof start>) => fake.state.showroom.queues[harbor]?.map((m) => [m.userId, m.status]);
+  const holder = (fake: ReturnType<typeof start>) => fake.state.showroom.visits[harbor]?.[0]?.salespersonId;
+
+  it("Call_twice_within_a_minute_sends_once", async () => {
+    const fake = startWith();
+    expect((await call()).data).toEqual({ called: true });
+    fake.state.showroom.clock = "2026-12-18T15:00:59Z";
+    expect((await call()).data).toEqual({ called: false });
+    fake.state.showroom.clock = "2026-12-18T15:01:00Z";
+    expect((await call()).data).toEqual({ called: true });
+    expect(fake.state.showroom.calls.map((c) => c.salespersonId)).toEqual([p.riley, p.riley]);
+  });
+
+  it("A_call_with_no_salesperson_or_by_the_visit_s_own_is_not_sent_and_an_ended_visit_is_409", async () => {
+    startWith({ salespersonId: null, salespersonName: null });
+    expect((await call()).data).toEqual({ called: false });
+    startWith({ salespersonId: p.me });
+    expect((await call()).data).toEqual({ called: false });
+    startWith({ departedAt: "2026-12-18T14:50:00Z", outcome: "Sold" });
+    expect(refusal(await call())).toEqual([409, "visit-already-ended"]);
+  });
+
+  it("Next_takes_the_turn_and_frees_the_earlier_salesperson", async () => {
+    const fake = startWith();
+    expect((await handOver("next")).data).toEqual({ salespersonId: p.morgan });
+    expect(queue(fake)).toEqual([[p.riley, "Available"], [p.me, "Available"], [p.morgan, "WithCustomer"]]);
+    expect(fake.state.showroom.visits[harbor]).toMatchObject([{ salespersonId: p.morgan, salespersonName: "Morgan Example" }]);
+    // Sent twice, or by somebody who saw another salesperson: nothing changes.
+    expect(refusal(await handOver("next"))).toEqual([409, "conflict"]);
+    expect(holder(fake)).toBe(p.morgan);
+  });
+
+  it("Next_never_picks_the_visit_s_own_salesperson", async () => {
+    const fake = startWith({}, queueOf(p.riley, [p.morgan, "Away"]));
+    expect(refusal(await handOver("next"))).toEqual([409, "no-salesperson-available"]);
+    expect(holder(fake)).toBe(p.riley);
+  });
+
+  it("Me_takes_the_visit_and_nobody_s_turn", async () => {
+    const fake = startWith();
+    expect((await handOver("me")).data).toEqual({ salespersonId: p.me });
+    expect(queue(fake)).toEqual([[p.riley, "Available"], [p.morgan, "Available"], [p.me, "WithCustomer"]]);
+    expect((await handOver("me", p.me)).data).toEqual({ salespersonId: p.me });
+    const nobody = startWith({ salespersonId: null, salespersonName: null });
+    expect((await handOver("me", null)).response.status).toBe(200);
+    expect(holder(nobody)).toBe(p.me);
+  });
+
+  it("Me_by_someone_who_cannot_take_customers_is_400_on_to", async () => {
+    const fake = startWith();
+    const me = fake.state.showroom.people[p.me];
+    if (me !== undefined) me.canTakeCustomers = false;
+    expect((await handOver("me")).error).toMatchObject({ status: 400, errors: { to: "You cannot take customers at this store." } });
+    expect(holder(fake)).toBe(p.riley);
+  });
+
+  it("A_store_outside_the_permission_is_404_and_an_ended_visit_409_conflict", async () => {
+    startWith({ departedAt: "2026-12-18T14:50:00Z", outcome: "Sold" });
+    expect(refusal(await handOver("next"))).toEqual([409, "conflict"]);
+    startWith({}, undefined, { stores: [crmStore({ ...manager, permissions: ["lead.read"] }), crmStore({ rooftopId: bay, name: "Bay Motors", permissions: managerCodes })] });
+    expect(refusal(await call())).toEqual([404, "not-found"]);
+    expect(refusal(await handOver("me"))).toEqual([404, "not-found"]);
   });
 });

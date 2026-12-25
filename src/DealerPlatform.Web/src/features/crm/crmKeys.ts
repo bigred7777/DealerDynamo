@@ -23,6 +23,8 @@ export const crmKeys = {
   /** The showroom (CRM showroom design 5.2): a store's up queue, its visits that have not ended, and the visits of one store day ("yyyy-MM-dd"). */
   upQueue: (storeId: string) => [...root, "upQueue", id(storeId)] as const,
   openVisits: (storeId: string) => [...root, "openVisits", id(storeId)] as const,
+  /** When this page told a visit's salesperson that the customer waits (nothing the server answers). */
+  visitCall: (visitId: string, salespersonId: string) => [...root, "visitCall", id(visitId), id(salespersonId)] as const,
   showroomBoard: (storeId: string, day: string) => [...root, "showroomBoard", id(storeId), day] as const,
   /** Every day of a store's visits: a visit left open overnight is on an earlier day's list, so ending one can change any of them. */
   showroomBoards: (storeId: string) => [...root, "showroomBoard", id(storeId)] as const,

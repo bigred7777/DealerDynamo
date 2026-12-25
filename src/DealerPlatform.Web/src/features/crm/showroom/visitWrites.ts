@@ -1,6 +1,6 @@
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError, problemType, toApiError } from "../../../api/problem";
+import { ApiError, problemType, toApiError, type OpenVisitRef } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAppMutation } from "../../../api/useAppMutation";
 import { useAuth } from "../../../app/useAuth";
@@ -109,11 +109,15 @@ export type EndVisits = ReturnType<typeof useEndVisit>;
 
 /** How logging a walk-in went. `ignored`: another one was running, or the session ended; nothing is said. */
 export type StartVisitOutcome =
-  /** `visit` as the list read after it shows it (undefined: the list could not be read), and whether the customer has another open one. */
-  | { kind: "saved"; answer: StartVisitResponse; visit: BoardVisit | undefined; another: boolean }
+  /** `visit` as the list read after it shows it (undefined: the list could not be read). Also a retry that found its first try's visit. */
+  | { kind: "saved"; answer: StartVisitResponse; visit: BoardVisit | undefined }
   | { kind: "ignored" }
+  /** The customer has been in the showroom since earlier today; the open visits were asked for again. */
+  | { kind: "alreadyHere"; openVisit: OpenVisitRef }
   /** Nobody was named and nobody can take the customer; the queue was asked for again. */
   | { kind: "nobodyAvailable" }
+  /** The retry key was refused: another try needs a new one. */
+  | { kind: "keyRefused" }
   /** Nobody can say whether it was logged. `readSince`: the open visits were not read again; the time of the read on screen. */
   | { kind: "unclear"; readSince: number | undefined }
   /** The person may no longer do this here. */
@@ -125,7 +129,8 @@ export type StartVisitOutcome =
 /**
  * Logs walk-ins at one store (`startShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back. Once logged,
  * the open visits are read again, for the store it was sent for, before it says so; the up queue, the days' lists and what the CRM shows
- * of the customer are marked to be read again. Nothing is sent again by itself: after an unclear outcome only the open visits can tell.
+ * of the customer are marked to be read again. Nothing is sent again by itself. After an unclear outcome the same request with the same
+ * `clientKey` may be sent again: the server answers the first try's visit when there is one (CRM return visits design 4.1).
  */
 export function useStartVisit(storeId: string) {
   const queryClient = useQueryClient();
@@ -166,6 +171,12 @@ export function useStartVisit(storeId: string) {
       await readAgain(queryClient, crmKeys.upQueue(storeId));
       return { kind: "nobodyAvailable" };
     }
+    if (error instanceof ApiError && error.openVisit !== undefined) {
+      readTheRest();
+      await readAgain(queryClient, openKey);
+      return { kind: "alreadyHere", openVisit: error.openVisit };
+    }
+    if (error instanceof ApiError && error.status === 409 && error.type === problemType("conflict")) return { kind: "keyRefused" };
     if (isUnclearOutcome(error)) {
       const since = queryClient.getQueryState(openKey)?.dataUpdatedAt ?? 0;
       readTheRest();
@@ -181,10 +192,6 @@ export function useStartVisit(storeId: string) {
     return { kind: "notLogged", line: crmErrorMessage(error) };
   };
 
-  /** Reads the open visits now; whether an answer came. What they say is then in `openNow`. */
-  const readOpen = () => readAgain(queryClient, openKey);
-  const openNow = () => queryClient.getQueryData<OpenVisits>(openKey);
-
   const start = async (body: StartVisitRequest): Promise<StartVisitOutcome> => {
     let result: StartVisitOutcome = { kind: "ignored" };
     await runOnce(async () => {
@@ -192,13 +199,8 @@ export function useStartVisit(storeId: string) {
       setRunning(true);
       try {
         const answer = await mutation.mutateAsync(body);
-        const visits = (await readOpen()) ? (openNow()?.visits ?? []) : [];
-        result = {
-          kind: "saved",
-          answer,
-          visit: visits.find((v) => same(v.id, answer.visitId)),
-          another: visits.some((v) => same(v.customerId, answer.customerId) && !same(v.id, answer.visitId)),
-        };
+        const visits = (await readAgain(queryClient, openKey)) ? queryClient.getQueryData<OpenVisits>(openKey)?.visits : undefined;
+        result = { kind: "saved", answer, visit: visits?.find((v) => same(v.id, answer.visitId)) };
       } catch (error) {
         if (!isSessionEnded(error)) result = await refusalOf(error);
       } finally {
@@ -209,5 +211,5 @@ export function useStartVisit(storeId: string) {
     return result;
   };
 
-  return { start, busy, readOpen, openNow };
+  return { start, busy };
 }

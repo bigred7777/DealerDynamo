@@ -11,8 +11,8 @@ import { LogWalkInDialog } from "./LogWalkInDialog";
 import { useAccessCheck, useOpenVisits } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import type { ChosenCustomer } from "./WalkInCustomer";
-import { openVisitOf } from "./walkInRules";
-import { useWalkInTries } from "./walkInTries";
+import { useTickingNow } from "./useTickingNow";
+import { visitThatStops } from "./walkInRules";
 
 const words = showroomWords.fromCustomer;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -20,7 +20,7 @@ const heading = () => document.querySelector<HTMLElement>("main h1[tabindex]");
 const controlIn = (holder: HTMLElement | null) => holder?.querySelector<HTMLElement>("a, button") ?? null;
 
 interface ControlProps {
-  storeId: string;
+  store: MeRooftop;
   customerId: string;
   /** When the list on screen was read, if the visit was logged since and the list could not be read again: it is here all the same. */
   loggedSince: number | undefined;
@@ -30,9 +30,11 @@ interface ControlProps {
 }
 
 /** The button, or the link when the customer is in the showroom. Rendered only for people who may log a visit there, so it alone reads. */
-function Control({ storeId, customerId, loggedSince, holder, onLog, onFollow }: ControlProps) {
-  const open = useOpenVisits(storeId, useAccessCheck(), false);
-  const here = openVisitOf(open.data, customerId) !== undefined || (loggedSince !== undefined && open.dataUpdatedAt <= loggedSince);
+function Control({ store, customerId, loggedSince, holder, onLog, onFollow }: ControlProps) {
+  const now = useTickingNow(useCrmArea().now);
+  const open = useOpenVisits(store.rooftopId, useAccessCheck(), false);
+  // One left open on an earlier day does not count: they came back, and that is a new visit.
+  const here = visitThatStops(open.data, customerId, store.timeZone, now) !== undefined || (loggedSince !== undefined && open.dataUpdatedAt <= loggedSince);
 
   // The button and the link are two elements: when one takes the other's place, or both go with the right, focus must not be lost.
   const focused = useRef(false);
@@ -88,10 +90,10 @@ export interface CustomerVisitActionProps {
 /**
  * "Log a showroom visit" among a customer page's or lead page's actions (CRM showroom design 5.5), for people with `lead.read` and
  * `lead.write` at `store` (without `lead.read` the dialog's own reads are refused); nobody else sees it, and nothing is read for them. When
- * the customer is in that store's showroom it is a link to the Showroom page, which it opens at that store. Until the open visits answer,
- * and when they cannot be read, the visit can still be logged: the dialog reads them itself before it sends anything.
+ * the customer has been in that store's showroom since earlier today it is a link to the Showroom page, which it opens at that store. Until the open visits answer,
+ * and when they cannot be read, the visit can still be logged: the server refuses a second one, and the dialog says who has the customer.
  *
- * The dialog and the unclear tries are held here, in the page's header, so neither a re-read, nor the control changing, nor a lost right
+ * The dialog is held here, in the page's header, so neither a re-read, nor the control changing, nor a lost right
  * closes it. Another store does (the customer page's selector).
  */
 export function CustomerVisitAction({ store, customer }: CustomerVisitActionProps) {
@@ -103,7 +105,6 @@ export function CustomerVisitAction({ store, customer }: CustomerVisitActionProp
   const [loggingAt, setLoggingAt] = useState<MeRooftop | undefined>(undefined);
   if (loggingAt !== undefined && store !== undefined && !same(loggingAt.rooftopId, store.rooftopId)) setLoggingAt(undefined);
   const storeId = (store ?? loggingAt)?.rooftopId ?? "";
-  const tries = useWalkInTries(storeId);
   const [logged, setLogged] = useState<{ storeId: string; readAt: number } | undefined>(undefined);
 
   /** Selects the visit's store, since the Showroom page shows the selected one. */
@@ -116,7 +117,7 @@ export function CustomerVisitAction({ store, customer }: CustomerVisitActionProp
       {store !== undefined && area.can("lead.read", storeId) && area.can("lead.write", storeId) && (
         <Control
           key={storeId.toLowerCase()}
-          storeId={storeId}
+          store={store}
           customerId={customer.id}
           loggedSince={logged?.storeId === storeId ? logged.readAt : undefined}
           holder={holder}
@@ -130,7 +131,6 @@ export function CustomerVisitAction({ store, customer }: CustomerVisitActionProp
         <LogWalkInDialog
           store={loggingAt}
           customer={customer}
-          tries={tries}
           onLogged={() => {
             setLogged({ storeId, readAt: queryClient.getQueryState(crmKeys.openVisits(storeId))?.dataUpdatedAt ?? 0 });
           }}

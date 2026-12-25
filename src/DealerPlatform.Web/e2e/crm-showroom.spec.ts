@@ -294,7 +294,7 @@ test("a customer who is in the showroom is not logged again, and with nobody ava
   await morganPage.keyboard.press("Enter");
   await dialog(morganPage).getByRole("button", { name: new RegExp(`^${customer.name}`) }).click();
   await expect(dialog(morganPage).getByRole("button", { name: "Choose another customer" })).toBeFocused();
-  await expect(dialog(morganPage).getByText(new RegExp(`${customer.name} is already in the showroom with ${avery.name} since `))).toBeVisible();
+  await expect(dialog(morganPage).getByText(new RegExp(`${avery.name} has been with this customer since `))).toBeVisible();
   await expect(dialog(morganPage).getByRole("button", { name: "Log walk-in" })).toHaveCount(0);
   expect(morganPage.url()).toMatch(/\/crm\/showroom$/);
   await expectAccessibleAtBothWidths(morganPage, "the walk-in dialog for somebody who is here already");

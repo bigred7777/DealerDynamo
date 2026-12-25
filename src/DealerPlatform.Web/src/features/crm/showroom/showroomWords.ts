@@ -4,6 +4,8 @@ const count = (n: number, unit: string) => `${String(n)} ${unit}${n === 1 ? "" :
 /** The answer to a save whose dialog went (another store or page was opened meanwhile): it names its store. */
 const elsewhere = (store: string, what: string) => `${store}: ${what}`;
 
+const startWithCapital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 /**
  * The Showroom page's words (CRM showroom design 5.2), in the dealer's voice: "store", never "rooftop"; no em dashes; dates come from
  * `crmTime.ts`. The queue's names are the store's own people; a customer's name comes in only from the row it is shown on.
@@ -148,10 +150,7 @@ export const showroomWords = {
     phone: "Phone",
     email: "Email",
     matched: "If this person is already a customer (same email, or same phone and last name), the visit is logged for them.",
-    already: (name: string, person: string | undefined, since: string) => `${name} is already in the showroom${person === undefined ? "" : ` with ${person}`} since ${since}.`,
-    show: "Show the visit",
     sameName: (name: string) => `Someone named ${name} is in the showroom already. Check before you log this walk-in.`,
-    checkedNewest: "Only the 200 most recent open visits were checked.",
     // 2. Why they are here.
     why: "Why they are here",
     hint: (name: string, time: string, person: string | undefined) => `${name} has an appointment today at ${time}${person === undefined ? "" : ` with ${person}`}.`,
@@ -174,16 +173,42 @@ export const showroomWords = {
     loggedFor: (salesperson: string) => `Walk-in logged for ${salesperson}.`,
     existing: "An existing customer was used.",
     existingNamed: (name: string) => `An existing customer was used: ${name}.`,
-    twoVisits: "They already had an open visit: end one of the two.",
+    endedEarlier: (day: string | undefined) => `Their ${day === undefined ? "earlier visit" : `visit of ${day}`} was still open and has been ended.`,
     notLogged: "The walk-in was not logged.",
+    tryOnceMore: "Try again.",
     unclear: "We could not tell whether the walk-in was logged.",
-    earlierUnclear: "We could not tell whether an earlier walk-in was logged.",
-    unclearNotThere: "The list was read again and does not show this walk-in.",
+    /** While what is on screen is what was sent: the same retry key goes with it. */
+    unclearAgain: "The list was read again. You can press Log walk-in again: the visit is not logged twice.",
     unclearNotRead: "We could not read the list again. Check your connection before you try again.",
-    maybe: (n: number) => (n === 1 ? "It may be this visit:" : "It may be one of these visits:"),
-    maybeVisit: (name: string, person: string | undefined, since: string) => `${name}${person === undefined ? "" : `, with ${person}`}, since ${since}`,
-    notThem: "This is not the same person",
-    sameNameApart: "This is a different person with the same name",
+    elsewhere,
+  },
+  /** The customer is in the showroom today, so the walk-in is not logged a second time (CRM return visits design 5.1). */
+  alreadyHere: {
+    /** A salesperson whose name cannot be read, where a sentence needs one. */
+    theirSalesperson: "their salesperson",
+    with: (name: string, since: string) => `${startWithCapital(name)} has been with this customer since ${since}.`,
+    withNobody: (since: string) => `This customer has an open visit since ${since}.`,
+    withMe: (since: string) => `You have been with this customer since ${since}.`,
+    matched: (customer: string) => `They are already a customer: ${customer}.`,
+    ended: "The visit has ended. You can log the walk-in now.",
+    tell: (name: string) => `Tell ${name} the customer is waiting`,
+    told: (name: string, time: string) => `${startWithCapital(name)} was told at ${time}.`,
+    toldByAnother: (name: string) => `${startWithCapital(name)} was already told in the last minute.`,
+    opensAt: (time: string) => `You can hand the customer to the next person up at ${time}.`,
+    next: "Hand to the next person up",
+    nobodyElse: "Nobody else is available to take the customer.",
+    me: "Take this customer myself",
+    show: "Show the visit",
+    // How it went.
+    handedOver: (customer: string, name: string) => `${customer}'s visit is now with ${name}.`,
+    notHandedOver: "The visit was not handed over.",
+    notTold: (name: string) => `${startWithCapital(name)} was not told.`,
+    unclearHandOver: "We could not tell whether the visit was handed over.",
+    unclearTold: (name: string) => `We could not tell whether ${name} was told.`,
+    changed: "The visit changed.",
+    readAgain: "The list was read again. Check who has the customer before you try again.",
+    notRead: "We could not read the list again. Check your connection before you try again.",
+    cannotTake: "You cannot take customers at this store.",
     elsewhere,
   },
 } as const;
