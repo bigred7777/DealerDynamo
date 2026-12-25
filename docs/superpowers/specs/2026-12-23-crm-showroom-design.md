@@ -419,8 +419,9 @@ What stays is in 12.4 to 12.7. Where the build differs from sections 3 to 9, or 
 - It is raised once for each visit, not once in 60 seconds. After a reconnect it is closed when a complete list of open visits no longer
   holds its visit, or the store is no longer the person's.
 - Its link selects the visit's store.
-- At most three toasts show, and a new one takes the place of the oldest that goes by itself. Beside three that stay there is one more place,
-  for one ordinary toast, so that a problem is always seen; the next ordinary one replaces it. One that stays gives way only to a fourth that
+- Three toasts show as a rule, four at most, and a new one takes the place of the oldest that goes by itself. Beside three that stay there is
+  one more place, for one ordinary toast, so that a problem is seen; the next ordinary one replaces it (two ordinary toasts raised in the same
+  instant beside three that stay: the first is neither shown nor announced, see 12.7). One that stays gives way only to a fourth that
   stays.
 - **Following its link closes an open dialog**, and what was typed there is lost: the person chose to go to the customer who waits.
 
@@ -472,7 +473,7 @@ The daily work design (its 12.3 and 12.4) says the quiet-hours branch of its end
 - A run across midnight or a month's end. An end-to-end run with an overnight visit.
 - Announcements by a screen reader; browsers other than Chromium; Windows and macOS; phones.
 - A visible scroll bar (the test browser hides it), larger text, and a toast with a long message beside a dialog.
-- A window narrower than 1024 px in use: two or three toasts can cover the save button of a short dialog until somebody scrolls.
+- A window narrower than 1024 px in use: two to four toasts can cover the save button of a short dialog until somebody scrolls.
 - More than one API instance: the web does not rely on their clocks agreeing, by unit tests only.
 - The plan of the check for a person's open visit, seen only for a query of the same shape.
 - A busy store: how many reads a Saturday's visit events cause with many pages open.
@@ -558,3 +559,12 @@ The page's rules lean on two things the server does and no web test pins: a visi
   no test failing, each behind another that does the same. States without an accessibility check are in 12.3.
 - **Not verified:** the unit test `A_typed_name_of_someone_here_is_said_and_does_not_block` failed once, on 24 Dec 2026, while the page was still
   loading. It has passed in every run since, and the cause was not found. Four toasts at once were seen by unit tests only, not in a browser.
+- **Toasts:** a "You're up" that ends and another that starts in the same instant closes the oldest though there was room (older than this
+  work). A problem and another ordinary toast raised in the same instant beside three that stay: the problem is neither shown nor announced.
+- **"You're up" for an ended visit:** a start event delivered again more than a minute after its visit ended raises the toast once more; it is
+  closed at the next complete read of the open visits.
+- **The earlier screens' "read again":** while the record is read again (up to three tries) the dialog is busy, says nothing and cannot be
+  closed; on a gateway that hangs this is long.
+- **"Show the visit"** in the walk-in dialog is not tied to its notice for a screen reader (`aria-describedby`).
+- **The fixes themselves were reviewed once more** on 25 Dec 2026 (the whole fix range, by reproduction of the two Important findings and the
+  toast rule): nothing Critical or Important; the five lines above are what it found.
