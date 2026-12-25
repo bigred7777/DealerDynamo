@@ -160,6 +160,10 @@ followed, without any change of the server's behaviour:
   earlier salesperson names the store for a person with more than one; lead and reply notes do not repeat when the clock was set back; two
   unreliable unit tests (9.3), one missing test and one missing end-to-end case; and the documents, this section included.
 
+**These fixes were themselves reviewed once more** on 25 Dec 2026. Nothing Critical or Important was found, and one small follow-up came of it: the
+button that confirms ignores a click that is part of a double click, whose first click opened the dialog; and a press on another row, which no
+person can make behind the dialog, opens a dialog of its own. The rest of what it found is recorded in 9.4 and 9.5.
+
 ### 9.1 Server (section 4)
 
 - **The order in a walk-in's transaction:** the store's queue lock; the retry key; the checks of the ids named; the customer; the opportunity; the open
@@ -221,7 +225,8 @@ type check, lint, 5,205 unit tests, build. End to end at 16e0d4a: the whole set 
 
 After the final review's fixes, which changed the web application, its tests and one comment in the server's code, the web and end-to-end checks ran
 again, and no server test: at 75f0126 the solution's build with 0 warnings, API types up to date, type check, lint, 5,236 unit tests and the web
-build; end to end the whole set 75 passed and the production-build project 7 passed.
+build; end to end the whole set 75 passed and the production-build project 7 passed. After the follow-up, at 401c0a5: API types up to date, type
+check, lint, 5,242 unit tests and the web build, and the showroom's end-to-end file alone (its 16 tests and the sign-in before them passed).
 
 Two older unit tests had failed now and then: `At_the_store_s_midnight_the_check_is_for_the_new_day` timed out in two part runs, and
 `Losing_the_store_on_Leads_moves_focus_to_the_heading_when_it_had_been_in_what_went` failed once. The probable causes are in the tests: the first
@@ -250,7 +255,9 @@ says when it will work. **A write that is never answered**: unit tests only.
 - The day rule on a day the clocks change, and for an open visit dated in the future; and a handover at the same moment as a walk-in that picks the
   same next person. No test covers them; by reading they are right.
 - Whether the two unit tests of 9.3 failed for the causes given there.
-- A connection that really hangs, and rows that move under a real pointer.
+- A connection that really hangs, and rows that move or a double click under a real pointer.
+- The browser's own time limit: every test in the repository puts a stand-in for `AbortSignal.timeout`, so none runs the real one through `fetch`. The
+  second review did so once, in a test that was not kept, and it worked.
 - Two walk-ins or handovers at the same instant from two browsers; the server tests do overlap them.
 - A store with no time zone, or a store's midnight, in a browser.
 - A screen reader; browsers other than Chromium; more than one API instance.
@@ -281,6 +288,12 @@ says when it will work. **A write that is never answered**: unit tests only.
 - **The stop before anything is sent goes by the browser's clock.** On a device whose clock is a day behind, it stops a return that the server would
   log. End the open visit, or take it.
 - **A handover's push that comes late** makes the page forget that the present salesperson was told, so the two minutes start again.
+- **"Next up" in the dialog that asks is outside its live region.** When somebody else becomes next up while it is open, the words change but a screen
+  reader does not announce it. They are read with the button that confirms.
+- **While the read of the antiforgery token itself hangs**, each save still lets go of the store after its 30 seconds, but the next one waits for the same
+  read and ends the same way. It can happen to the first save of a session on a dead connection.
+- **On a narrow screen the walk-in dialog's buttons can still move up** at the two-minute mark: the sentence with the time takes two lines there, and "Next
+  up" takes one. The page is made for laptop widths, where both take one.
 - **The same retry key sent at two stores twice within one request's time** ends in a 500. Sent again, it gets its answer.
 - **A handover that moves the opportunity to another owner sends no event for that.** Screens read it again because of the handover's own event.
 - **Handovers have no limit** like the call's minute: somebody with `lead.write` can hand a visit to and fro, with a note and two pushes each time.
@@ -296,6 +309,7 @@ says when it will work. **A write that is never answered**: unit tests only.
 - **A handover sent twice** answers 409 `conflict` the second time, and the page reads the list again.
 - A reason or salesperson the greeter chose by hand stays when they choose another customer, as before.
 - The read that locks a customer's open visits has no test of its plan. It names dealership, store and customer.
+- `noemail@dealer.com` remains in `tests/DealerPlatform.Crm.Tests/Contacts/CustomerMatcherTests.cs` from earlier work, to be replaced in a later change.
 
 ### 9.6 For the owner
 
