@@ -60,7 +60,7 @@ All inside the existing walk-in transaction, after the store's queue lock and th
 - The older visit is ended in the same transaction: `DepartedAt` is the moment of the new arrival, `Outcome` is the fixed text
   "Ended when the customer came back." (nobody chose an outcome, and the text says so).
 - Its salesperson's queue status is put right as an ordinary end of visit does.
-- The new visit is then recorded as usual, as a be-back, and takes the next turn in the queue as usual.
+- The new visit is then recorded as usual, with the up type the greeter chose, and takes the next turn in the queue as usual.
 - The answer carries `endedEarlierVisitId` so that the page can say what happened.
 - A store with no time zone cannot tell the day: treated as today (4.3), the safe side.
 
@@ -114,7 +114,8 @@ The walk-in saves as usual. The toast adds: "Their visit of 23 Dec 2026 was stil
 Each visit's menu gains "Hand to the next person up" for a manager, and "Take this customer myself" for a salesperson who may.
 
 ### 5.4 Retries
-The dialog makes one key when it opens and sends it with every try. An unclear answer followed by a second press can no longer make a
+The dialog makes one key when it opens and sends it with every try for the same person; it makes a new key whenever the person changes
+(another chosen customer, or any typed field of the person), so that a second person can never be answered with the first one's visit. An unclear answer followed by a second press can no longer make a
 second visit, so the question "This is not the same person" and its tick are removed for chosen customers and for typed people who match
 by phone or email. What is deleted: `walkInTries.ts`, most of `walkInRules.ts`, their plumbing in `LogWalkInDialog.tsx` and their tests.
 What stays: the warning for a person typed as new whose name matches someone already here (the server cannot know they are the same).
