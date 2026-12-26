@@ -45,6 +45,8 @@ export class ApiError extends Error {
   readonly notBefore?: string;
   /** A send refused by the customer's consent: the consent rule's reason slug (the `reason` member, for example `sms-no-optin`). */
   readonly consentReason?: string;
+  /** The customer's open visit that refused a walk-in (409 `customer-already-in-showroom`): ids and its arrival only. */
+  readonly openVisit?: OpenVisitRef;
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -60,7 +62,17 @@ export class ApiError extends Error {
     if (details.webhookHosts !== undefined) this.webhookHosts = details.webhookHosts;
     if (details.notBefore !== undefined) this.notBefore = details.notBefore;
     if (details.consentReason !== undefined) this.consentReason = details.consentReason;
+    if (details.openVisit !== undefined) this.openVisit = details.openVisit;
   }
+}
+
+/** The visit a customer is in the showroom for. */
+export interface OpenVisitRef {
+  visitId: string;
+  /** ISO 8601, UTC. */
+  arrivedAt: string;
+  /** Null: the visit has no salesperson. */
+  salespersonId: string | null;
 }
 
 /** One webhook a refusal names, by host only. */
@@ -81,6 +93,7 @@ export interface ApiErrorDetails {
   webhookHosts?: readonly WebhookHost[] | undefined;
   notBefore?: string | undefined;
   consentReason?: string | undefined;
+  openVisit?: OpenVisitRef | undefined;
 }
 
 /**
@@ -136,7 +149,17 @@ export function toApiError(response: Response, body: unknown): ApiError {
     webhookHosts: webhookHostsOf(problem["webhookHosts"]),
     notBefore: instantOf(problem["notBefore"]),
     consentReason: slugOf(problem["reason"]),
+    openVisit: type === problemType("customer-already-in-showroom") ? openVisitOf(problem) : undefined,
   });
+}
+
+/** The visit named by a `customer-already-in-showroom` refusal; undefined unless each of its members has its shape. */
+function openVisitOf(problem: Record<string, unknown>): OpenVisitRef | undefined {
+  const uuid = (value: unknown) => (typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : undefined);
+  const visitId = uuid(problem["visitId"]);
+  const arrivedAt = instantOf(problem["arrivedAt"]);
+  const salespersonId = problem["salespersonId"] === null ? null : uuid(problem["salespersonId"]);
+  return visitId === undefined || arrivedAt === undefined || salespersonId === undefined ? undefined : { visitId, arrivedAt, salespersonId };
 }
 
 /** An ISO 8601 instant the server wrote (`notBefore`), else undefined. */

@@ -1620,6 +1620,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/showroom/visits/{id}/call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["callShowroomVisitSalesperson"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/showroom/visits/{id}/handover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handOverShowroomVisit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/showroom/{rooftop}/board": {
         parameters: {
             query?: never;
@@ -3698,12 +3730,25 @@ export interface components {
             enumValues: null | string[];
             rowVersion: null | string;
         };
+        ShowroomCallResponse: {
+            called: boolean;
+        };
         ShowroomDepartRequest: {
             outcome?: null | string;
         };
         ShowroomDepartResponse: {
             /** Format: uuid */
             visitId: string;
+        };
+        ShowroomHandOverRequest: {
+            /** @enum {null|string} */
+            to?: "next" | "me" | null;
+            /** Format: uuid */
+            expectedSalespersonId?: null | string;
+        };
+        ShowroomHandOverResponse: {
+            /** Format: uuid */
+            salespersonId: string;
         };
         ShowroomMoveRequest: {
             /** Format: uuid */
@@ -3734,6 +3779,8 @@ export interface components {
             salespersonId?: null | string;
             /** Format: uuid */
             opportunityId?: null | string;
+            /** Format: uuid */
+            clientKey?: null | string;
         };
         ShowroomStartVisitResponse: {
             /** Format: uuid */
@@ -3745,6 +3792,9 @@ export interface components {
             /** Format: uuid */
             salespersonId: string;
             customerCreated: boolean;
+            replayed: boolean;
+            /** Format: uuid */
+            endedEarlierVisitId: null | string;
         };
         SourceStats: {
             /** Format: uuid */
@@ -12053,7 +12103,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available). */
+            /** @description No salesperson was named and nobody in the up queue is available and able to take customers (problem type no-salesperson-available); or the customer has an open visit at the store from today, or from any day when the store has no time zone (problem type customer-already-in-showroom, with that visit's visitId, arrivedAt and salespersonId); or clientKey belongs to another store's or another customer's visit, or to a deleted one (problem type conflict). Nothing was logged. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12137,6 +12187,168 @@ export interface operations {
                 };
             };
             /** @description The visit has already ended (problem type visit-already-ended). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    callShowroomVisitSalesperson: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShowroomCallResponse"];
+                };
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The visit has already ended (problem type visit-already-ended). Nothing was sent. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    handOverShowroomVisit: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShowroomHandOverRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShowroomHandOverResponse"];
+                };
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors): to is neither next nor me; or it is me and the caller cannot take customers at the store any more (errors.to: You cannot take customers at this store.). Or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nobody else in the up queue is available and able to take customers (problem type no-salesperson-available); or the visit has ended, or its salesperson is not expectedSalespersonId (problem type conflict). Nothing changed. */
             409: {
                 headers: {
                     [name: string]: unknown;

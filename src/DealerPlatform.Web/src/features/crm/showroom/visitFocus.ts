@@ -1,29 +1,26 @@
 import { useLayoutEffect, useRef, type FocusEvent, type RefObject } from "react";
 
-/** Where a control of a visit list is: its row (`data-row`, the visit's id), that row's place, and which control (`data-control`). */
+/** Where a control of a visit list is: its row (`data-row`, the visit's id), and which control (`data-control`). */
 export interface VisitPlace {
-  row: { id: string; index: number } | undefined;
+  row: string | undefined;
   control: string | undefined;
 }
 
-const rowsIn = (part: HTMLElement) => [...part.querySelectorAll<HTMLElement>("[data-row]")];
-
-export function placeIn(part: HTMLElement, element: Element): VisitPlace {
-  const row = element.closest<HTMLElement>("[data-row]");
-  const id = row?.dataset["row"];
+export function placeIn(element: Element): VisitPlace {
   return {
-    row: row === null || id === undefined ? undefined : { id, index: rowsIn(part).indexOf(row) },
+    row: element.closest<HTMLElement>("[data-row]")?.dataset["row"],
     control: element.closest<HTMLElement>("[data-control]")?.dataset["control"],
   };
 }
 
-/** The same visit's same control; else that of the row now in its place (or the last one); else the part's heading. */
+/**
+ * The same visit's same control; else its End visit (a handover's buttons go when the visit is one's own); else the part's heading. Never a
+ * button of another visit: whoever presses again means the visit they were at.
+ */
 export function visitTarget(part: HTMLElement, { row, control }: VisitPlace): HTMLElement | null {
-  const heading = part.querySelector<HTMLElement>("h2");
-  if (row === undefined || control === undefined) return heading;
-  const rows = rowsIn(part);
-  const inRow = (element: HTMLElement | undefined) => element?.querySelector<HTMLElement>(`[data-control="${control}"]`) ?? null;
-  return inRow(rows.find((r) => r.dataset["row"] === row.id)) ?? inRow(rows[row.index] ?? rows.at(-1)) ?? heading;
+  const mine = row === undefined || control === undefined ? undefined : [...part.querySelectorAll<HTMLElement>("[data-row]")].find((r) => r.dataset["row"] === row);
+  const find = (wanted: string | undefined) => mine?.querySelector<HTMLElement>(`[data-control="${wanted ?? ""}"]`);
+  return find(control) ?? find("end") ?? part.querySelector<HTMLElement>("h2");
 }
 
 /**
@@ -37,7 +34,7 @@ export function useKeepFocus(part: RefObject<HTMLElement | null>) {
     if (section === null || focused.current === undefined) return;
     const active = document.activeElement;
     if (active !== null && section.contains(active)) {
-      focused.current = placeIn(section, active);
+      focused.current = placeIn(active);
       return;
     }
     if (active !== null && active !== document.body) return;
@@ -45,7 +42,7 @@ export function useKeepFocus(part: RefObject<HTMLElement | null>) {
   });
   return {
     onFocus: (event: FocusEvent<HTMLElement>) => {
-      focused.current = placeIn(event.currentTarget, event.target);
+      focused.current = placeIn(event.target);
     },
     onBlur: (event: FocusEvent<HTMLElement>) => {
       // The window losing focus blurs the control too, but it stays the page's active element.

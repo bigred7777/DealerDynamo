@@ -7,7 +7,7 @@ import { fakeRealtime } from "../../../test/fakeRealtime";
 import { ReadMeAgain } from "../../../test/ReadMeAgain";
 import { renderCrmArea } from "../../../test/crmArea";
 import { maxOpenVisits, queueOf, showroomPeople as p, visitOf, type BoardVisit } from "../../../test/fixtures/crmShowroom";
-import { comeBack, failure, floorShown, gets, here, hereHeading, left, meReads, noAxeViolations, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
+import { comeBack, failure, floorShown, gets, heldLimits, here, hereHeading, left, meReads, noAxeViolations, openFloor, paths, returnToWindow, storeId, visitors, writes } from "../../../test/crmShowroomPage";
 import { appSettled } from "../../../test/settled";
 
 /** The End visit dialog (CRM showroom design 5.4): what it asks, each way a save can end, and a visit that ends under it. */
@@ -170,9 +170,9 @@ describe("End visit", () => {
     expect(outcome()).toHaveAttribute("readonly");
     await onlyClose();
     await u.click(press("Close"));
-    // The row went: the next one's button.
+    // The row went, and the next one is another customer's: the heading.
     await waitFor(() => {
-      expect(opener("Taylor Mock")).toHaveFocus();
+      expect(hereHeading()).toHaveFocus();
     });
     expect(visitors(here())).toEqual(["Taylor Mock"]);
     expect(visitors(left())).toEqual(["Jordan Sample"]);
@@ -293,6 +293,25 @@ describe("End visit", () => {
   });
   /** The rows of "Left on" while the dialog hides the page from the accessibility tree. */
   const visitorsBehind = () => [...document.querySelectorAll("[data-row] h3")].map((h) => h.textContent);
+
+  // Final review B, I2.
+  it("An_end_that_is_never_answered_lets_go_after_its_time_limit_and_can_be_sent_again", async () => {
+    const limits = heldLimits();
+    const app = await openDialog();
+    app.crm.hold("POST", paths.end(jordan));
+    await user().click(press("Sold"));
+    await user().click(press("End visit"));
+    await waitFor(() => {
+      expect(writes(app)).toHaveLength(1);
+    });
+    limits.pass();
+    expect(await within(dialog()).findByText(unclear)).toBeInTheDocument();
+    await user().click(press("End visit"));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(writes(app)).toHaveLength(2);
+  });
 
   it("Offline_it_does_not_claim_the_list_was_read_again", async () => {
     const u = user();

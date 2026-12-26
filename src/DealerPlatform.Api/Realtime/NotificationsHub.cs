@@ -9,7 +9,8 @@ namespace DealerPlatform.Api.Realtime;
 /// <summary>
 /// Real-time notifications for signed-in tenant users, at <c>/hubs/notifications</c> (WebSockets only). Clients call nothing; the
 /// server sends <c>notify(type, payload)</c> to the tenant group and <c>assigned(type, payload)</c> to the user group of the person the
-/// event is for (the Workers process sends through the Redis backplane), and the API sends <c>chat(type, payload)</c> (chat plan Task 5,
+/// event is for, and <c>handedOver(type, payload)</c> to that of a visit's earlier salesperson (the Workers process sends through the Redis
+/// backplane), and the API sends <c>chat(type, payload)</c> (chat plan Task 5,
 /// <see cref="ChatNudges"/>): <c>message</c> <c>{ threadId, seq }</c> to the two members' user groups or to the support group,
 /// <c>presence</c> <c>{ userId }</c> to the tenant group. Identifiers only.
 /// <para>
@@ -42,8 +43,14 @@ public sealed partial class NotificationsHub(
     /// <summary>The client method the server invokes: <c>notify(type, payload)</c>.</summary>
     public const string NotifyMethod = "notify";
 
-    /// <summary>The client method for the personal copy to the person an event is for (a lead's assignee, a started visit's salesperson): <c>assigned(type, payload)</c>, sent to <c>u:{userId}</c> (ruling R15).</summary>
+    /// <summary>The client method for the personal copy to the person an event is for (a lead's assignee, the salesperson of a visit that was started, called for or handed to them): <c>assigned(type, payload)</c>, sent to <c>u:{userId}</c> (ruling R15).</summary>
     public const string AssignedMethod = "assigned";
+
+    /// <summary>
+    /// The client method that tells the earlier salesperson of a showroom visit that it was handed over: <c>handedOver(type, payload)</c>, sent to
+    /// <c>u:{userId}</c>; the payload is <c>{ visitId, rooftopId, toUserId }</c>.
+    /// </summary>
+    public const string HandedOverMethod = "handedOver";
 
     public static string TenantGroup(Guid tenantId) => $"t:{tenantId:D}";
 

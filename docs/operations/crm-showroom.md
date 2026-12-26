@@ -61,7 +61,8 @@ queue says "Nobody is in the up queue."
 - "Leave the queue" takes you out. If you join again, you start at the bottom.
 
 **How places change.** Whoever is given a customer becomes "With a customer" and goes to the bottom, also when they were named and it was
-not their turn. When their visit is ended they are Available again and keep the place they have then. Three things to know:
+not their turn. Only somebody who takes a colleague's customer themselves keeps their place. When their visit is ended, or somebody else gets
+it, they are Available again and keep the place they have then. Three things to know:
 
 - Someone who is Away can still be named for a customer. They then read "With a customer", and are Available when the visit ends.
 - If you step away while a customer is with you, you stay Away when the visit ends. Press "I'm back".
@@ -122,24 +123,56 @@ opportunity.
 | "Enter a first or last name." | A new customer needs a name. | Type one of the two. |
 | "Nobody is available. A walk-in needs a named salesperson." | Nobody in the queue is Available. A customer is never logged with nobody. | Choose who takes them under "Who is with the customer". |
 | "This person can no longer take customers here. Choose someone else." | Their role or account changed a moment ago. | Choose another person. |
-| "Jordan Sample is already in the showroom with Riley Example since 2:10 PM." | This customer has a visit that was not ended. | "Show the visit" takes you to it. If it is an old one, end it first, then log the new one. |
+| "Riley Example has been with this customer since 2:10 PM." | This customer is in the showroom already. | See "The customer is in the showroom already" below. |
 | "This customer is no longer in DealerDynamo. Choose another." | The customer was removed. | Search again, or type a new customer. |
 | "You no longer have access to this." | Your role at this store changed. | Ask your administrator. |
 
 "Someone named Pat Sample is in the showroom already. Check before you log this walk-in." does not stop you: two people can have the same
 name. Look at the list first.
 
-### One customer logged twice
+### The customer is in the showroom already
 
-Two visits for one customer cost a salesperson their place in the queue, so the page tries to prevent it. It cannot always do so:
+Two people can greet the same customer. While a customer has an open visit from today at the store, nobody can log a second one there (once it is
+ended, a customer who returns the same day is logged again as usual): the page
+stops before the walk-in is logged, or when you press "Log walk-in", and says who has them, for example "Riley Example has been with this
+customer since 2:10 PM." It then offers what you may do:
 
-- A customer you **found** by search is checked against the list just before the visit is logged. If they are on it, the page stops you. If
-  the list cannot be read at that moment, or more than 200 visits are open and theirs is an older one, the visit can be logged a second time.
-- A customer you **typed as new** may turn out to be a customer who is in the showroom already. The visit is logged, and the page then says
-  "They already had an open visit: end one of the two."
-- Two people who log the same customer at the same moment can both succeed. So, rarely, can a second try after the connection dropped.
+- **"Tell Riley Example the customer is waiting"** sends that salesperson "You're up" again. The page then says "Riley Example was told at
+  3:05 PM." Within a minute of that nothing more is sent: if somebody else has just told them, it says "Riley Example was already told in the
+  last minute." That they were told does not mean that they saw it (see "You're up").
+- **"Hand to the next person up"** gives the visit to the first person in the queue who is Available, other than the one who has it. The page
+  names them: "Next up: Morgan Example". They go to the bottom of the queue, as with a walk-in. Managers can press it at once. For everybody else
+  the button is in its place but does not work yet, and the page says why: "Tell Riley Example first. Two minutes later you can hand the customer
+  to the next person up." Once they were told it says when: "You can hand the customer to the next person up at 3:07 PM." It works at once when
+  there is nobody to wait for: the visit has no salesperson, or theirs is Away, not in the queue, or cannot take customers here.
+- **"Take this customer myself"** gives the visit to you, without waiting. You become "With a customer" and keep your place in the queue. You have
+  it when you can take customers at the store.
+- **"Show the visit"** takes you to it on the Showroom page. If the visit is your own, this is all there is: "You have been with this customer
+  since 2:10 PM."
 
-So search first, and if you see the same customer twice under "In the showroom now", end one of the two visits and say why in the outcome.
+After a handover the page says "Jordan Sample's visit is now with Morgan Example." The salesperson who had the visit is told, and so is the next
+person up when it goes to them. The customer's history says who was asked to come back, and by whom, and from whom to whom the visit was handed.
+
+If the visit ends while you look at it, the page says "The visit has ended. You can log the walk-in now."
+
+If it ended a moment before you pressed, the page says the same. If somebody else handed it over a moment before you pressed, it says "The visit
+changed." and "The list was read again. Check who has the customer before you try again." Nothing you pressed was done.
+
+### The customer comes back on another day
+
+Log the walk-in as usual: every return is a visit of its own, so the customer has a history of visits. If nobody ended their visit of an
+earlier day, it is ended at that moment, with the outcome "Ended when the customer came back.", and the page adds, for example, "Their visit of
+22 Dec 2026 was still open and has been ended." Its salesperson is free again if that was their only customer. A visit that began before midnight
+is one of an earlier day, also when the store is still open.
+
+At a store with no time zone nobody can tell the day, so any open visit of the customer stops the walk-in. End it first.
+
+### When a customer can still be logged twice
+
+A customer you **typed as new** is recognized by the same email, or by the same phone and last name. Somebody typed with neither, or with
+another number, is a new customer to DealerDynamo and gets a visit of their own. The page then only warns you when the name is that of somebody who
+is here. So search first, and if you see the same customer twice under "In the showroom now", end one of the two visits and say why in the
+outcome.
 
 ---
 
@@ -148,7 +181,7 @@ So search first, and if you see the same customer twice under "In the showroom n
 "Log a showroom visit" is at the top of a customer's page and of a lead's page. It opens the same form with the customer filled in. On a
 customer's page the visit is at the store you chose; on a lead's page it is at the lead's own store.
 
-While the customer is in that store's showroom, the page says "In the showroom now" instead. Press it to go to the Showroom page. From a lead
+While the customer has been in that store's showroom since earlier today, the page says "In the showroom now" instead. Press it to go to the Showroom page. From a lead
 at another of your stores, this also changes your chosen store to that one.
 
 **It is not the same as "Log a visit".** That older button, on the History tab, writes a line in the history and nothing else: the customer is
@@ -159,16 +192,41 @@ is over and was never logged. For a customer who is here now, use "Log a showroo
 
 ## "You're up"
 
-When somebody else logs a walk-in for you, a note appears in the corner of whatever CRM page you have open: "You're up: a customer is waiting
+When somebody else logs a walk-in for you, hands you a visit, or asks you to come back to your customer, a note appears in the corner of whatever CRM page you have open: "You're up: a customer is waiting
 in the showroom." "Open the showroom" takes you to the page, at the store where the customer is.
 
 - It never names the customer. The name is on the Showroom page.
-- It stays while you are on CRM pages, until you press "Close" or "Open the showroom", or the visit is ended. Other notes go by themselves
+- It stays while you are on CRM pages, until you press "Close" or "Open the showroom", or the visit is ended or handed to somebody else. If you are
+  asked again, it comes again. Other notes go by themselves
   after a few seconds.
 - It is gone if you open Chat or Administration, or reload the page. At most three "You're up" show at once: a fourth closes the
   oldest. The Showroom page always shows who is waiting.
-- You get none for a walk-in you logged yourself.
-- It appears only on CRM pages, not in Chat or Administration, and not when DealerDynamo is closed. The greeter should still look for you.
+- You get none for a walk-in you logged yourself or a customer you took yourself.
+- It appears only on CRM pages, not in Chat or Administration, and not when DealerDynamo is closed or your connection is down. It is not sent again
+  later. The greeter should still look for you.
+
+**When your customer is handed to somebody else,** a note says who has them now, for example "Jordan Sample's visit was handed to Morgan
+Example." If you have more than one store, it begins with the store's name. It goes by itself after a few seconds, and it too appears only on CRM pages.
+
+---
+
+## Handing a visit over from the list
+
+You do not need to open "Log a walk-in" to change who has a customer. Under each visit from today in "In the showroom now":
+
+- Managers have "Hand to the next person up".
+- Everybody who can take customers at the store has "Take this customer myself" on a colleague's visit.
+
+The page asks first, because this cannot be undone: a turn in the queue is used, people are told, and the customer's history says so. The
+dialog names the customer and who they are with, for example "Jordan Sample, with Riley Example." For the next person up it also says who that is
+now: "Next up: Morgan Example", "Nobody else is available to take the customer." or "Who is next up cannot be read right now." Press "Hand over" or
+"Take this customer" to do it, or "Cancel".
+
+The salesperson who had the visit is told, and so is the next person up when it goes to them. If the visit gets somebody else while the dialog is
+open, or ended just as you pressed, it says "The visit changed."; if it ends while you look at it, "The visit has ended." Nothing was done then:
+press "Close" and look at the list.
+
+Your own visit, and one from an earlier day, can only be ended.
 
 ---
 
@@ -192,7 +250,7 @@ not saved. A visit that has ended cannot be changed, deleted or opened again.
 ## Visits left open, and earlier days
 
 **A visit nobody ended.** Nothing closes by itself at night. A visit from an earlier day stays at the top of "In the showroom now" with its
-date and "since yesterday" or, for example, "since 17 Dec 2026". Its salesperson stays "With a customer" and is passed over for walk-ins. End
+date and "since yesterday" or, for example, "since 17 Dec 2026". Only when its customer comes back is it ended for you (see above). Its salesperson stays "With a customer" and is passed over for walk-ins. End
 it with an outcome that says what happened. A good habit is to look at this list before closing time.
 
 At most the 200 newest open visits are shown. If there are more, the page says "Only the 200 most recent open visits are shown."
@@ -210,16 +268,17 @@ zone, not your administrator.
 
 ## When the page could not tell, or cannot read names
 
-**"We could not tell whether the walk-in was logged."** (or "... the visit was ended.", "... the queue was changed.") The connection dropped,
-or DealerDynamo failed, before it answered. It may or may not have worked. Nothing is sent again by itself. The page reads the list again
+**"We could not tell whether the walk-in was logged."** (or "... the visit was ended.", "... the visit was handed over.", "... the queue was
+changed.") The connection dropped, DealerDynamo failed before it answered, or there was no answer within 30 seconds. It may or may not have worked. Nothing is sent again by itself. The page reads the list again
 and says whether it could. Look at the list before you try again.
 
-After such a walk-in, the page may show a visit and ask you about it: "It may be this visit:". Look closely.
+After such a walk-in, leave the dialog open and press "Log walk-in" again. The page says so: "The list was read again. You can press Log walk-in
+again: the visit is not logged twice." That is true whether the first try worked or not, as long as you change nothing. If you change something, the page treats it as another walk-in, and says so at once: "Check who is in the
+showroom before you log it again." If the first try had worked and that visit has been ended meanwhile, it says "This walk-in was logged earlier,
+and that visit has since ended. If the customer is here, log a new walk-in." If you close the dialog, look at the list before you start again.
 
-- If that is the customer you were logging, the first try worked: press "Cancel".
-- If it is somebody else, tick "This is not the same person" (or "This is a different person with the same name"), then log your customer.
-
-The page may ask again when you log the next customer, until it is clear what became of the first try.
+"Another change at this store is still being saved." means that something you pressed a moment ago has not been answered yet. The button works
+again as soon as it has, or once the page has given up waiting.
 
 **"The names in the up queue cannot be read right now."** The service that protects names cannot be reached. "Try again in a few minutes." One
 name that cannot be read shows as "Name unavailable". If that lasts, contact DealerDynamo support.
@@ -232,8 +291,8 @@ At each store your administrator gives them the role.
 
 | Role | On the Showroom page |
 |---|---|
-| Salesperson, BDC Agent | See everything on the page, log walk-ins, end visits, and join, leave, step away and come back themselves. |
-| Sales Manager, General Manager | The same, and move people up and down and remove them. |
+| Salesperson, BDC Agent | See everything on the page, log walk-ins, end visits, tell a visit's salesperson, take a customer themselves, and join, leave, step away and come back themselves. |
+| Sales Manager, General Manager | The same, and hand a visit to the next person up at once, and move people up and down and remove them. |
 | Administrator | Everything, at every store. |
 | Service Advisor, Office, F&I Manager, Parts Counter, Technician | No Showroom page. |
 
@@ -243,7 +302,8 @@ At each store your administrator gives them the role.
 
 - A role for greeters who only log walk-ins.
 - Putting someone else in the queue, or marking them away.
-- Changing a visit after it was logged (another salesperson, reason or customer), deleting one, or opening it again.
+- Choosing by name who gets a visit that is handed over: it goes to the next person up, or to you.
+- Changing the reason or the customer of a visit after it was logged, deleting one, or opening it again.
 - Marking today's appointment as showed when you log the walk-in.
 - Showroom figures on the store dashboard: visits, time in the store, results by reason.
 - A display for a showroom screen, and a layout for phones and tablets: the page is made for laptop widths.

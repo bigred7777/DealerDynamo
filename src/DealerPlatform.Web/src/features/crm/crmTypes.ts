@@ -33,6 +33,7 @@ export type BoardVisit = Schemas["BoardVisit"];
 export type OpenVisits = Schemas["OpenVisits"];
 export type StartVisitRequest = Schemas["ShowroomStartVisitRequest"];
 export type StartVisitResponse = Schemas["ShowroomStartVisitResponse"];
+export type HandOverRequest = Schemas["ShowroomHandOverRequest"];
 export type CrmDashboard = Schemas["CrmDashboard"];
 
 /** The 200 answer of a GET path, for the pages that read lists. */

@@ -42,6 +42,47 @@ public class CrmSchemaTests(SqlServerFixture sql)
         Assert.Equal("TenantId,RooftopId,ArrivedAt", row[2]);
     }
 
+    /// <summary>
+    /// CRM return visits Task 1: a walk-in's retry key is used once in a dealership, by a deleted visit too; visits without one are not limited.
+    /// </summary>
+    [Fact]
+    public async Task Showroom_visit_client_key_is_unique_in_a_tenant_when_given()
+    {
+        await using (var admin = await Db.OpenAsync(sql.AdminConnectionString))
+        {
+            var row = Assert.Single(await Db.QueryAsync(admin, """
+                SELECT i.filter_definition, i.is_unique,
+                       (SELECT STRING_AGG(COL_NAME(c.object_id, c.column_id), ',') WITHIN GROUP (ORDER BY c.key_ordinal)
+                        FROM sys.index_columns c WHERE c.object_id = i.object_id AND c.index_id = i.index_id AND c.key_ordinal > 0)
+                FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'crm.ShowroomVisit') AND i.name = N'IX_ShowroomVisit_ClientKey'
+                """));
+            Assert.Equal("([ClientKey] IS NOT NULL)", row[0]);
+            Assert.Equal(true, row[1]);
+            Assert.Equal("TenantId,ClientKey", row[2]);
+        }
+
+        var key = Guid.NewGuid();
+        var (first, firstStore) = await TestData.SeedTenantAsync(sql, "Crm " + Unique());
+        var (second, secondStore) = await TestData.SeedTenantAsync(sql, "Crm " + Unique());
+        await AddAsync(first, firstStore, null, null, key);
+        await AddAsync(second, secondStore, key);
+        var refused = Sql(await Assert.ThrowsAsync<DbUpdateException>(() => AddAsync(first, firstStore, key)));
+        Assert.Equal(2601, refused.Number);
+        Assert.Contains("IX_ShowroomVisit_ClientKey", refused.Message, StringComparison.Ordinal);
+
+        async Task AddAsync(Guid tenant, Guid store, params Guid?[] keys)
+        {
+            var customer = await AddCustomerAsync(tenant);
+            await using var db = As(tenant);
+            foreach (var k in keys)
+                db.Add(new ShowroomVisit
+                {
+                    TenantId = tenant, RooftopId = store, CustomerId = customer, ArrivedAt = DateTime.UtcNow, UpType = UpType.Fresh, ClientKey = k,
+                });
+            await db.SaveChangesAsync();
+        }
+    }
+
     [Fact]
     public async Task Customer_soft_delete_hides_from_queries()
     {

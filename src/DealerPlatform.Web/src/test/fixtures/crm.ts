@@ -222,10 +222,10 @@ export interface FakeCrmServer {
 }
 
 function showroomState(given: Partial<ShowroomState> = {}): ShowroomState {
-  const { people, queues, visits, failing, clock } = structuredClone(given);
+  const { people, queues, visits, keys, calls, failing, clock } = structuredClone(given);
   const byStore = <T,>(values: Record<string, T> = {}) => Object.fromEntries(Object.entries(values).map(([id, value]) => [id.toLowerCase(), value]));
   const made = emptyShowroom();
-  return { queues: byStore(queues), visits: byStore(visits), people: { ...made.people, ...people }, failing: failing ?? [], clock: clock ?? made.clock };
+  return { queues: byStore(queues), visits: byStore(visits), people: { ...made.people, ...people }, keys: byStore(keys), calls: calls ?? [], failing: failing ?? [], clock: clock ?? made.clock };
 }
 
 export function fakeCrmServer(options: FakeCrmOptions = {}): FakeCrmServer {

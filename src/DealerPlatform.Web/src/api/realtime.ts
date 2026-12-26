@@ -47,7 +47,8 @@ export type ChatNudgeType = keyof ChatNudges;
 /**
  * The CRM events the dealership hub sends as `notify(type, payload)` to every user of the dealership and as `assigned(type, payload)`
  * to the person the event names (the lead's new salesperson, the owner of a customer's reply, the salesperson of a showroom visit that
- * started). Every other type is dropped.
+ * started, that they are asked to come back to, or that was handed to them). A visit handed over also goes to its earlier salesperson, as
+ * `handedOver(type, payload)`. Every other type is dropped.
  */
 export const crmNudgeTypes = [
   "crm.lead.created",
@@ -61,17 +62,21 @@ export const crmNudgeTypes = [
   "crm.upqueue.changed",
   "crm.showroom.visit_started",
   "crm.showroom.visit_ended",
+  "crm.showroom.visit_called",
+  "crm.showroom.visit_handed_over",
 ] as const;
 export type CrmNudgeType = (typeof crmNudgeTypes)[number];
 
 /**
- * A CRM nudge as the screens get it: the type, whether it came addressed to this person (`assigned`) or to everyone (`notify`), the
- * store, and the record ids it carries. Ids only, each checked to be a GUID; nothing else of the payload is copied.
+ * A CRM nudge as the screens get it: the type, whether it came addressed to this person (`assigned`, `handedOver`) or to everyone
+ * (`notify`), the store, and the record ids it carries. Ids only, each checked to be a GUID; nothing else of the payload is copied.
  */
 export interface CrmNudge {
   type: CrmNudgeType;
   /** Came through `assigned`: the event names this person (the lead is now theirs, the reply is theirs to answer, the visitor is theirs). */
   personal: boolean;
+  /** Came through `handedOver`: a visit that was this person's is now somebody else's (`toUserId`). */
+  handedAway?: true;
   rooftopId: string;
   leadId?: string;
   customerId?: string;
@@ -81,14 +86,17 @@ export interface CrmNudge {
   visitId?: string;
   /** The salesperson of a showroom visit. */
   salespersonId?: string;
-  /** The person who caused it, when one did (`crm.lead.assigned`, `crm.showroom.visit_started`): a person is not told of their own action as news. */
+  /** Whose a visit that was handed over was (none: nobody's), and whose it is now. */
+  fromUserId?: string;
+  toUserId?: string;
+  /** The person who caused it, when one did (`crm.lead.assigned`, a showroom visit's start, call or handover): a person is not told of their own action as news. */
   actorUserId?: string;
   /** The person the event names (the lead's assignee, the reply's owner): tells two events about one record apart. */
   assignedUserId?: string;
 }
 
 /** The optional ids a CRM nudge may carry, copied only when each is a GUID. */
-const crmIdFields = ["leadId", "customerId", "opportunityId", "appointmentId", "messageId", "visitId", "salespersonId", "actorUserId", "assignedUserId"] as const;
+const crmIdFields = ["leadId", "customerId", "opportunityId", "appointmentId", "messageId", "visitId", "salespersonId", "fromUserId", "toUserId", "actorUserId", "assignedUserId"] as const;
 
 /**
  * `connecting`: started, never connected yet. `connected`. `reconnecting`: the connection was lost, or an attempt failed, and a retry
@@ -140,8 +148,12 @@ export interface Realtime {
   onState(handler: (state: RealtimeState) => void): () => void;
 }
 
-/** The server's client methods: `chat` for chat; `notify` and `assigned` for the CRM (dealership hub). */
-const hubMethods = ["chat", "notify", "assigned"] as const;
+/** The server's client methods for the CRM (dealership hub): to everyone, to the person an event names, to a visit's earlier salesperson. */
+const crmMethods = ["notify", "assigned", "handedOver"] as const;
+type CrmMethod = (typeof crmMethods)[number];
+const isCrmMethod = (method: string): method is CrmMethod => (crmMethods as readonly string[]).includes(method);
+/** All of them: `chat` is for chat. */
+const hubMethods = ["chat", ...crmMethods] as const;
 
 /** The default connection: the SignalR client, loaded on first use so signed-out pages (and tests) never load it. */
 const signalRConnect: ConnectFn = async (url, receive, closed, signal) => {
@@ -229,11 +241,13 @@ const isNudgeType = (value: unknown): value is ChatNudgeType => typeof value ===
 const isCrmNudgeType = (value: unknown): value is CrmNudgeType => typeof value === "string" && (crmNudgeTypes as readonly string[]).includes(value);
 
 /** A CRM nudge checked and copied (the store and the GUID ids only), or undefined when malformed or of a type the screens do not use. */
-function readCrmNudge(type: unknown, payload: unknown, personal: boolean): CrmNudge | undefined {
+function readCrmNudge(method: CrmMethod, type: unknown, payload: unknown): CrmNudge | undefined {
   if (!isCrmNudgeType(type)) return undefined;
+  const handedAway = method === "handedOver";
+  if (handedAway && type !== "crm.showroom.visit_handed_over") return undefined;
   const rooftopId = field(payload, "rooftopId");
   if (!isGuid(rooftopId)) return undefined;
-  const nudge: CrmNudge = { type, personal, rooftopId };
+  const nudge: CrmNudge = { type, personal: method !== "notify", ...(handedAway ? { handedAway } : {}), rooftopId };
   for (const name of crmIdFields) {
     const value = field(payload, name);
     if (isGuid(value)) nudge[name] = value;
@@ -319,10 +333,10 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
     }
   };
 
-  /** `notify` and `assigned` from the dealership hub: CRM nudges. The staff hub never sends them, and none is read from it. */
-  const dispatchCrm = (method: "notify" | "assigned", type: unknown, payload: unknown) => {
+  /** `notify`, `assigned` and `handedOver` from the dealership hub: CRM nudges. The staff hub never sends them, and none is read from it. */
+  const dispatchCrm = (method: CrmMethod, type: unknown, payload: unknown) => {
     if (kind !== "dealer") return;
-    const nudge = readCrmNudge(type, payload, method === "assigned");
+    const nudge = readCrmNudge(method, type, payload);
     if (nudge === undefined) return;
     for (const handler of [...crmHandlers]) {
       try {
@@ -393,7 +407,7 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
     let closedEarly = false;
     const receive = (method: string, args: readonly unknown[]) => {
       if (!current() || taken === undefined || link !== taken) return;
-      if (method !== "chat" && method !== "notify" && method !== "assigned") return;
+      if (method !== "chat" && !isCrmMethod(method)) return;
       if (sessionEnded()) {
         void stop();
         return;

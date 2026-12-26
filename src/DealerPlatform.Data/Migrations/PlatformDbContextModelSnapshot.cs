@@ -3700,6 +3700,9 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<DateTime>("ArrivedAt")
                         .HasColumnType("datetime2(3)");
 
+                    b.Property<Guid?>("ClientKey")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
@@ -3768,6 +3771,10 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "SalespersonId");
 
                     b.HasIndex("TenantId", "RooftopId", "ArrivedAt");
+
+                    b.HasIndex(new[] { "TenantId", "ClientKey" }, "IX_ShowroomVisit_ClientKey")
+                        .IsUnique()
+                        .HasFilter("[ClientKey] IS NOT NULL");
 
                     b.HasIndex(new[] { "TenantId", "RooftopId", "ArrivedAt" }, "IX_ShowroomVisit_Open")
                         .HasFilter("[DepartedAt] IS NULL AND [IsDeleted] = 0");

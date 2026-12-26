@@ -1,6 +1,7 @@
 using System.Globalization;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Reporting;
+using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using Microsoft.EntityFrameworkCore;
@@ -203,11 +204,12 @@ public sealed class ActivityService(PlatformDbContext db, LeadService leads, Tim
         var ordered = rows.OrderByDescending(r => r.At).ThenByDescending(r => r.Id).Take(take + 1).ToList();
         var hasMore = ordered.Count > take;
         var page = ordered.Take(take).ToList();
-        // Who logged or wrote each row: one people-directory read for the page (CRM daily work Task 3).
-        var names = await people.NamesAsync(db, [.. page.Where(r => r.UserId is not null).Select(r => r.UserId!.Value)], ct);
+        // Who logged or wrote each row, and whom a showroom note names: one people-directory read for the page (CRM daily work Task 3).
+        var names = await people.NamesAsync(db,
+            [.. page.Select(r => r.UserId).OfType<Guid>().Concat(page.SelectMany(r => VisitNotes.PeopleIn(r.UserId, r.Outcome, r.Body)))], ct);
         var items = page.Select(r => new TimelineItem(
-            r.Type, r.Id, DateTime.SpecifyKind(r.At, DateTimeKind.Utc), r.ActivityKind?.ToString(), r.Direction?.ToString(), r.Outcome, r.DurationSeconds, r.Body,
-            r.UserId, r.LeadId, r.OpportunityId, r.ConversationId, r.Channel?.ToString(), r.Subject, r.DeliveryStatus?.ToString(),
+            r.Type, r.Id, DateTime.SpecifyKind(r.At, DateTimeKind.Utc), r.ActivityKind?.ToString(), r.Direction?.ToString(), r.Outcome, r.DurationSeconds,
+            VisitNotes.Read(r.UserId, r.Outcome, r.Body, names), r.UserId, r.LeadId, r.OpportunityId, r.ConversationId, r.Channel?.ToString(), r.Subject, r.DeliveryStatus?.ToString(),
             r.UserId is { } u && names.TryGetValue(u, out var name) ? name : null)).ToList();
         return new TimelinePage(items, hasMore ? new TimelineCursor(items[^1].At, items[^1].Id).ToString() : null);
     }

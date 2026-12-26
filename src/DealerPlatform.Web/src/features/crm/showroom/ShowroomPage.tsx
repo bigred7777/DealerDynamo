@@ -6,6 +6,8 @@ import { formatDay, storeDayAndTime, storeToday } from "../crmTime";
 import type { BoardVisit, MeRooftop, UpQueueEntry } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { EndVisitDialog } from "./EndVisitDialog";
+import type { HandOver } from "./handOver";
+import { HandOverDialog } from "./HandOverDialog";
 import { LeftOnDay } from "./LeftOnDay";
 import { LogWalkInDialog } from "./LogWalkInDialog";
 import { OpenVisits } from "./OpenVisits";
@@ -19,7 +21,6 @@ import { UpQueuePanel, type QueueNotice } from "./UpQueuePanel";
 import { useTickingNow } from "./useTickingNow";
 import { visitTarget } from "./visitFocus";
 import { useEndVisit } from "./visitWrites";
-import { useWalkInTries, type WalkInTries } from "./walkInTries";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords;
@@ -53,12 +54,10 @@ interface FloorProps {
   logging: boolean;
   onLoggingDone: () => void;
   logButton: RefObject<HTMLButtonElement | null>;
-  /** The page's unclear tries to log a walk-in here: an answer can come when this floor has gone. */
-  tries: WalkInTries;
 }
 
 /** The floor of one store: made again for another store, so no notice, dialog or change under way carries over. */
-function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorProps) {
+function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
   const storeId = store.rooftopId;
   const { me, storeZone, storeHasZone, showroomDay } = useCrmArea();
   const onRead = useAccessCheck();
@@ -78,7 +77,8 @@ function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorPr
   }, [chosenDay, showroomDay, storeId]);
 
   const ending = useEndVisit(storeId);
-  const [endingVisit, setEndingVisit] = useState<{ visit: BoardVisit; index: number } | undefined>(undefined);
+  const [endingVisit, setEndingVisit] = useState<BoardVisit | undefined>(undefined);
+  const [handing, setHanding] = useState<{ visit: BoardVisit; to: HandOver["to"] } | undefined>(undefined);
   const openRef = useRef<HTMLElement>(null);
   /** An ended visit is listed under the day it began, which need not be the day on screen. */
   const savedWords = (visit: BoardVisit) => {
@@ -113,12 +113,14 @@ function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorPr
       />
       <div className={styles.visits}>
         <OpenVisits
-          storeId={storeId}
+          store={store}
           query={open}
+          queue={queue.data}
           now={now}
           partRef={openRef}
-          onEnd={(visit, index) => {
-            setEndingVisit({ visit, index });
+          onEnd={setEndingVisit}
+          onHand={(visit, to) => {
+            setHanding({ visit, to });
           }}
         />
         <LeftOnDay
@@ -134,11 +136,10 @@ function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorPr
       {logging && (
         <LogWalkInDialog
           store={store}
-          tries={tries}
           onClose={onLoggingDone}
           returnFocusTo={(how) => {
             if (openRef.current === null) return null;
-            if (how.kind === "shown") return visitTarget(openRef.current, { row: { id: how.visitId, index: 0 }, control: "end" });
+            if (how.kind === "shown" || how.kind === "handedOver") return visitTarget(openRef.current, { row: how.visitId, control: "end" });
             // The button goes with the right to log one.
             return (how.kind === "cancelled" ? logButton.current : null) ?? visitTarget(openRef.current, { row: undefined, control: undefined });
           }}
@@ -147,18 +148,34 @@ function Floor({ store, now, logging, onLoggingDone, logButton, tries }: FloorPr
       {endingVisit !== undefined && (
         <EndVisitDialog
           store={store}
-          visit={endingVisit.visit}
+          visit={endingVisit}
           open={open}
           ending={ending}
-          savedWords={savedWords(endingVisit.visit)}
+          savedWords={savedWords(endingVisit)}
           onClose={() => {
             setEndingVisit(undefined);
           }}
           returnFocusTo={(saved) =>
             openRef.current === null
               ? null
-              : visitTarget(openRef.current, saved ? { row: undefined, control: undefined } : { row: { id: endingVisit.visit.id, index: endingVisit.index }, control: "end" })
+              : visitTarget(openRef.current, saved ? { row: undefined, control: undefined } : { row: endingVisit.id, control: "end" })
           }
+        />
+      )}
+      {handing !== undefined && (
+        <HandOverDialog
+          // Another visit or action is another dialog: nothing of this one, nor its save, carries over.
+          key={`${handing.visit.id}:${handing.to}`}
+          store={store}
+          visit={handing.visit}
+          to={handing.to}
+          open={open}
+          queue={queue}
+          onClose={() => {
+            setHanding(undefined);
+          }}
+          // The heading, however it went: never a button that hands over or takes.
+          returnFocusTo={() => (openRef.current === null ? null : visitTarget(openRef.current, { row: undefined, control: undefined }))}
         />
       )}
       {removing !== undefined && (
@@ -190,7 +207,6 @@ export function ShowroomPage() {
   const [loggingAt, setLoggingAt] = useState<string | undefined>(undefined);
   if (loggingAt !== undefined && loggingAt !== key) setLoggingAt(undefined);
   const logButton = useRef<HTMLButtonElement>(null);
-  const tries = useWalkInTries(store.rooftopId);
   return (
     <div className={styles.page}>
       <CrmPageHeader
@@ -220,7 +236,6 @@ export function ShowroomPage() {
           setLoggingAt(undefined);
         }}
         logButton={logButton}
-        tries={tries}
       />
     </div>
   );

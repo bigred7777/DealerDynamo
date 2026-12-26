@@ -92,6 +92,76 @@ public sealed class RealtimeNotificationHandlerTests(PlatformFixture platform)
         Assert.Equal("notify", Assert.Single(sent).Method);
     }
 
+    private const string VisitCalled = "crm.showroom.visit_called";
+    private const string VisitHandedOver = "crm.showroom.visit_handed_over";
+
+    [Fact]
+    public async Task Visit_called_goes_to_the_salesperson_only()
+    {
+        var (tenantId, salesperson) = await PersonAsync();
+        var (visitId, rooftopId, actor) = (Guid.NewGuid(), Guid.NewGuid(), await ColleagueAsync(tenantId));
+
+        var sent = Assert.Single(await HandleAsync(tenantId, VisitCalled, new { visitId, rooftopId, salespersonId = salesperson, actorUserId = actor }));
+
+        Assert.Equal((NotificationsHub.UserGroup(salesperson), "assigned", VisitCalled), (sent.Group, sent.Method, sent.Type));
+        Assert.Equal([$"actorUserId={actor}", $"rooftopId={rooftopId}", $"salespersonId={salesperson}", $"visitId={visitId}"], sent.Payload);
+        // Nobody calls themselves.
+        Assert.Empty(await HandleAsync(tenantId, VisitCalled, new { visitId, rooftopId, salespersonId = salesperson, actorUserId = salesperson }));
+    }
+
+    [Fact]
+    public async Task Visit_handed_over_tells_the_new_salesperson_and_the_earlier_one()
+    {
+        var (tenantId, from) = await PersonAsync();
+        var (to, actor) = (await ColleagueAsync(tenantId), await ColleagueAsync(tenantId));
+        var (visitId, rooftopId) = (Guid.NewGuid(), Guid.NewGuid());
+
+        var sent = await HandleAsync(tenantId, VisitHandedOver, new { visitId, rooftopId, fromUserId = from, toUserId = to, actorUserId = actor });
+
+        Assert.Equal(
+            [
+                (NotificationsHub.TenantGroup(tenantId), "notify", VisitHandedOver), (NotificationsHub.UserGroup(to), "assigned", VisitHandedOver),
+                (NotificationsHub.UserGroup(from), "handedOver", VisitHandedOver),
+            ],
+            sent.Select(s => (s.Group, s.Method, s.Type)));
+        string[] all = [$"actorUserId={actor}", $"fromUserId={from}", $"rooftopId={rooftopId}", $"toUserId={to}", $"visitId={visitId}"];
+        Assert.Equal(all, sent[0].Payload);
+        Assert.Equal(all, sent[1].Payload);
+        Assert.Equal([$"rooftopId={rooftopId}", $"toUserId={to}", $"visitId={visitId}"], sent[2].Payload);
+    }
+
+    /// <summary>The one who did it gets no personal copy: who took the visit, who was next themselves, or who handed their own visit on.</summary>
+    [Fact]
+    public async Task Visit_handed_over_has_no_personal_copy_for_its_actor()
+    {
+        var (tenantId, from) = await PersonAsync();
+        var to = await ColleagueAsync(tenantId);
+        var (visitId, rooftopId) = (Guid.NewGuid(), Guid.NewGuid());
+
+        Assert.Equal(["notify", "handedOver"], (await HandleAsync(tenantId, VisitHandedOver, new { visitId, rooftopId, fromUserId = from, toUserId = to, actorUserId = to })).Select(s => s.Method));
+        Assert.Equal(["notify", "assigned"], (await HandleAsync(tenantId, VisitHandedOver, new { visitId, rooftopId, fromUserId = from, toUserId = to, actorUserId = from })).Select(s => s.Method));
+        Assert.Equal(["notify"], (await HandleAsync(tenantId, VisitHandedOver, new { visitId, rooftopId, fromUserId = (Guid?)null, toUserId = to, actorUserId = to })).Select(s => s.Method));
+    }
+
+    [Fact]
+    public async Task Visit_calls_and_handovers_never_go_to_a_user_of_another_tenant()
+    {
+        var (tenantId, colleague) = await PersonAsync();
+        var (otherTenant, stranger) = await PersonAsync();
+        var (visitId, rooftopId, actorUserId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+
+        // Under row-level security, and with a scope that does show the stranger.
+        foreach (var scope in new[] { tenantId, otherTenant })
+        {
+            Assert.Empty(await HandleAsync(tenantId, VisitCalled, new { visitId, rooftopId, salespersonId = stranger, actorUserId }, scope));
+            Assert.Equal(["notify"], (await HandleAsync(tenantId, VisitHandedOver, new { visitId, rooftopId, fromUserId = stranger, toUserId = stranger, actorUserId }, scope))
+                .Select(s => s.Method));
+        }
+        // Each is checked for itself.
+        Assert.Equal(["notify", "assigned"], (await HandleAsync(tenantId, VisitHandedOver, new { visitId, rooftopId, fromUserId = stranger, toUserId = colleague, actorUserId }))
+            .Select(s => s.Method));
+    }
+
     [Fact]
     public async Task Lead_assigned_still_goes_to_its_assignee()
     {
@@ -110,6 +180,9 @@ public sealed class RealtimeNotificationHandlerTests(PlatformFixture platform)
         var (tenantId, _) = await TestData.SeedTenantAsync(platform.Sql, "Handler " + Guid.NewGuid().ToString("N")[..10]);
         return (tenantId, await TestPeople.AddAsync(platform.Sql, tenantId, $"riley.{Guid.NewGuid():N}@example.com", "Riley Example", UserStatus.Active));
     }
+
+    private Task<Guid> ColleagueAsync(Guid tenantId) =>
+        TestPeople.AddAsync(platform.Sql, tenantId, $"avery.{Guid.NewGuid():N}@example.com", "Avery Fictional", UserStatus.Active);
 
     /// <param name="scope">The tenant the database context is scoped to; the event's own unless given.</param>
     private async Task<List<Sent>> HandleAsync(Guid tenantId, string type, object payload, Guid? scope = null)

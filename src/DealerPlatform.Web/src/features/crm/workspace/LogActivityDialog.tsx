@@ -10,7 +10,7 @@ import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import { formatDayLong, formatTimeOfDay, storeDayAndTime, zoneName } from "../crmTime";
 import { useKnownOpenVisits } from "../showroom/showroomQueries";
-import { openVisitOf } from "../showroom/walkInRules";
+import { visitThatStops } from "../showroom/walkInRules";
 import { useLogActivity, type LogKind } from "./activityWrites";
 import { checkLog, type LogField, type LogInput } from "./workForms";
 import { useWorkspace } from "./workspaceContext";
@@ -40,7 +40,7 @@ const titles: Record<LogKind, string> = { Call: words.call, Note: words.note, Vi
  * What was typed is kept through any refusal and never logged, stored, put in an address or announced.
  */
 export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName, zone, onClose }: LogActivityDialogProps) {
-  const { now, viewerZone, can } = useCrmArea();
+  const { me, now, viewerZone, can } = useCrmArea();
   const openVisits = useKnownOpenVisits(storeId);
   const log = useLogActivity();
   const queryClient = useQueryClient();
@@ -118,7 +118,10 @@ export function LogActivityDialog({ kind, customerId, leadId, storeId, storeName
   if (kind === "Visit") {
     about.push(words.visitOnly);
     // The rule of the control itself (`CustomerVisitAction`): a button, or a link while the customer is in the showroom.
-    if (can("lead.read", storeId) && can("lead.write", storeId)) about.push(openVisitOf(openVisits, customerId) === undefined ? words.visitInstead : words.visitHere);
+    const store = me.rooftops.find((s) => s.rooftopId.toLowerCase() === storeId.toLowerCase());
+    if (store !== undefined && can("lead.read", storeId) && can("lead.write", storeId)) {
+      about.push(visitThatStops(openVisits, customerId, store.timeZone, now()) === undefined ? words.visitInstead : words.visitHere);
+    }
   }
 
   return (

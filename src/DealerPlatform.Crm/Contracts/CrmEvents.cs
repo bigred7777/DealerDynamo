@@ -237,6 +237,12 @@ public static class ShowroomEvents
     /// <summary><c>crm.showroom.visit_ended</c>: a visit's customer departed (<see cref="ShowroomVisitEndedEvent"/>).</summary>
     public const string VisitEnded = "crm.showroom.visit_ended";
 
+    /// <summary><c>crm.showroom.visit_called</c>: somebody asked a visit's salesperson to come back (<see cref="ShowroomVisitCalledEvent"/>).</summary>
+    public const string VisitCalled = "crm.showroom.visit_called";
+
+    /// <summary><c>crm.showroom.visit_handed_over</c>: an open visit has another salesperson (<see cref="ShowroomVisitHandedOverEvent"/>).</summary>
+    public const string VisitHandedOver = "crm.showroom.visit_handed_over";
+
     /// <summary><c>crm.upqueue.changed</c>: a rooftop's up queue changed (members, order or statuses; <see cref="UpQueueChangedEvent"/>).</summary>
     public const string UpQueueChanged = "crm.upqueue.changed";
 }
@@ -250,6 +256,18 @@ public sealed record ShowroomVisitStartedEvent(Guid VisitId, Guid RooftopId, Gui
 
 /// <summary><c>crm.showroom.visit_ended</c>: identifiers only.</summary>
 public sealed record ShowroomVisitEndedEvent(Guid VisitId, Guid RooftopId, Guid? SalespersonId);
+
+/// <summary>
+/// <c>crm.showroom.visit_called</c>: identifiers only. The realtime layer tells <see cref="SalespersonId"/>, and nobody else: nothing on a
+/// screen changes.
+/// </summary>
+public sealed record ShowroomVisitCalledEvent(Guid VisitId, Guid RooftopId, Guid SalespersonId, Guid ActorUserId);
+
+/// <summary>
+/// <c>crm.showroom.visit_handed_over</c>: identifiers only. The realtime layer tells <see cref="ToUserId"/> and <see cref="FromUserId"/> (null:
+/// the visit had no salesperson) personally, except the one who did it (<see cref="ActorUserId"/>).
+/// </summary>
+public sealed record ShowroomVisitHandedOverEvent(Guid VisitId, Guid RooftopId, Guid? FromUserId, Guid ToUserId, Guid ActorUserId);
 
 /// <summary><c>crm.upqueue.changed</c>: the rooftop only; clients re-read the queue.</summary>
 public sealed record UpQueueChangedEvent(Guid RooftopId);

@@ -67,6 +67,17 @@ describe("Showroom: live updates", () => {
     expect(screen.getByText("Next up: Riley Example")).toBeInTheDocument();
   });
 
+  it("A_visit_handed_over_elsewhere_shows_its_new_salesperson_and_the_queue", async () => {
+    const app = await openLive([jordan], { showroom: { queues: { [storeId]: queueOf([p.riley, "WithCustomer"], p.morgan) } } });
+    app.crm.state.showroom.visits[storeId] = [{ ...jordan, salespersonId: p.morgan, salespersonName: "Morgan Example" }];
+    app.crm.state.showroom.queues[storeId] = queueOf(p.riley, [p.morgan, "WithCustomer"]);
+    push("crm.showroom.visit_handed_over", { visitId: jordan.id, fromUserId: p.riley, toUserId: p.morgan, actorUserId: p.avery });
+    await advance(5000);
+    expect(counts(app)).toEqual([2, 2, 2]);
+    expect(here()).toHaveTextContent("With Morgan Example");
+    expect(screen.getByText("Next up: Riley Example")).toBeInTheDocument();
+  });
+
   it("A_queue_change_reads_the_queue_only", async () => {
     const app = await openLive([]);
     push("crm.upqueue.changed");
@@ -183,6 +194,16 @@ describe("Showroom: a push under an open dialog", () => {
     expect(writes(app)).toEqual([]);
   });
 
+  it("End_visit_names_the_salesperson_the_visit_has_now", async () => {
+    const app = await openLive([jordan]);
+    await user().click(screen.getByRole("button", { name: "End visit: Jordan Sample" }));
+    expect(dialog("End visit")).toHaveTextContent("Jordan Sample, with Riley Example.");
+    app.crm.state.showroom.visits[storeId] = [{ ...jordan, salespersonId: p.morgan, salespersonName: "Morgan Example" }];
+    push("crm.showroom.visit_handed_over", { visitId: jordan.id, fromUserId: p.riley, toUserId: p.morgan, actorUserId: p.avery });
+    await advance(5000);
+    expect(dialog("End visit")).toHaveTextContent("Jordan Sample, with Morgan Example.");
+  });
+
   async function walkInDialog() {
     const app = await openLive([], { crm: { customers: [person] }, showroom: { queues: { [storeId]: queueOf(p.morgan, p.riley) } } });
     const u = user();
@@ -222,26 +243,8 @@ describe("Showroom: a push under an open dialog", () => {
     app.crm.state.showroom.visits[storeId] = [visitOf(1, { customerId: person.id })];
     pushStarted();
     await advance(5000);
-    expect(inside.getByText("Jordan Sample is already in the showroom with Riley Example since 9:25 AM.")).toBeInTheDocument();
+    expect(inside.getByText("Riley Example has been with this customer since 9:25 AM.")).toBeInTheDocument();
     expect(inside.queryByRole("button", { name: "Log walk-in" })).not.toBeInTheDocument();
     expect(dialog("Log a walk-in").contains(document.activeElement)).toBe(true);
-  });
-
-  it("A_push_during_the_read_before_a_save_does_not_stop_the_save", async () => {
-    const opened = await walkInDialog();
-    const { app, u, inside } = opened;
-    await chooseJordan(opened);
-    pushStarted(9);
-    const held = app.crm.hold("GET", paths.open);
-    await u.click(inside.getByRole("button", { name: "Log walk-in" }));
-    await held.arrived;
-    // The push's own read takes the place of the one the save waits for.
-    await advance(5000);
-    held.release();
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    expect(writes(app)).toHaveLength(1);
-    expect(visitors(here())).toEqual(["Jordan Sample"]);
   });
 });

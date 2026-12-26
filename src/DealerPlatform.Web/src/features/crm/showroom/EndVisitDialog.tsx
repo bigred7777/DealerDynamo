@@ -2,28 +2,19 @@ import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { currentSessionGeneration } from "../../../api/queryClient";
 import { Banner, Button, CharacterCount, Dialog, Field, TextInput, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
-import type { BoardVisit, MeRooftop, OpenVisits } from "../crmTypes";
+import type { BoardVisit, MeRooftop } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import type { OpenVisitsQuery } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { customerOf, salespersonOf } from "./visitNames";
 import type { EndVisitOutcome, EndVisits } from "./visitWrites";
+import { hasLeft } from "./walkInRules";
 import styles from "./ShowroomPage.module.css";
 
 const words = showroomWords.endDialog;
 /** The server's limit on an outcome (`ShowroomService.MaxOutcomeLength`). */
 const maxOutcome = 200;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/**
- * Whether the open visits on screen say that `visit` has ended. Not when it may only have been cut off: the server answers the 200 newest,
- * so with `more` a visit older than the oldest of them can be missing and still be open.
- */
-function hasLeft(open: OpenVisits | undefined, visit: BoardVisit): boolean {
-  if (open === undefined || open.visits.some((v) => same(v.id, visit.id))) return false;
-  const oldest = open.visits[0];
-  return !(open.more && oldest !== undefined && Date.parse(visit.arrivedAt) <= Date.parse(oldest.arrivedAt));
-}
 
 export interface EndVisitDialogProps {
   store: MeRooftop;
@@ -68,6 +59,10 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
   const [everUnclear, setEverUnclear] = useState(false);
 
   const busy = saving || ending.busy;
+  /** Another save at the store, from before this dialog was opened. */
+  const waits = !busy && ending.waits;
+  /** As the list has it now, while it does: the visit can be handed to somebody else meanwhile. */
+  const shown = open.data?.visits.find((v) => same(v.id, visit.id)) ?? visit;
   const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId));
   const ended = !saving && (refusal?.kind === "alreadyEnded" || hasLeft(open.data, visit));
   const final = lost || ended;
@@ -104,7 +99,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A second press can come before the busy state is on screen.
-    if (underWay.current || busy || final) return;
+    if (underWay.current || busy || waits || final) return;
     const text = outcome.trim();
     const found = check(text);
     setProblem(found);
@@ -161,7 +156,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
             <Button variant="secondary" onClick={onClose} aria-disabled={busy ? true : undefined}>
               {words.cancel}
             </Button>
-            <Button variant="primary" type="submit" form={formId} busy={busy}>
+            <Button variant="primary" type="submit" form={formId} busy={busy} aria-disabled={waits ? true : undefined}>
               {words.save}
             </Button>
           </>
@@ -170,7 +165,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
     >
       <form id={formId} className={styles.endForm} noValidate onSubmit={(event) => void submit(event)}>
         <p className={styles.line} dir="auto">
-          {words.who(customerOf(visit), salespersonOf(visit))}
+          {words.who(customerOf(shown), salespersonOf(shown))}
         </p>
         {/* Always present, so what happened to the visit is announced also when nobody pressed anything. */}
         <div role="status" className={styles.notice}>
@@ -179,6 +174,7 @@ export function EndVisitDialog({ store, visit, open, ending, savedWords, onClose
               {said.line !== undefined && <p>{said.line}</p>}
             </Banner>
           )}
+          {waits && !final && <p className={styles.line}>{showroomWords.stillSaving}</p>}
         </div>
         {!final && (
           <div role="group" aria-label={words.quick} className={styles.quick}>

@@ -2,6 +2,7 @@ import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAppMutation } from "../../../api/useAppMutation";
+import { newUuid, type RandomFill } from "../../../app/newUuid";
 import { useRealtimeEvent } from "../../../app/useRealtime";
 import {
   catchUpTake,
@@ -12,13 +13,11 @@ import {
   maxCatchUpReads,
   mergeFetched,
   mergePage,
-  newClientMessageId,
   pageTake,
   sendFailureOf,
   withItem,
   type ChatItem,
   type ConversationPage,
-  type RandomFill,
   type SendFailureKind,
 } from "../chatModel";
 import { chatKeys, type ConversationSource } from "../chatQueries";
@@ -183,7 +182,7 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
     async (text: string): Promise<boolean> => {
       const body = text.trim();
       if (attempt?.state === "sending") return false;
-      const clientMessageId = attempt?.state === "failed" && attempt.body === body ? attempt.clientMessageId : newClientMessageId(random);
+      const clientMessageId = attempt?.state === "failed" && attempt.body === body ? attempt.clientMessageId : newUuid(random);
       const afterSeq = queryClient.getQueryData<ConversationPage>(key)?.lastSeq ?? 0;
       setAttempt({ clientMessageId, body, afterSeq, state: "sending" });
       let stored: ChatItem;

@@ -41,7 +41,7 @@ export function UpQueuePanel({ storeId, query, changes, notice, onChange, onRemo
   const { me, can } = useCrmArea();
   const headingId = useId();
   const focused = useRef<QueuePlace | undefined>(undefined);
-  const { running, busy } = changes;
+  const { running, busy, waits } = changes;
 
   // After every change on screen: focus that fell to the body because its button went is handed on.
   useLayoutEffect(() => {
@@ -76,7 +76,7 @@ export function UpQueuePanel({ storeId, query, changes, notice, onChange, onRemo
       variant={kind === "join" ? "primary" : "secondary"}
       data-control={control}
       busy={pressed(kind)}
-      aria-disabled={busy ? true : undefined}
+      aria-disabled={waits ? true : undefined}
       onClick={() => {
         onChange({ kind });
       }}
@@ -92,7 +92,7 @@ export function UpQueuePanel({ storeId, query, changes, notice, onChange, onRemo
         data-control={direction}
         aria-label={words.of(words[direction], member.displayName)}
         busy={pressed("move", member.userId, direction)}
-        aria-disabled={busy ? true : undefined}
+        aria-disabled={waits ? true : undefined}
         onClick={() => {
           onChange({ kind: "move", userId: member.userId, direction, passingUserId: passing.userId });
         }}

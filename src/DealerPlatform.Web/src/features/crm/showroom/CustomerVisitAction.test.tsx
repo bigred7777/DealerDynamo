@@ -8,11 +8,9 @@ import { comeBack, failure, floorShown, meReads, movingClock, noAxeViolations, w
 import { storageText } from "../../../test/crmTasks";
 import { leadDetail, openLead, openWorkspace, workspaceCustomerId } from "../../../test/crmWorkspace";
 import { fakeRealtime } from "../../../test/fakeRealtime";
-import { appointment, crmId, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
+import { appointment, crmStore, crmStoreIds, exampleStore, salespersonCodes } from "../../../test/fixtures/crm";
 import { queueOf, showroomPeople as p, visitOf, type BoardVisit, type ShowroomState } from "../../../test/fixtures/crmShowroom";
 import { appSettled } from "../../../test/settled";
-import { crmKeys } from "../crmKeys";
-import type { OpenVisits } from "../crmTypes";
 
 /**
  * "Log a showroom visit" on the customer page and the lead page (CRM showroom design 5.5), and the Log a walk-in dialog for a customer who
@@ -23,7 +21,6 @@ const bay = crmStore({ rooftopId: crmStoreIds.bay, name: "Bay Motors" });
 const start = "/api/showroom/visits";
 const openPath = (store: string) => `/api/showroom/${store}/open-visits`;
 const unclear = "We could not tell whether the walk-in was logged.";
-const notRead = "We could not read the list again. Check your connection before you try again.";
 const everyone = [
   { userId: p.morgan, displayName: "Morgan Example" },
   { userId: p.riley, displayName: "Riley Example" },
@@ -121,7 +118,7 @@ describe("Log a showroom visit: who sees it", () => {
     await open();
     await save();
     await closed();
-    expect(posts(app).map((r) => r.body)).toEqual([{ rooftopId: example.rooftopId, customerId: workspaceCustomerId, newCustomer: null, upType: "Fresh", salespersonId: null }]);
+    expect(posts(app).map((r) => r.body)).toEqual([{ rooftopId: example.rooftopId, customerId: workspaceCustomerId, newCustomer: null, upType: "Fresh", salespersonId: null, clientKey: expect.any(String) as string }]);
     expect(reads(app, bay.rooftopId)).toBe(0);
   });
 
@@ -192,16 +189,20 @@ describe("Log a showroom visit: in the showroom now", () => {
     expect(button()).toBeInTheDocument();
   });
 
-  it("A_list_cut_off_at_200_without_them_offers_the_button_and_the_dialog_says_what_was_checked", async () => {
-    // Jordan's is the oldest of 201 open visits, so the server leaves it out and says there are more.
-    const others = Array.from({ length: 200 }, (_, i) => visitOf(i + 2, { customerId: crmId("c9", i + 2), arrivedAt: new Date(Date.parse("2026-12-18T14:00:00Z") + i * 1000).toISOString() }));
-    const app = await openPage("customer", { visits: [jordanHere({ arrivedAt: "2026-12-17T15:00:00Z" }), ...others] });
-    expect(app.queryClient.getQueryData<OpenVisits>(crmKeys.openVisits(example.rooftopId))).toMatchObject({ more: true });
+  it.each(pages)("On_the_%s_page_a_visit_left_open_on_an_earlier_day_does_not_count_and_the_return_is_logged", async (page) => {
+    const app = await openPage(page, { visits: [jordanHere({ arrivedAt: "2026-12-17T15:00:00Z" })] });
     noLink();
     await open();
-    expect(inside().getByText("Only the 200 most recent open visits were checked.")).toBeInTheDocument();
-    expect(press("Log walk-in")).toBeInTheDocument();
-    await noAxeViolations();
+    await save();
+    await closed();
+    expect(await screen.findAllByText("Walk-in logged for Morgan Example. Their visit of 17 Dec 2026 was still open and has been ended.")).not.toHaveLength(0);
+    expect(link()).toHaveFocus();
+    expect(posts(app)).toHaveLength(1);
+  });
+
+  it("At_a_store_with_no_time_zone_a_visit_of_any_day_counts", async () => {
+    await openPage("customer", { stores: [crmStore({ ...example, timeZone: "" })], visits: [jordanHere({ arrivedAt: "2026-12-10T15:00:00Z" })] });
+    expect(link()).toBeInTheDocument();
   });
 
   it("It_is_read_once_and_on_coming_back_but_not_by_the_minute", async () => {
@@ -227,7 +228,7 @@ describe("Log a showroom visit: in the showroom now", () => {
     expect(button()).toBeInTheDocument();
     // The dialog reads for itself.
     await open();
-    expect(inside().getByText(/^Jordan Sample is already in the showroom/)).toBeInTheDocument();
+    expect(inside().getByText(/^Riley Example has been with this customer since/)).toBeInTheDocument();
   });
 
   it("A_refusal_reads_who_I_am_once", async () => {
@@ -311,8 +312,8 @@ describe("Log a showroom visit: the dialog on these pages", () => {
     app.crm.state.showroom.visits[example.rooftopId] = [jordanHere()];
     comeBack();
     await appSettled();
-    expect(inside().getByText(/^Jordan Sample is already in the showroom/)).toBeInTheDocument();
-    expect(inside().getByRole("radio", { name: "Be-back" })).toBeChecked();
+    expect(inside().getByText(/^Riley Example has been with this customer since/)).toBeInTheDocument();
+    expect(inside().queryByRole("radio")).not.toBeInTheDocument();
     app.setStores([crmStore({ ...example, permissions: salespersonCodes.filter((code) => code !== "lead.write") })]);
     await readMe();
     expect(inside().getByText("You no longer have access to this.")).toBeInTheDocument();
@@ -453,45 +454,47 @@ describe("Log a walk-in for a customer who is given", () => {
     expect(posts(app)[0]?.body).toMatchObject({ upType: "Appointment", salespersonId: p.riley });
   });
 
-  it("Unclear_and_listed_now_nothing_more_is_sent", async () => {
+  it("Unclear_and_sent_again_it_is_one_visit", async () => {
     const app = await openPage("customer", { failing: [lost()] });
     await open();
     await save();
     expect(await inside().findByText(unclear)).toBeInTheDocument();
-    expect(inside().getByText("Jordan Sample is already in the showroom with Morgan Example since 10:00 AM.")).toBeInTheDocument();
-    expect(inside().queryByRole("button", { name: "Log walk-in" })).not.toBeInTheDocument();
-    expect(inside().queryByRole("checkbox")).not.toBeInTheDocument();
     await noAxeViolations();
-    await user().click(press("Cancel"));
+    await save();
     await closed();
     expect(link()).toHaveFocus();
-    expect(posts(app)).toHaveLength(1);
-  });
-
-  it("Unclear_and_not_listed_it_is_read_again_and_sent_once_more", async () => {
-    const app = await openPage("customer", { failing: [failure("POST", start, 502, "bad-gateway")] });
-    await open();
-    await save();
-    expect(await inside().findByText("The list was read again and does not show this walk-in.")).toBeInTheDocument();
-    await noAxeViolations();
-    await save();
-    await closed();
     expect(posts(app)).toHaveLength(2);
+    expect(app.crm.state.showroom.visits[example.rooftopId]).toHaveLength(1);
   });
 
-  it("Closed_and_opened_again_the_try_is_remembered_and_an_unread_list_sends_nothing", async () => {
-    const app = await openPage("customer", { failing: [failure("POST", start, 502, "bad-gateway")] });
+  // Final review B, m1: the visit there was has ended, so the page does not say that they are here.
+  it("Sent_again_after_that_visit_has_ended_they_are_not_said_to_be_here", async () => {
+    const app = await openPage("customer", { failing: [lost()] });
     await open();
     await save();
     await inside().findByText(unclear);
-    await user().click(press("Cancel"));
-    await closed();
-    await open();
-    app.crm.state.showroom.failing = [failure("GET", "/open-visits", 503, "service-unavailable")];
+    const visits = app.crm.state.showroom.visits[example.rooftopId] ?? [];
+    app.crm.state.showroom.visits[example.rooftopId] = visits.map((v) => ({ ...v, departedAt: "2026-12-18T15:00:00Z", outcome: "Sold" }));
     await save();
-    expect(await inside().findByText("The walk-in was not logged.")).toBeInTheDocument();
-    expect(inside().getByText(notRead)).toBeInTheDocument();
+    await closed();
+    expect(await screen.findAllByText("This walk-in was logged earlier, and that visit has since ended. If the customer is here, log a new walk-in.")).not.toHaveLength(0);
+    expect(button()).toHaveFocus();
+    noLink();
+  });
+
+  it.each(pages)("On_the_%s_page_somebody_who_is_here_stops_it_and_can_be_taken", async (page) => {
+    const app = await openPage(page);
+    await open();
+    app.crm.state.showroom.visits[example.rooftopId] = [jordanHere()];
+    await save();
+    expect(await inside().findByText("Riley Example has been with this customer since 9:25 AM.")).toBeInTheDocument();
+    expect(press("Tell Riley Example the customer is waiting")).toBeInTheDocument();
+    expect(inside().queryByRole("button", { name: "Log walk-in" })).not.toBeInTheDocument();
     await noAxeViolations();
+    await user().click(press("Take this customer myself"));
+    await closed();
+    expect(await screen.findAllByText("Jordan Sample's visit is now with Dana Example.")).not.toHaveLength(0);
+    expect(link()).toHaveFocus();
     expect(posts(app)).toHaveLength(1);
   });
 

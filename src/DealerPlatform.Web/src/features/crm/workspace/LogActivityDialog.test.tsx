@@ -134,6 +134,14 @@ describe("Log what happened", () => {
     expect(dialog()).toHaveAccessibleDescription(/use Log a showroom visit\.$/);
   });
 
+  it("Log_a_visit_with_a_visit_left_open_on_an_earlier_day_names_the_button", async () => {
+    const user = userEvent.setup();
+    await openWorkspace({ crm: { showroom: { visits: { [workspaceStoreId]: [visitOf(1, { customerId: workspaceCustomerId, arrivedAt: "2026-12-17T15:00:00Z" })] } } } });
+    await appSettled();
+    await user.click(screen.getByRole("button", { name: "Log a visit" }));
+    expect(dialog()).toHaveAccessibleDescription(/use Log a showroom visit\.$/);
+  });
+
   it("Log_a_visit_names_the_other_button_only_to_people_who_have_it", async () => {
     const user = userEvent.setup();
     await openWorkspace({ stores: [customersOnly] });

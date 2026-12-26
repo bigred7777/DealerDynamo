@@ -190,6 +190,118 @@ public sealed class ShowroomApiTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{s.A}/board?date=yesterday"), HttpStatusCode.BadRequest, "validation-failed");
     }
 
+    /// <summary>Return visits Task 1: the answer to a walk-in, the refusal of a second one (ids and a time only) and a key used elsewhere.</summary>
+    [Fact]
+    public async Task A_walk_in_answers_its_key_and_a_second_one_is_refused_with_ids_only()
+    {
+        var s = await StoreAsync("ShowroomWalkInKey");
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, user.UserId, Salesperson, s.B);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, s.First, Salesperson, s.A); // so that they can take the walk-in
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        var clientKey = Guid.NewGuid();
+        Task<HttpResponseMessage> WalkIn(Guid rooftopId, Guid? key) =>
+            user.Client.PostAsJsonAsync("/api/showroom/visits", new { rooftopId, customerId = customer, upType = "Fresh", clientKey = key });
+
+        foreach (var replayed in new[] { false, true })
+        {
+            var response = await WalkIn(s.A, clientKey);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+            Assert.Equal(["customerCreated", "customerId", "endedEarlierVisitId", "opportunityId", "replayed", "salespersonId", "visitId"],
+                answer.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(replayed, answer.GetProperty("replayed").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, answer.GetProperty("endedEarlierVisitId").ValueKind);
+        }
+
+        // Without a key, or with a new one, it is a second walk-in.
+        foreach (var key in new Guid?[] { null, Guid.NewGuid() })
+        {
+            var refused = await ProblemAsync(await WalkIn(s.A, key), HttpStatusCode.Conflict, "customer-already-in-showroom", "The customer is in the showroom already.");
+            Assert.Empty(refused.EnumerateObject().Select(p => p.Name)
+                .Except(["type", "title", "status", "detail", "instance", "traceId", "correlationId", "visitId", "arrivedAt", "salespersonId"]));
+            Assert.Equal(s.First, refused.GetProperty("salespersonId").GetGuid());
+            Assert.NotEqual(Guid.Empty, refused.GetProperty("visitId").GetGuid());
+            Assert.EndsWith("Z", refused.GetProperty("arrivedAt").GetString());
+            Assert.DoesNotContain("Morgan", refused.GetRawText(), StringComparison.Ordinal);
+        }
+
+        await ProblemAsync(await WalkIn(s.B, clientKey), HttpStatusCode.Conflict, "conflict");
+        // A store outside the caller's scope is 404 whatever the key.
+        var other = await StoreAsync("ShowroomWalkInKeyOther");
+        await ProblemAsync(await WalkIn(other.A, clientKey), HttpStatusCode.NotFound, "not-found", "The rooftop was not found.");
+    }
+
+    [Fact]
+    public async Task A_bad_client_key_is_400()
+    {
+        var s = await StoreAsync("ShowroomBadKey");
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        Task<HttpResponseMessage> WalkIn(string clientKey) =>
+            user.Client.PostAsJsonAsync("/api/showroom/visits", new { rooftopId = s.A, customerId = customer, upType = "Fresh", clientKey });
+
+        foreach (var key in new[] { "", "x", "123" })
+            await ProblemAsync(await WalkIn(key), HttpStatusCode.BadRequest, "validation-failed");
+        // All zeros is what a client that forgot to make a key sends: every such client would share it.
+        var zero = await ProblemAsync(await WalkIn(Guid.Empty.ToString()), HttpStatusCode.BadRequest, "validation-failed");
+        Assert.Equal("Must not be all zeros.", zero.GetProperty("errors").GetProperty("clientKey").GetString());
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        Assert.False(await db.Set<ShowroomVisit>().AnyAsync());
+    }
+
+    /// <summary>Return visits Task 2: the answers of the two writes on a visit, whose permission they need, and where.</summary>
+    [Fact]
+    public async Task A_call_and_a_handover_answer_ids_only_within_the_callers_stores()
+    {
+        var s = await StoreAsync("ShowroomHandOver");
+        await CrmTestData.GrantAsync(Sql, s.TenantId, s.First, Salesperson, s.A);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, s.Second, Salesperson, s.A);
+        var user = await SignInAsync(s.TenantId, Salesperson, s.A);
+        var customer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Morgan", "Example");
+        var started = await user.Client.PostAsJsonAsync("/api/showroom/visits", new { rooftopId = s.A, customerId = customer, upType = "Fresh" });
+        Assert.Equal(HttpStatusCode.Created, started.StatusCode);
+        var visit = JsonDocument.Parse(await started.Content.ReadAsStringAsync()).RootElement.GetProperty("visitId").GetGuid();
+        Task<HttpResponseMessage> Call(SignedInUser by, Guid id) => by.Client.PostAsync(new Uri($"/api/showroom/visits/{id}/call", UriKind.Relative), null);
+        Task<HttpResponseMessage> HandOver(SignedInUser by, Guid id, object body) => by.Client.PostAsJsonAsync($"/api/showroom/visits/{id}/handover", body);
+
+        // lead.read is not enough; lead.write at another store, or in another dealership, sees no such visit.
+        var reader = await SignInAsync(s.TenantId, ["lead.read"], s.A);
+        await ProblemAsync(await Call(reader, visit), HttpStatusCode.Forbidden, "forbidden");
+        await ProblemAsync(await HandOver(reader, visit, new { to = "next", expectedSalespersonId = s.First }), HttpStatusCode.Forbidden, "forbidden");
+        var stranger = await StoreAsync("ShowroomHandOverOther");
+        foreach (var outside in new[] { await SignInAsync(s.TenantId, Manager, s.B), await SignInAsync(stranger.TenantId, Manager, stranger.A) })
+        {
+            await ProblemAsync(await Call(outside, visit), HttpStatusCode.NotFound, "not-found", "The visit was not found.");
+            foreach (var to in new[] { "next", "me" })
+                await ProblemAsync(await HandOver(outside, visit, new { to, expectedSalespersonId = s.First }), HttpStatusCode.NotFound, "not-found", "The visit was not found.");
+        }
+        await ProblemAsync(await Call(user, Guid.NewGuid()), HttpStatusCode.NotFound, "not-found");
+        await ProblemAsync(await HandOver(user, Guid.NewGuid(), new { to = "next" }), HttpStatusCode.NotFound, "not-found");
+
+        foreach (var body in new object[] { new { expectedSalespersonId = s.First }, new { to = "Next", expectedSalespersonId = s.First }, new { to = "you", expectedSalespersonId = s.First } })
+        {
+            var bad = await ProblemAsync(await HandOver(user, visit, body), HttpStatusCode.BadRequest, "validation-failed");
+            Assert.Equal("Must be next or me.", bad.GetProperty("errors").GetProperty("to").GetString());
+        }
+        await ProblemAsync(await HandOver(user, visit, new { to = "me", expectedSalespersonId = "x" }), HttpStatusCode.BadRequest, "validation-failed");
+
+        foreach (var called in new[] { "true", "false" })
+        {
+            var answer = await Call(user, visit);
+            Assert.Equal((HttpStatusCode.OK, $$"""{"called":{{called}}}"""), (answer.StatusCode, await answer.Content.ReadAsStringAsync()));
+        }
+
+        // A manager may hand over although the salesperson was told a moment ago, and so may anyone: when is the page's rule.
+        var manager = await SignInAsync(s.TenantId, Manager, s.A);
+        foreach (var (by, to, from, now) in new[] { (manager, "next", s.First, s.Second), (user, "me", s.Second, user.UserId) })
+        {
+            var answer = await HandOver(by, visit, new { to, expectedSalespersonId = from });
+            Assert.Equal((HttpStatusCode.OK, $$"""{"salespersonId":"{{now}}"}"""), (answer.StatusCode, await answer.Content.ReadAsStringAsync()));
+        }
+        await ProblemAsync(await HandOver(manager, visit, new { to = "next" }), HttpStatusCode.Conflict, "conflict", "The visit changed.");
+    }
+
     // ---- Helpers ----
 
     private sealed record Store(Guid TenantId, Guid A, Guid B, Guid First, Guid Second);

@@ -337,15 +337,17 @@ the page says "The dashboard cannot be shown right now.", try again in a few min
 
 ## Live updates and toasts
 
-While you are in the CRM, lists read themselves again when something happens that concerns you, and three things raise a short note in
+While you are in the CRM, lists read themselves again when something happens that concerns you, and these raise a short note in
 the corner of the page (a toast):
 
 - "New lead assigned to you", with "Open the lead", when someone else assigns a lead to you or it is routed to you.
 - "A customer replied", with "Open the customer", when a customer whose reply is yours writes to the store.
-- "You're up: a customer is waiting in the showroom.", with "Open the showroom", when someone else logs a walk-in for you.
+- "You're up: a customer is waiting in the showroom.", with "Open the showroom", when someone else logs a walk-in for you,
+  hands you a visit, or asks you to come back to your customer.
 
-A toast never names the customer. The first two go by themselves after 6 seconds, and stay while the pointer or keyboard is on them.
-"You're up" stays while you are in the CRM, until you close it or follow it, or the visit is ended. It is gone if you open Chat or
+These never name the customer. When a visit of yours is handed to somebody else, a toast says so by name, for example "Jordan Sample's visit was
+handed to Morgan Example." It and the first two go by themselves after 6 seconds, and stay while the pointer or keyboard is on them.
+"You're up" stays while you are in the CRM, until you close it or follow it, or the visit is ended or handed to somebody else. It is gone if you open Chat or
 Administration or reload the page, and a fourth one closes the oldest; the Showroom page always shows who is waiting. You get no toast for
 something you did yourself: assigning a lead to yourself, entering a lead that comes to you, or logging a walk-in for yourself. Toasts
 appear only in the CRM, not in Chat or Administration, and each open tab shows its own.

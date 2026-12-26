@@ -625,6 +625,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         new("DELETE", "/api/showroom/{rooftop}/up-queue/{userId}", "removeFromUpQueue", 200, "UpQueueEntry[]", false, [], [503]),
         new("POST", "/api/showroom/visits", "startShowroomVisit", 201, "ShowroomStartVisitResponse", false, [], [404, 409]),
         new("POST", "/api/showroom/visits/{id}/depart", "endShowroomVisit", 200, "ShowroomDepartResponse", false, [], [409]),
+        new("POST", "/api/showroom/visits/{id}/call", "callShowroomVisitSalesperson", 200, "ShowroomCallResponse", false, [], [409]),
+        new("POST", "/api/showroom/visits/{id}/handover", "handOverShowroomVisit", 200, "ShowroomHandOverResponse", false, [], [409]),
         new("GET", "/api/showroom/{rooftop}/board", "getShowroomBoard", 200, "BoardVisit[]", false, [], [409, 503]),
         new("GET", "/api/showroom/{rooftop}/open-visits", "getOpenShowroomVisits", 200, "OpenVisits", false, [], [503]),
     ];
@@ -739,7 +741,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      "TimelineItem", "CustomerVehicleView", "CrmDashboard", "AssignablePerson", "LeadSourceOption", "SendingTemplate",
                      "MyDay", "MyDayLead", "MyDayReply",
                      "ShowroomStartVisitRequest", "ShowroomNewCustomerRequest", "ShowroomStartVisitResponse", "ShowroomDepartRequest",
-                     "ShowroomDepartResponse", "ShowroomReorderRequest", "ShowroomMoveRequest", "UpQueueEntry", "BoardVisit", "OpenVisits",
+                     "ShowroomDepartResponse", "ShowroomCallResponse", "ShowroomHandOverRequest", "ShowroomHandOverResponse", "ShowroomReorderRequest", "ShowroomMoveRequest", "UpQueueEntry", "BoardVisit", "OpenVisits",
                      // A closed generic page is named by its item type, never prefixed.
                      "PagedResultOfLeadListItem", "PagedResultOfCustomerListItem", "PagedResultOfTaskItem", "PagedResultOfAppointmentItem",
                      "MyDayListOfMyDayLead", "MyDayListOfMyDayReply", "MyDayListOfTaskItem", "MyDayListOfAppointmentItem",
@@ -825,6 +827,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(["Fresh", "BeBack", "Appointment"], Values("BoardVisit", "upType"));
         Assert.Equal(["Fresh", "BeBack", "Appointment", null], Values("ShowroomStartVisitRequest", "upType"));
         Assert.Equal(["up", "down", null], Values("ShowroomMoveRequest", "direction"));
+        Assert.Equal(["next", "me", null], Values("ShowroomHandOverRequest", "to"));
 
         // Every string member of the customer page's vehicle, deal and repair-order rows that carries a fixed set lists it.
         foreach (var (schema, member) in new[]
@@ -950,7 +953,10 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      ("stepAwayFromUpQueue", "409", ["conflict", "not in"]), ("returnToUpQueue", "409", ["conflict", "not in"]),
                      ("moveInUpQueue", "409", ["conflict", "passingUserId", "nothing changed"]), ("moveInUpQueue", "404", ["not-found", "member"]),
                      ("removeFromUpQueue", "404", ["not-found", "member"]), ("startShowroomVisit", "404", ["not-found"]),
-                     ("startShowroomVisit", "409", ["no-salesperson-available"]), ("endShowroomVisit", "409", ["visit-already-ended"]),
+                     ("startShowroomVisit", "409", ["no-salesperson-available", "customer-already-in-showroom", "conflict", "clientKey"]), ("endShowroomVisit", "409", ["visit-already-ended"]),
+                     ("callShowroomVisitSalesperson", "409", ["visit-already-ended"]),
+                     ("handOverShowroomVisit", "400", ["validation-failed", "antiforgery", "You cannot take customers at this store."]),
+                     ("handOverShowroomVisit", "409", ["no-salesperson-available", "conflict", "expectedSalespersonId"]),
                      ("getShowroomBoard", "409", ["no-time-zone"]), ("getUpQueue", "503", ["service-unavailable"]),
                      ("getOpenShowroomVisits", "503", ["service-unavailable"]),
                  })
@@ -960,7 +966,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                 Assert.True(description.Contains(word, StringComparison.Ordinal), $"{id} {status} does not say '{word}': {description}");
         }
 
-        foreach (var (schema, member) in new[] { ("UpQueueEntry", "canTakeCustomers"), ("OpenVisits", "more"), ("ShowroomStartVisitResponse", "customerCreated") })
+        foreach (var (schema, member) in new[] { ("UpQueueEntry", "canTakeCustomers"), ("OpenVisits", "more"), ("ShowroomStartVisitResponse", "customerCreated"),
+                     ("ShowroomStartVisitResponse", "replayed"), ("ShowroomCallResponse", "called") })
         {
             Assert.Equal("boolean", schemas.GetProperty(schema).GetProperty("properties").GetProperty(member).GetProperty("type").GetString());
             Assert.Contains(member, schemas.GetProperty(schema).GetProperty("required").EnumerateArray().Select(r => r.GetString()));

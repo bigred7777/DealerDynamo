@@ -1,6 +1,6 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, within } from "@testing-library/react";
-import { afterEach, expect, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, onTestFinished, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderCrmArea, type CrmAreaOptions, type CrmAreaResult } from "./crmArea";
 import { crmStore, exampleStore } from "./fixtures/crm";
@@ -38,8 +38,12 @@ export const visitors = (part: HTMLElement) => rowsOf(part).map((r) => within(r)
 
 /** Both parts have rows, or say there are none. */
 export async function floorShown(): Promise<void> {
+  // On a slow machine nothing has been asked for yet when "nothing is in flight" is first true: the page itself says when it is there.
+  await waitFor(() => {
+    expect(here()).toBeInTheDocument();
+    expect(screen.queryAllByRole("status", { name: /^Loading/ })).toEqual([]);
+  });
   await appSettled();
-  expect(screen.queryByRole("status", { name: /^Loading/ })).not.toBeInTheDocument();
 }
 
 export const gets = (app: CrmAreaResult, path: string) => app.crm.showroomRequests.filter((r) => r.method === "GET" && r.path === path);
@@ -81,6 +85,32 @@ export function movingClock(start: string) {
       at += ms;
       return act(async () => {
         await vi.advanceTimersByTimeAsync(ms);
+      });
+    },
+  };
+}
+
+/**
+ * Holds the time limit of every write from now on (`AbortSignal.timeout`, which fake timers do not move): `pass` lets the time of all of
+ * them be over, and `ms` says how long each was given.
+ */
+export function heldLimits() {
+  const held: AbortController[] = [];
+  const ms: number[] = [];
+  const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((time) => {
+    ms.push(time);
+    const limit = new AbortController();
+    held.push(limit);
+    return limit.signal;
+  });
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  return {
+    ms,
+    pass: () => {
+      act(() => {
+        for (const limit of held.splice(0)) limit.abort(new DOMException("The operation timed out.", "TimeoutError"));
       });
     },
   };

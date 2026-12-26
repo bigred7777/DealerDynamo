@@ -211,7 +211,10 @@ describe("CrmShell", () => {
       screen.getByText("Test: read who I am again").click();
     });
     expect(await screen.findByText("Showing Bay Motors.")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: title })).toHaveFocus();
+    // The shell moves the focus just after what it says is on screen.
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name: title })).toHaveFocus();
+    });
   });
 
   it("Losing_the_store_leaves_focus_that_is_still_somewhere", async () => {

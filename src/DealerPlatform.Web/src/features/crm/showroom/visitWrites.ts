@@ -1,6 +1,6 @@
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError, problemType, toApiError } from "../../../api/problem";
+import { ApiError, problemType, toApiError, type OpenVisitRef } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAppMutation } from "../../../api/useAppMutation";
 import { useAuth } from "../../../app/useAuth";
@@ -9,6 +9,9 @@ import { crmKeys } from "../crmKeys";
 import { crmErrorMessage, isUnclearOutcome, mayBeAccessChange } from "../crmProblems";
 import type { BoardVisit, OpenVisits, StartVisitRequest, StartVisitResponse } from "../crmTypes";
 import { readAgain } from "../readAgain";
+import { READ_AGAIN_LIMIT_MS } from "./showroomTiming";
+import { isSavingAt, useSavingAt } from "./storeSaves";
+import { withinWriteLimit } from "./writeLimit";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -26,7 +29,8 @@ export type EndVisitOutcome =
   | { kind: "notEnded"; line: string };
 
 /**
- * Ends visits at one store (`endShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back. A visit that
+ * Ends visits at one store (`endShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back (`busy`), and
+ * not while any other save runs at the store (`waits`). A visit that
  * ended leaves the open visits on screen at once; then the open visits, every day's list and the up queue (its salesperson may be free
  * again) are read again, for the store it was sent for. A refusal because it had ended, and an unclear outcome, read them again too.
  * Nothing is sent again by itself. A 403 or 404 reads `/api/me` again: no visit is ever deleted, so a 404 means the right to it went.
@@ -38,6 +42,7 @@ export function useEndVisit(storeId: string) {
   const [running, setRunning] = useState(false);
   const mutationKey = [...crmKeys.openVisits(storeId), "end"];
   const busy = useIsMutating({ mutationKey }) > 0 || running;
+  const waits = useSavingAt(storeId) || running;
 
   /** Reads the store's days and queue again, without waiting for them. */
   const readTheRest = (store: string) => {
@@ -51,7 +56,7 @@ export function useEndVisit(storeId: string) {
     mutationFn: async ({ store, visitId, outcome }: { store: string; visitId: string; outcome: string }, { api }) => {
       // A read already on its way would put the visit back.
       await queryClient.cancelQueries({ queryKey: crmKeys.openVisits(store) });
-      const { data, error, response } = await api.POST("/api/showroom/visits/{id}/depart", { params: { path: { id: visitId } }, body: { outcome } });
+      const { data, error, response } = await withinWriteLimit((signal) => api.POST("/api/showroom/visits/{id}/depart", { params: { path: { id: visitId } }, body: { outcome }, signal }));
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
@@ -72,13 +77,13 @@ export function useEndVisit(storeId: string) {
     }
     if (error instanceof ApiError && error.status === 409 && error.type === problemType("visit-already-ended")) {
       readTheRest(storeId);
-      await readAgain(queryClient, key);
+      await readAgain(queryClient, key, READ_AGAIN_LIMIT_MS);
       return { kind: "alreadyEnded" };
     }
     if (isUnclearOutcome(error)) {
       const since = queryClient.getQueryState(key)?.dataUpdatedAt ?? 0;
       readTheRest(storeId);
-      return { kind: "unclear", readSince: (await readAgain(queryClient, key)) ? undefined : since };
+      return { kind: "unclear", readSince: (await readAgain(queryClient, key, READ_AGAIN_LIMIT_MS)) ? undefined : since };
     }
     if (error instanceof ApiError && error.status === 400 && error.fieldErrors !== undefined && "outcome" in error.fieldErrors) return { kind: "badOutcome" };
     return { kind: "notEnded", line: crmErrorMessage(error) };
@@ -87,7 +92,7 @@ export function useEndVisit(storeId: string) {
   const end = async (visitId: string, outcome: string): Promise<EndVisitOutcome> => {
     let result: EndVisitOutcome = { kind: "ignored" };
     await runOnce(async () => {
-      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      if (isSavingAt(queryClient, storeId)) return;
       setRunning(true);
       try {
         await mutation.mutateAsync({ store: storeId, visitId, outcome });
@@ -102,18 +107,28 @@ export function useEndVisit(storeId: string) {
     return result;
   };
 
-  return { end, busy };
+  return { end, busy, waits };
 }
 
 export type EndVisits = ReturnType<typeof useEndVisit>;
 
 /** How logging a walk-in went. `ignored`: another one was running, or the session ended; nothing is said. */
 export type StartVisitOutcome =
-  /** `visit` as the list read after it shows it (undefined: the list could not be read), and whether the customer has another open one. */
-  | { kind: "saved"; answer: StartVisitResponse; visit: BoardVisit | undefined; another: boolean }
+  /**
+   * `visit` as the list read after it shows it (undefined: the list could not be read). Also a retry that found its first try's visit;
+   * `endedSince`: that one has ended by now, as the whole list lacks it, so nobody is in the showroom because of it.
+   */
+  | { kind: "saved"; answer: StartVisitResponse; visit: BoardVisit | undefined; endedSince: boolean }
   | { kind: "ignored" }
+  /**
+   * The customer has been in the showroom since earlier today; the open visits were asked for again. `listReadAt`: when the list on screen
+   * at the refusal had been read, so that only a later one can say that the visit has ended.
+   */
+  | { kind: "alreadyHere"; openVisit: OpenVisitRef; listReadAt: number }
   /** Nobody was named and nobody can take the customer; the queue was asked for again. */
   | { kind: "nobodyAvailable" }
+  /** The retry key was refused: another try needs a new one. */
+  | { kind: "keyRefused" }
   /** Nobody can say whether it was logged. `readSince`: the open visits were not read again; the time of the read on screen. */
   | { kind: "unclear"; readSince: number | undefined }
   /** The person may no longer do this here. */
@@ -123,9 +138,11 @@ export type StartVisitOutcome =
   | { kind: "notLogged"; line: string };
 
 /**
- * Logs walk-ins at one store (`startShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back. Once logged,
+ * Logs walk-ins at one store (`startShowroomVisit`, `lead.write` there), one at a time, also across a store switch and back (`busy`),
+ * and not while any other save runs at the store (`waits`). Once logged,
  * the open visits are read again, for the store it was sent for, before it says so; the up queue, the days' lists and what the CRM shows
- * of the customer are marked to be read again. Nothing is sent again by itself: after an unclear outcome only the open visits can tell.
+ * of the customer are marked to be read again. Nothing is sent again by itself. After an unclear outcome the same request with the same
+ * `clientKey` may be sent again: the server answers the first try's visit when there is one (CRM return visits design 4.1).
  */
 export function useStartVisit(storeId: string) {
   const queryClient = useQueryClient();
@@ -134,6 +151,7 @@ export function useStartVisit(storeId: string) {
   const [running, setRunning] = useState(false);
   const mutationKey = [...crmKeys.openVisits(storeId), "start"];
   const busy = useIsMutating({ mutationKey }) > 0 || running;
+  const waits = useSavingAt(storeId) || running;
   const openKey = crmKeys.openVisits(storeId);
 
   const readTheRest = () => {
@@ -145,7 +163,7 @@ export function useStartVisit(storeId: string) {
     mutationKey,
     gcTime: 0,
     mutationFn: async (body: StartVisitRequest, { api }) => {
-      const { data, error, response } = await api.POST("/api/showroom/visits", { body });
+      const { data, error, response } = await withinWriteLimit((signal) => api.POST("/api/showroom/visits", { body, signal }));
       if (data === undefined || !response.ok) throw toApiError(response, error);
       return data;
     },
@@ -163,13 +181,20 @@ export function useStartVisit(storeId: string) {
       return { kind: "lostAccess" };
     }
     if (error instanceof ApiError && error.status === 409 && error.type === problemType("no-salesperson-available")) {
-      await readAgain(queryClient, crmKeys.upQueue(storeId));
+      await readAgain(queryClient, crmKeys.upQueue(storeId), READ_AGAIN_LIMIT_MS);
       return { kind: "nobodyAvailable" };
     }
+    if (error instanceof ApiError && error.openVisit !== undefined) {
+      const listReadAt = queryClient.getQueryState(openKey)?.dataUpdatedAt ?? 0;
+      readTheRest();
+      await readAgain(queryClient, openKey, READ_AGAIN_LIMIT_MS);
+      return { kind: "alreadyHere", openVisit: error.openVisit, listReadAt };
+    }
+    if (error instanceof ApiError && error.status === 409 && error.type === problemType("conflict")) return { kind: "keyRefused" };
     if (isUnclearOutcome(error)) {
       const since = queryClient.getQueryState(openKey)?.dataUpdatedAt ?? 0;
       readTheRest();
-      return { kind: "unclear", readSince: (await readAgain(queryClient, openKey)) ? undefined : since };
+      return { kind: "unclear", readSince: (await readAgain(queryClient, openKey, READ_AGAIN_LIMIT_MS)) ? undefined : since };
     }
     if (error instanceof ApiError && error.status === 400 && error.fieldErrors !== undefined) {
       if ("salespersonId" in error.fieldErrors) {
@@ -181,24 +206,16 @@ export function useStartVisit(storeId: string) {
     return { kind: "notLogged", line: crmErrorMessage(error) };
   };
 
-  /** Reads the open visits now; whether an answer came. What they say is then in `openNow`. */
-  const readOpen = () => readAgain(queryClient, openKey);
-  const openNow = () => queryClient.getQueryData<OpenVisits>(openKey);
-
   const start = async (body: StartVisitRequest): Promise<StartVisitOutcome> => {
     let result: StartVisitOutcome = { kind: "ignored" };
     await runOnce(async () => {
-      if (queryClient.isMutating({ mutationKey }) > 0) return;
+      if (isSavingAt(queryClient, storeId)) return;
       setRunning(true);
       try {
         const answer = await mutation.mutateAsync(body);
-        const visits = (await readOpen()) ? (openNow()?.visits ?? []) : [];
-        result = {
-          kind: "saved",
-          answer,
-          visit: visits.find((v) => same(v.id, answer.visitId)),
-          another: visits.some((v) => same(v.customerId, answer.customerId) && !same(v.id, answer.visitId)),
-        };
+        const list = (await readAgain(queryClient, openKey, READ_AGAIN_LIMIT_MS)) ? queryClient.getQueryData<OpenVisits>(openKey) : undefined;
+        const visit = list?.visits.find((v) => same(v.id, answer.visitId));
+        result = { kind: "saved", answer, visit, endedSince: answer.replayed && visit === undefined && list?.more === false };
       } catch (error) {
         if (!isSessionEnded(error)) result = await refusalOf(error);
       } finally {
@@ -209,5 +226,5 @@ export function useStartVisit(storeId: string) {
     return result;
   };
 
-  return { start, busy, readOpen, openNow };
+  return { start, busy, waits };
 }

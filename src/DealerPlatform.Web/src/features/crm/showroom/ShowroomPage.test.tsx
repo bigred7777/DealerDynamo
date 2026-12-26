@@ -1,11 +1,12 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderCrmArea, type CrmAreaOptions } from "../../../test/crmArea";
+import { heldLimits } from "../../../test/crmShowroomPage";
 import { crmStore, crmStoreIds, exampleStore, managerCodes } from "../../../test/fixtures/crm";
-import { queueOf, showroomPeople as p, walkIn, type QueueMember, type ShowroomFailure } from "../../../test/fixtures/crmShowroom";
+import { queueOf, showroomPeople as p, visitOf, walkIn, type QueueMember, type ShowroomFailure } from "../../../test/fixtures/crmShowroom";
 import { appSettled } from "../../../test/settled";
 
 /**
@@ -830,6 +831,52 @@ describe("Showroom: Remove", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(writes(app)).toEqual([{ method: "DELETE", path: `${queuePath}/${p.morgan}`, body: undefined }]);
     await noAxeViolations();
+  });
+
+  // Final review B, I2.
+  it("A_change_that_is_never_answered_lets_go_after_its_time_limit_and_the_next_one_goes_through", async () => {
+    const user = userEvent.setup();
+    const limits = heldLimits();
+    const app = openAsManager(queueOf(p.riley, p.me));
+    await list();
+    app.crm.hold("POST", `${queuePath}/away`);
+    await user.click(button("Step away"));
+    await waitFor(() => {
+      expect(writes(app)).toHaveLength(1);
+    });
+    expect(button("Step away")).toHaveAttribute("aria-disabled", "true");
+    limits.pass();
+    expect(await screen.findByText("We could not tell whether the queue was changed.")).toBeInTheDocument();
+    expect(screen.getByText("The queue was read again. Check it before you try again.")).toBeInTheDocument();
+    await user.click(button("Step away"));
+    expect(await screen.findByText("You are marked as away.")).toBeInTheDocument();
+    expect(writes(app)).toHaveLength(2);
+  });
+
+  it("While_something_else_is_saved_at_the_store_Remove_waits_and_says_so", async () => {
+    const user = userEvent.setup();
+    const visit = visitOf(1);
+    const queue = queueOf([p.riley, "WithCustomer"], p.morgan, p.me);
+    const harbor = crmStore({ rooftopId: crmStoreIds.harbor, name: "Harbor Motors" });
+    const app = openAsManager(queue, { stores: [manager, harbor], crm: { showroom: { queues: { [storeId]: queue }, visits: { [storeId]: [visit] } } } });
+    await list();
+    const held = app.crm.hold("POST", `/api/showroom/visits/${visit.id}/handover`);
+    await user.click(await screen.findByRole("button", { name: "Hand to the next person up: Jordan Sample" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Hand over" }));
+    await held.arrived;
+    // To another store and back: the dialog has gone, and the handover still runs.
+    for (const store of [harbor.rooftopId, storeId]) {
+      fireEvent.change(screen.getByRole("combobox", { name: "Store", hidden: true }), { target: { value: store } });
+    }
+    await user.click(await screen.findByRole("button", { name: "Remove: Riley Example" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Another change at this store is still being saved.")).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Remove" }));
+    expect(writes(app)).toHaveLength(1);
+    held.release();
+    await waitFor(() => {
+      expect(dialog.getByRole("button", { name: "Remove" })).not.toHaveAttribute("aria-disabled");
+    });
   });
 
   it("Someone_already_gone_is_said_in_the_dialog_which_leaves_only_Close", async () => {

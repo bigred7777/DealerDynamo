@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../../api/problem";
 import { ErrorState, Spinner } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
-import type { RandomFill } from "../chatModel";
+import type { RandomFill } from "../../../app/newUuid";
 import type { ConversationSource } from "../chatQueries";
 import { chatWords } from "../chatWords";
 import { Composer } from "./Composer";
