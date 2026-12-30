@@ -80,7 +80,8 @@ session sees a dealership's key rows only with that dealership's id in `SESSION_
   drift check skipped. <reason>` and goes on. After step (c), a run without `--remove-plain-people` needs no key.
 - **EXECUTE on `[identity].usp_CreateInvite` and SELECT on `platform.MigratorMarker` for the API's and the Workers' login.** The start-up
   check (section 4.5) uses both. The runtime role `dp_app` holds both, through `security.ProcAccess` and `security.TableAccess`
-  (`ReadOnly`); a login without them fails the check and the host refuses to start with the "not at step (c)" message.
+  (`ReadOnly`); a login without them fails the check and the host refuses to start with the "not at step (c)" message. The general check of
+  the database's migrations uses EXECUTE on `platform.usp_ListAppliedMigrations`, which `dp_app` also holds through `security.ProcAccess`.
 - **The migrator's login can read `sys.dm_db_partition_stats`** (VIEW DATABASE STATE): `--verify-people` and step (d) count rows with it.
   The database owner can.
 
@@ -289,6 +290,10 @@ The refusal says: "The database is not at rollout step (c) of people data encryp
 migration IdentityInviteFingerprintRequired or the procedures of that run are not applied, or no migrator run has completed since): ...
 Run the migrator for this build first." and names no person. When it passes, each host logs `The database is at rollout step (c) of people
 data encryption.` (also at step (d)). The check runs in every environment except `Test`.
+
+Before it, both processes check that the database has every migration of their build: see
+[Start-up check and health checks](crm-intake.md#9-start-up-check-and-health-checks). While the database cannot be reached, this check waits
+with that one instead of ending the process.
 
 ## 5. Rollout, step by step
 

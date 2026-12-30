@@ -3,7 +3,7 @@
 This guide is for the operator who deploys DealerPlatform's CRM module (Plans 3 and 4). It covers connecting lead providers (ADF over
 HTTP and by email), real SMS and email delivery through Twilio and SendGrid (provider webhooks, onboarding, entitlements and allowances,
 the go-live checklist: section 3A), consent and quiet hours, marketing campaigns and unsubscribe links, the job scheduler and reporting. It
-ends with every setting the CRM needs, in one table.
+ends with every setting the CRM needs, in one table (section 8), and what the two processes check when they start (section 9).
 
 > The repository is public. Never commit a signing key, connection string, vault name, tenant id, token or provider credential.
 > Every value marked *secret* below comes from the environment (App Service / Container Apps settings, Key Vault references,
@@ -982,3 +982,44 @@ Information, because they write the raw request path (route keys and tokens). Th
 The forwarded-headers settings (`Hosting:KnownProxies`, `Hosting:KnownNetworks`) and `Realtime:AllowedOrigins` are platform
 settings, not CRM ones, but the per-IP limits above depend on them: behind a reverse proxy, configure the proxy as known so the
 client IP is the caller's, not the proxy's.
+
+---
+
+## 9. Start-up check and health checks
+
+**The database must have every migration of the build.** When they start, the API and the Workers compare the migrations applied to the
+database, those of the platform and those of the account store, with the ones they were built with. This runs in every environment and has no
+setting. Always run the migrator of a build before you start that build.
+
+| What they find | What happens | What the log says |
+|---|---|---|
+| Every migration is applied | They start. | `The database has all <n> migrations of this build.` (Information) |
+| Migrations are missing | They refuse: the process ends with an exit code other than 0. | `The database is missing <n> platform migration(s) of this build: <ids>. Run the migrator before starting this build.` (Error; a second line for `account` migrations) |
+| The database has migrations the build does not know | They start: an application may be rolled back while the database stays. | `The database has <n> migration(s) that this build does not know: <ids>.` (Warning) |
+| The database answers, but the history cannot be read | They refuse, as above. The migrator of this build has not completed on the database, or the login lost EXECUTE on `platform.usp_ListAppliedMigrations`; the migrator puts it back. | `The database answers, but its migration history cannot be read by the application's login (SQL error <n>)` (Error) |
+| The database cannot be reached, in up to three attempts of at most 5 seconds each | Nobody refuses, and nothing is said about migrations; see below. | `The database cannot be reached (<reason>), so its schema is not verified.` |
+
+Both read the history on `ConnectionStrings:App` (role `dp_app`), which may run that one procedure and has no right on the history tables.
+
+**While the database cannot be reached** the processes keep running and ask it again every 5 seconds:
+
+- The **API** listens but serves nothing: `/health/live` answers 200, `/health/ready` 503, and every other request 503 with
+  `Retry-After: 5`. It logs one Error. When the database answers and is current, it serves without a restart; when migrations are missing, it
+  logs them, stops, and exits with 1.
+- The **Workers** hold their whole start: no message is relayed or consumed and no job runs. They log a Warning at once and then every minute.
+  They wait for the first answer without a limit.
+
+A database that goes away later does not change the outcome of this check; the `sql-*` checks report it.
+
+**Health routes (API, no sign-in).** `/health/live` answers 200 while the process runs and checks nothing else: use it to decide about a
+restart. `/health/ready` answers 200 or 503: use it to decide whether the instance gets requests. It names each check and its status, never an
+error text.
+
+| Check | Not healthy when |
+|---|---|
+| `schema` | the database is not yet known to have every migration of the build (503) |
+| `sql-app`, `sql-identity`, `sql-platform` | that login cannot reach the database (503) |
+| `redis` | Redis cannot be reached: `Degraded`, still 200, because the API works without it |
+
+**The Workers have no address to ask.** They check `rabbitmq` and `schema` at intervals and log `Health check <name> is <status>` (Warning)
+for each one that is not healthy. While their start is held these checks do not run yet; the start-up warning above is the sign.
