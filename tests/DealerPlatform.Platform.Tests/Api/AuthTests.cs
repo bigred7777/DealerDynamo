@@ -647,6 +647,7 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(new Dictionary<string, string?>
         {
             ["sql-app"] = "Healthy", ["sql-identity"] = "Healthy", ["sql-platform"] = "Healthy", ["redis"] = "Healthy",
+            ["schema"] = "Healthy", // every migration of this build is applied (SchemaStartupCheck)
         }, checks);
         Assert.Null(_api.Services.GetService<DealerPlatform.Messaging.RabbitMqConnection>());
 

@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Identity.Schema;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
@@ -106,6 +107,8 @@ public static class PlatformServices
         // People data encryption (Task 2): the one reader and the one writer of people's encrypted names and addresses. Refuses to start
         // where Unicode normalisation does not compose (no ICU).
         services.AddPeopleDirectory();
+        // Refuse to run on a database that is missing migrations of this build; serve nothing until that is known (SchemaGateMiddleware).
+        services.AddSchemaStartupCheck(new SchemaCheckOptions(connections.App));
         // People data encryption Task 7: refuse to start on a database before rollout step (c).
         services.AddHostedService<PeopleSchemaStartupCheck>();
 

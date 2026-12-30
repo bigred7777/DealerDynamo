@@ -9,6 +9,7 @@ using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Crm;
+using DealerPlatform.Security.People;
 using DealerPlatform.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -66,6 +67,7 @@ app.UsePlatformForwardedHeaders();
 app.UseMiddleware<CorrelationMiddleware>();
 app.UseMiddleware<RequestLoggingMiddleware>(); // inside the correlation scope; secret path segments redacted
 app.UsePlatformExceptionHandler();
+app.UseMiddleware<SchemaGateMiddleware>(); // 503 to everything but the health routes until the database's schema is verified
 app.UseRouting();
 // Plan 6 Task 1: the web app's files and index.html fallback (GET/HEAD, no endpoint matched, not a reserved prefix), answered before
 // authentication so they are anonymous and touch no cookie; nosniff on every response.
@@ -94,4 +96,7 @@ app.MapChatEndpoints();
 app.MapPlatformRealtime();
 app.MapPlatformOpenApi(); // GET /openapi/v1.json: Development and Test only; anonymous, no tenant resolution
 
+var schema = app.Services.GetRequiredService<SchemaGate>();
 app.Run();
+// A database that answered only after the start and turned out to lack migrations stopped the host: not a normal end.
+return schema.State == SchemaState.Refused ? 1 : 0;

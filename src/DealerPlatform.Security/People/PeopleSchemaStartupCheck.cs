@@ -22,21 +22,37 @@ namespace DealerPlatform.Security.People;
 /// never removed: once one run has completed, a later run that dies leaves that earlier marker in place, and this check passes on what it left
 /// (final re-review N2).
 /// </para>
+/// <para>
+/// With a <see cref="SchemaGate"/> (both hosts have one) it steps aside while the database could not be reached: the schema check then runs
+/// <see cref="ProblemAsync"/> itself as soon as the database answers, before anything is served.
+/// </para>
 /// </summary>
 public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContext> contexts, IHostEnvironment environment,
-    ILogger<PeopleSchemaStartupCheck> logger) : IHostedService
+    ILogger<PeopleSchemaStartupCheck> logger, SchemaGate? gate = null) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         // CRM daily work Task 1: the build-time OpenAPI generator (GetDocument.Insider) starts the API host with placeholder connection strings
         // only to read its endpoints; it serves nothing and reaches no database, so the check would only stop the document being written.
-        if (environment.IsEnvironment("Test") || IsOpenApiDocumentGenerator(System.Reflection.Assembly.GetEntryAssembly()))
+        if (environment.IsEnvironment("Test") || IsOpenApiDocumentGenerator(System.Reflection.Assembly.GetEntryAssembly())
+            || gate is { IsCurrent: false })
             return;
-        // A context bound to no real dealership: the query reads only the table's metadata.
-        await using var db = contexts(Guid.NewGuid());
-        if (await StepCProblemAsync(db, cancellationToken) is { } problem)
+        if (await ProblemAsync(contexts, environment, cancellationToken) is { } problem)
             throw new InvalidOperationException(problem);
         LogVerified(logger);
+    }
+
+    /// <summary>
+    /// <see cref="StepCProblemAsync"/> on a context of its own, bound to no real dealership (the queries read only metadata and the marker); null
+    /// in the Test environment, which skips the check.
+    /// </summary>
+    public static async Task<string?> ProblemAsync(Func<Guid, PlatformDbContext> contexts, IHostEnvironment environment, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(contexts);
+        if (environment.IsEnvironment("Test"))
+            return null;
+        await using var db = contexts(Guid.NewGuid());
+        return await StepCProblemAsync(db, ct);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

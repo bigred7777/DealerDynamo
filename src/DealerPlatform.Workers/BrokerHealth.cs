@@ -7,7 +7,7 @@ namespace DealerPlatform.Workers;
 
 /// <summary>
 /// The Workers' broker check (ruling R18 moved it here from the API, which never publishes): check <c>rabbitmq</c> opens (or reuses)
-/// the consumers' connection. The Workers host has no HTTP endpoint, so <see cref="BrokerHealthLogPublisher"/> logs a warning
+/// the consumers' connection. With <c>schema</c> (SchemaStartupCheck) these are the Workers' checks. The Workers host has no HTTP endpoint, so <see cref="BrokerHealthLogPublisher"/> logs a warning
 /// whenever the periodic report is not healthy; an orchestrator probe can resolve <see cref="HealthCheckService"/> the same way.
 /// Results carry no exception or connection detail (the URI holds credentials): only the error type is logged.
 /// </summary>

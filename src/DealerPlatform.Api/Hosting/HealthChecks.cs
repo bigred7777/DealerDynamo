@@ -12,7 +12,8 @@ namespace DealerPlatform.Api.Hosting;
 /// (dp_identity) and platform (dp_platform) logins must answer (Unhealthy: HTTP 503, the instance leaves rotation); Redis is
 /// reported Degraded when unreachable (HTTP 200: the API keeps serving through its SQL fallbacks and fail-open limits, so a Redis
 /// outage must not take every instance out of rotation). RabbitMQ is not checked: the API never publishes (the outbox relay in the
-/// Workers process does, and Workers checks the broker). Anonymous; the response names each check and its status only, never an
+/// Workers process does, and Workers checks the broker). <c>schema</c> (<c>SchemaStartupCheck</c>, registered with it) is Unhealthy until every
+/// migration of this build is known to be applied. Anonymous; the response names each check and its status only, never an
 /// exception message or connection detail.
 /// </summary>
 public static class HealthChecks

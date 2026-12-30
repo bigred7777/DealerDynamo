@@ -4,6 +4,7 @@ using DealerPlatform.Crm;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Identity.Schema;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
@@ -68,6 +69,10 @@ public static class WorkersHost
     {
         var connections = WorkersConnectionStrings.From(configuration);
         services.TryAddSingleton(TimeProvider.System);
+
+        // Refuse to run on a database that is missing migrations of this build; hold the whole start until that is known, so the relay, the
+        // consumers and the scheduler below never run on a schema that was not checked.
+        services.AddSchemaStartupCheck(new SchemaCheckOptions(connections.App) { HoldStart = true });
 
         var rabbit = configuration.GetSection(RabbitMqOptions.SectionName).Get<RabbitMqOptions>() ?? new RabbitMqOptions();
         services.AddSingleton(_ => configuration.GetSection(RedisOptions.SectionName).Get<RedisOptions>() ?? new RedisOptions());
