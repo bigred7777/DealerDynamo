@@ -113,6 +113,7 @@ The walk-in saves as usual. The toast adds: "Their visit of 23 Dec 2026 was stil
 ### 5.3 Open visits
 Each visit gains "Hand to the next person up" for a manager, and "Take this customer myself" for a salesperson who may. Each opens a dialog that
 names the customer, their salesperson and, for the first, who is next up; only the dialog's own button does it (changed on 25 Dec 2026, see 9.2).
+Since 30 Dec 2026 the list offers only the first: "Take this customer myself" is in the walk-in dialog alone (see 9).
 
 ### 5.4 Retries
 The dialog makes one key when it opens and sends it with every try for the same person; it makes a new key whenever the person changes
@@ -164,6 +165,13 @@ followed, without any change of the server's behaviour:
 button that confirms ignores a click that is part of a double click, whose first click opened the dialog; and a press on another row, which no
 person can make behind the dialog, opens a dialog of its own. The rest of what it found is recorded in 9.4 and 9.5.
 
+**Decided by the owner on 30 Dec 2026:**
+
+- **"Take this customer myself" is offered only in the walk-in dialog**, when somebody tries to log a customer who is in the showroom already,
+  also from "Log a showroom visit" on the customer and lead pages. It was removed from the open visits, for everybody. There a manager still has
+  "Hand to the next person up", which asks first. The server is unchanged.
+- **BDC agents may take a visit.** Anyone with `lead.write` at the store who can take customers there may, as it was built.
+
 ### 9.1 Server (section 4)
 
 - **The order in a walk-in's transaction:** the store's queue lock; the retry key; the checks of the ids named; the customer; the opportunity; the open
@@ -186,9 +194,9 @@ person can make behind the dialog, opens a dialog of its own. The rest of what i
 
 ### 9.2 Screens, and where they differ from section 5
 
-- **5.3 was written for a menu on each visit.** There is no menu: the actions are buttons under each visit.
-- **A visit left open since an earlier day has no handover buttons**, only End visit: that customer has most likely gone.
-- **The two buttons in the list only open a dialog that asks**, so the "one press" of section 2 is given up there. What it sends
+- **5.3 was written for a menu on each visit.** There is no menu: a manager has a button under each visit.
+- **A visit left open since an earlier day has no handover button**, only End visit: that customer has most likely gone.
+- **The button in the list only opens a dialog that asks** (there were two until 30 Dec 2026), so the "one press" of section 2 is given up there. What it sends
   names the visit and the salesperson it shows, however the rows move meanwhile. When the visit ends or gets somebody else, it says so and can only
   be closed. After it closes, and when a visit leaves the list, the focus goes to the list's heading, never to a button of another visit. In the
   walk-in dialog nothing asks again: it is about one customer already.
@@ -237,8 +245,8 @@ the causes are not proven. The showroom tests' shared wait was also corrected: i
 **End to end.** `e2e/crm-showroom.spec.ts` gained five tests (16 now), in the pages of a manager and two salespeople, with the real broker and live
 connection: a salesperson who greets a customer who is here is stopped and tells their salesperson, in whose own page "You're up" appears, while a
 second call within the minute sends nothing; a manager hands the visit to the next person up and both salespeople are told; the customer typed as
-new, under another name and with the same email, is stopped by the server's own refusal; the other salesperson takes the visit back from the list,
-once the dialog was confirmed, and the customer's history names everybody; a walk-in for a person with a name only, whose first answer is
+new, under another name and with the same email, is stopped by the server's own refusal; the other salesperson takes the visit back (from the list
+at first, and since 30 Dec 2026 from the walk-in dialog, while the list offers it to nobody), and the customer's history names everybody; a walk-in for a person with a name only, whose first answer is
 dropped, is one visit when it is sent again, with the same key. They were written after the code they test, so none was seen to fail first.
 
 Not end to end, and covered as said: **a return on a later day** (section 6 asks for it; the stack cannot move a store's day): server and unit
@@ -314,9 +322,6 @@ says when it will work. **A write that is never answered**: unit tests only.
 ### 9.6 For the owner
 
 - The two questions of section 8 were answered with the approval of 25 Dec 2026: two minutes, and tell first.
-- **Who can take a visit** is anyone with `lead.write` at the store, BDC agents included: the up queue's own rule. Every such person sees "Take this
-  customer myself" on each colleague's open visit; it asks first now. Decision 4 was about somebody who was stopped at a walk-in.
-  Should the list offer it too? Open.
 - **A check at start-up that the schema is current** would close the rollout gap of 9.5 for good. It is a later change.
 - A salesperson in Chat, in Administration or offline is never told of a call or a handover.
 - **People-encryption rollout step (d) comes before this build**, or it fails with "Invalid column name 'ClientKey'": see the go-live checklist in

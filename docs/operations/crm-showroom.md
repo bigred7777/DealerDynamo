@@ -145,8 +145,9 @@ customer since 2:10 PM." It then offers what you may do:
   the button is in its place but does not work yet, and the page says why: "Tell Riley Example first. Two minutes later you can hand the customer
   to the next person up." Once they were told it says when: "You can hand the customer to the next person up at 3:07 PM." It works at once when
   there is nobody to wait for: the visit has no salesperson, or theirs is Away, not in the queue, or cannot take customers here.
-- **"Take this customer myself"** gives the visit to you, without waiting. You become "With a customer" and keep your place in the queue. You have
-  it when you can take customers at the store.
+- **"Take this customer myself"** gives the visit to you, without waiting. You become "With a customer" and keep your place in the queue.
+  Everybody who can take customers at the store has it: salespeople, BDC agents and managers. This is the only place to take a colleague's
+  customer yourself: the list "In the showroom now" does not offer it.
 - **"Show the visit"** takes you to it on the Showroom page. If the visit is your own, this is all there is: "You have been with this customer
   since 2:10 PM."
 
@@ -212,17 +213,15 @@ Example." If you have more than one store, it begins with the store's name. It g
 
 ## Handing a visit over from the list
 
-You do not need to open "Log a walk-in" to change who has a customer. Under each visit from today in "In the showroom now":
-
-- Managers have "Hand to the next person up".
-- Everybody who can take customers at the store has "Take this customer myself" on a colleague's visit.
+Managers do not need to open "Log a walk-in" to give a customer to somebody else: under each colleague's visit from today in "In the
+showroom now" they have "Hand to the next person up". To take a colleague's customer yourself, press "Log a walk-in" and find the customer (see
+"The customer is in the showroom already" above).
 
 The page asks first, because this cannot be undone: a turn in the queue is used, people are told, and the customer's history says so. The
-dialog names the customer and who they are with, for example "Jordan Sample, with Riley Example." For the next person up it also says who that is
-now: "Next up: Morgan Example", "Nobody else is available to take the customer." or "Who is next up cannot be read right now." Press "Hand over" or
-"Take this customer" to do it, or "Cancel".
+dialog names the customer and who they are with, for example "Jordan Sample, with Riley Example.", and says who is next up now: "Next up: Morgan
+Example", "Nobody else is available to take the customer." or "Who is next up cannot be read right now." Press "Hand over" to do it, or "Cancel".
 
-The salesperson who had the visit is told, and so is the next person up when it goes to them. If the visit gets somebody else while the dialog is
+The salesperson who had the visit is told, and so is the next person up. If the visit gets somebody else while the dialog is
 open, or ended just as you pressed, it says "The visit changed."; if it ends while you look at it, "The visit has ended." Nothing was done then:
 press "Close" and look at the list.
 
@@ -291,8 +290,8 @@ At each store your administrator gives them the role.
 
 | Role | On the Showroom page |
 |---|---|
-| Salesperson, BDC Agent | See everything on the page, log walk-ins, end visits, tell a visit's salesperson, take a customer themselves, and join, leave, step away and come back themselves. |
-| Sales Manager, General Manager | The same, and hand a visit to the next person up at once, and move people up and down and remove them. |
+| Salesperson, BDC Agent | See everything on the page, log walk-ins, end visits, tell a visit's salesperson, take a colleague's customer themselves in the walk-in dialog, and join, leave, step away and come back themselves. |
+| Sales Manager, General Manager | The same, and hand a visit to the next person up at once, also from the list, and move people up and down and remove them. |
 | Administrator | Everything, at every store. |
 | Service Advisor, Office, F&I Manager, Parts Counter, Technician | No Showroom page. |
 
