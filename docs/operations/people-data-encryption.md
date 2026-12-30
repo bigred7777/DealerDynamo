@@ -301,6 +301,17 @@ Production is roll-forward only: the schema never goes back (section 5.5). Run `
 output. The steps are migrations; which build applies them depends on what is merged, so each step below says what a run does, whatever the
 build.
 
+**A build that checks its migrations at start-up does not start before step (d) is applied** (section 4.5; every build that contains the
+migration `MigrationHistoryReader`, called **a checking build** below). Step (d) and the migrations after it belong to that build, so while the
+migrator holds them back the build finds them missing, names them and refuses. On a database with people, finish step (d) first, in one of
+these two orders (30 Dec 2026):
+
+1. **An earlier build serves meanwhile.** A Task 7 build or later that is not a checking build serves on every instance at step (c). Then run
+   the migrator of the checking build with `--remove-plain-people` (section 5.4), and deploy the checking build.
+2. **Nothing serves meanwhile.** Stop every instance of the API and the Workers. Run the migrator of the checking build without the switch
+   (steps (a) to (c), exit 0), then `--verify-people`, then the migrator with `--remove-plain-people` (section 5.4). Then start the checking
+   build. Plan the outage for both runs and the table rebuilds.
+
 **A database with no people** (a new environment; `platform.User` has no row at all, of any dealership, listed in `platform.Tenant` or
 not): one migrator run of a build containing every step applies all four, with no key needed for people and no switch.
 
@@ -313,7 +324,8 @@ the new build shows the old name and step (d) drops the new one. Two paths:
 - **Through the Tasks 1 to 6 build** (the plan's order): deploy it on every instance first (its migrator converts everyone; it writes both
   the plain and the encrypted values, so the rule above is not needed for it); then deploy this build. Application rollback stays possible
   to the Tasks 1 to 6 build until step (d) (section 5.3).
-- **Straight to this build** from an older build: allowed only with the older build stopped as above. This path has **no application
+- **Straight to this build** from an older build: allowed only with the older build stopped as above. With a checking build that is order 2
+  above: it stays stopped until step (d) is applied. This path has **no application
   rollback** after its first run: the only previous build is older than the Tasks 1 to 6 build, which section 5.3 calls not safe.
 
 Either way, this build's first run converts everyone (or repairs drifted rows), applies step (c), holds step (d) back with its line and
@@ -324,9 +336,9 @@ exits 0. Step (d) then waits until the operator runs the migrator with `--remove
 
 **Held-back migrations.** Until step (d) is applied on a database with people, every run without the switch also holds back **every later
 migration of both chains** (platform and account) whose id sorts after the step (d) migrations, and says so in its line ("and any later
-migration"). A later build that needs such a migration starts without it (unless its own start-up checks refuse). So on such a database,
-apply step (d) before deploying a build that adds migrations, or deploy that build with `--remove-plain-people` once section 5.4's
-precondition holds.
+migration"). A checking build then refuses to start and names every migration that was held back; an older build that needs one of them starts
+without it and fails on the requests that use it. So on such a database, apply step (d) before starting a build that adds migrations: run
+that build's migrator with `--remove-plain-people` once section 5.4's precondition holds.
 
 ### 5.1 Step (a): migration `PeopleEncryptedColumns`
 
@@ -368,7 +380,8 @@ precondition holds.
      deleted (they could never be accepted); prints the three counts. Then the fingerprint becomes required. Then the platform migrations
      before step (d) (today `MigratorRunMarker`, the marker's table).
   5. The procedures are re-applied (the three superseded ones refuse with 50162), the policies rebuilt, the grants applied.
-  6. Step (d) is held back, with its line; the completion marker is recorded; exit 0.
+  6. Step (d) is held back, with its line; the completion marker is recorded; exit 0. A checking build does not start yet: go on with step
+     (d) (section 5.4). A Task 7 build or later that is not a checking build may serve at this point.
 - **A run that dies part way** (between the platform and the account migration, in the procedures, the policy rebuild or the grants, or
   after them) leaves step (c) half applied or not completed: no completion marker is recorded by it, the new build refuses to start, the
   build that was serving keeps working on what is there, and the next migrator run (with or without the switch) completes step (c), holds
@@ -399,8 +412,11 @@ precondition holds.
   in `platform.User`: people of a dealership missing from `platform.Tenant` count, section 6.3) is not gated. The completion marker of (2)
   is never removed, so after the first completed run it is there even when a later run died (section 4.5): after a failed run, finish it
   with a run without the switch before passing the switch.
-- **Precondition for passing the switch:** a Task 7 build or later serving on every instance (an older build reads the plain columns: every
-  query of a person would fail until the new build is up, and the older build could never come back); for application rollback after
+- **Precondition for passing the switch:** no build older than Task 7 is running on any instance: either a Task 7 build or later serves on
+  every instance, or every instance is stopped (orders 1 and 2 at the start of section 5). An older build reads the plain columns: every
+  query of a person would fail until the new build is up, and the older build could never come back. The migrator's line "Once a build that
+  needs no plain column serves on every instance" means order 1; with every instance stopped, go on as soon as `--verify-people` is clean. A
+  checking build cannot serve before this run. For application rollback after
   step (d), the step (c) start-up fix (204b279) or later; `--verify-people` clean; the size of `platform.AuditLog` known and rehearsed
   (below); no index and no schema-bound reference on the plain columns, and no statistics on them except those SQL Server created by itself
   (`AutoCreated = 1`), by the query in section 4.4: any other makes the drop fail (SQL error 5074 or 4922, exit 6, nothing lost; remove it
@@ -428,7 +444,8 @@ precondition holds.
   rehearsal shows a statement needs longer than 7200 s, set `DEALERPLATFORM_MIGRATION_COMMAND_TIMEOUT_SECONDS` higher (or 0 for no limit)
   for that run; the rewrite converges over repeated runs, the rebuilds do not. On a development database the whole run took 11.9 s for 392
   people in 330 dealerships.
-- **Verify after:** clean, with `Rollout step (d) is applied: the plain columns are gone.`
+- **Verify after:** clean, with `Rollout step (d) is applied: the plain columns are gone.` Then a checking build starts, and logs `The database
+  has all <n> migrations of this build.`
 - **Application rollback:** only to a build containing the step (c) start-up fix (204b279) or later: its start-up check accepts a database
   without the plain `Email` column; db48156 without it refuses to start. Never older. Nothing brings the plain values back.
 

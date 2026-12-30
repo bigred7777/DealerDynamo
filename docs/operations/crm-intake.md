@@ -662,9 +662,10 @@ otherwise (never in CI by default).
       holds, and chat's reads must not deadlock with its sends. The migrator does not switch it on.
 - [ ] **Showroom, Workers.** The Workers must run the build with the showroom's personal push before anyone gets "You're up".
 - [ ] **Showroom, return visits: people-encryption step (d) first.** Apply rollout step (d) of the [people data encryption
-      runbook](people-data-encryption.md) (section 5.4) before this build starts. Until then the migrator holds back every later migration
-      and still exits 0: it skips `ShowroomVisitClientKey`, and this build fails with "Invalid column name 'ClientKey'" on the Showroom's reads
-      and writes. Check that `ShowroomOpenVisitIndex` and `ShowroomVisitClientKey` are both applied.
+      runbook](people-data-encryption.md) (sections 5 and 5.4) before this build starts. Until then the migrator holds back every later
+      migration and still exits 0, and the API and the Workers refuse to start: the log says `The database is missing <n> platform
+      migration(s) of this build:` with their names, `ShowroomOpenVisitIndex` and `ShowroomVisitClientKey` among them (section 9). Finish step
+      (d) while an earlier build serves, or with every instance stopped.
 - [ ] **Showroom, return visits: the migration.** `ShowroomVisitClientKey` is additive, no backfill; building the filtered index reads the
       table and blocks writes to it meanwhile: apply at a quiet hour on a large table.
 - [ ] **Showroom, the open-visit index is required.** The two reads of a store's open visits name `IX_ShowroomVisit_Open` in a hint and fail
