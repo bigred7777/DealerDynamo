@@ -55,14 +55,16 @@ public sealed record SchemaHistory(SchemaMigrations? Applied, bool Unreadable, s
         try
         {
             // One plain attempt, whose error is the answer: no retry inside the driver (it waits 10 s before one, longer than the time limit, so
-            // the reason would only ever read "time-out") and no pool (which replays an earlier failure for some seconds).
+            // the reason would only ever read "time-out"), no pool (which replays an earlier failure for some seconds), and the attempt's own
+            // limit instead of the connection string's, for a server that takes the connection and hangs.
+            var seconds = Math.Max(1, (int)timeout.TotalSeconds);
             await using var connection = new SqlConnection(
-                new SqlConnectionStringBuilder(connectionString) { ConnectRetryCount = 0, Pooling = false }.ConnectionString);
+                new SqlConnectionStringBuilder(connectionString) { ConnectRetryCount = 0, Pooling = false, ConnectTimeout = seconds }.ConnectionString);
             await connection.OpenAsync(limit.Token);
             await using var command = new SqlCommand("platform.usp_ListAppliedMigrations", connection)
             {
                 CommandType = System.Data.CommandType.StoredProcedure,
-                CommandTimeout = Math.Max(1, (int)timeout.TotalSeconds),
+                CommandTimeout = seconds,
             };
             await using var reader = await command.ExecuteReaderAsync(limit.Token);
             List<string> platform = [], accounts = [];

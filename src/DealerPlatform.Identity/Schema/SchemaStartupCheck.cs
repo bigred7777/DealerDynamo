@@ -26,20 +26,24 @@ public sealed record SchemaCheckOptions(string ConnectionString)
 
     public TimeSpan RetryInterval { get; init; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>How often a held start says that it still waits.</summary>
+    /// <summary>How often a host that waits says so again.</summary>
     public TimeSpan WarningInterval { get; init; } = TimeSpan.FromMinutes(1);
 }
 
 /// <summary>The database is out of date for this build. The message is fixed text; the errors logged before it name the migrations.</summary>
 public sealed class SchemaNotCurrentException() : InvalidOperationException(
-    "The database's schema does not match this build: see the error logged before this one. Run the migrator before starting this build.");
+    "The database's schema does not match this build: see the error logged before this one. Run the migrator before starting this build.")
+{
+    /// <summary>The message without a stack trace: the host logs this exception, and where it was thrown helps nobody.</summary>
+    public override string ToString() => $"{nameof(SchemaNotCurrentException)}: {Message}";
+}
 
 /// <summary>
 /// The API and the Workers run only against a database that has every migration of their build, of both chains (<see cref="PlatformDbContext"/>
 /// and <see cref="AccountsDbContext"/>). Compared in <see cref="StartingAsync"/>, which the host runs for every service before it starts any,
 /// so before the API listens and before the Workers relay, consume or claim anything.
 /// <list type="bullet">
-/// <item><b>Migrations missing:</b> one Error per chain with their ids, and the process ends with a non-zero exit code.</item>
+/// <item><b>Migrations missing:</b> one Error per chain with their ids, and the process ends with exit code 1 (<see cref="SchemaHostRun"/>).</item>
 /// <item><b>Migrations this build does not know</b> (an older build on a newer database): one Warning, and the host starts. Migrations are
 /// additive, and rolling the application back must stay possible.</item>
 /// <item><b>The database cannot be reached</b> (time-outs and refused logins included): nothing is said about migrations. The process keeps
@@ -116,14 +120,18 @@ public sealed partial class SchemaStartupCheck(SchemaCheckOptions options, Schem
     {
         try
         {
+            var said = Stopwatch.GetTimestamp(); // the Error of the start
             while (true)
             {
                 await Task.Delay(options.RetryInterval, ct);
-                if (await CompareAsync(ct, withPeople: true) is null)
+                if (await CompareAsync(ct, withPeople: true) is not { } reason)
                     break;
+                if (Stopwatch.GetElapsedTime(said) < options.WarningInterval)
+                    continue;
+                LogStillServingNothing(logger, reason);
+                said = Stopwatch.GetTimestamp();
             }
 
-            // The caller's Program returns a non-zero exit code for a refused gate.
             if (gate.State == SchemaState.Refused)
                 lifetime.StopApplication();
         }
@@ -234,6 +242,10 @@ public sealed partial class SchemaStartupCheck(SchemaCheckOptions options, Schem
     [LoggerMessage(Level = LogLevel.Error, Message =
         "The database cannot be reached ({Reason}), so its schema is not verified. Until it is, every request but the health checks is answered 503.")]
     private static partial void LogServingNothing(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message =
+        "The database still cannot be reached ({Reason}), so its schema is not verified. Every request but the health checks is answered 503.")]
+    private static partial void LogStillServingNothing(ILogger logger, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message =
         "The database cannot be reached ({Reason}), so its schema is not verified. Waiting: no message is relayed or consumed and no job runs until it is.")]

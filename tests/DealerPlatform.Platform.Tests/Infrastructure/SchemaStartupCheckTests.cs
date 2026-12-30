@@ -374,9 +374,120 @@ public sealed class SchemaStartupCheckTests(PlatformFixture platform)
         await using var api = new ApiFactory(platform);
         await using var host = api.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton(new SchemaCheckOptions(db.ConnectionString))));
 
-        var e = Assert.ThrowsAny<Exception>(() => host.CreateClient());
+        // Program ends with 1 (RunWithSchemaCheckAsync, below) instead of throwing, so the factory only finds a server that never started.
+        Assert.ThrowsAny<Exception>(() => host.CreateClient());
 
-        Assert.Contains(nameof(SchemaNotCurrentException), e.ToString(), StringComparison.Ordinal);
+        Assert.Contains(api.Logs.Entries, e => e.Level == LogLevel.Error
+            && e.Message.Contains(SchemaMigrations.OfThisBuild.Platform[^1], StringComparison.Ordinal));
+        Assert.DoesNotContain(api.Logs.Entries, e => e.Message.Contains("Now listening", StringComparison.Ordinal));
+    }
+
+    /// <summary>What both Program files return: a bare host with the check, run to its end.</summary>
+    private sealed class Runner
+    {
+        private readonly IHost _host;
+        private readonly CapturingLoggerProvider _logs = new();
+
+        public Runner(PlatformFixture platform, SchemaCheckOptions options, string? peopleDatabase = null, IHostedService? other = null)
+        {
+            var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { EnvironmentName = "Production" });
+            builder.Logging.AddProvider(_logs);
+            builder.Services.AddSingleton<Func<Guid, PlatformDbContext>>(
+                t => TenantScope.Create(platform.Sql, t, connectionString: peopleDatabase ?? options.ConnectionString));
+            builder.Services.AddSchemaStartupCheck(options);
+            if (peopleDatabase is not null)
+                builder.Services.AddHostedService<PeopleSchemaStartupCheck>();
+            if (other is not null)
+                builder.Services.AddSingleton(other);
+            _host = builder.Build();
+            Lifetime = _host.Services.GetRequiredService<IHostApplicationLifetime>();
+        }
+
+        public IHostApplicationLifetime Lifetime { get; }
+
+        public string Logs => string.Join("\n", _logs.Entries.Select(e => e.AllText));
+
+        public Task<int> RunAsync() => _host.RunWithSchemaCheckAsync().WaitAsync(Window);
+    }
+
+    private sealed class Fails : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("another fault");
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_refusal_ends_the_process_with_1_and_no_stack_trace()
+    {
+        await using var db = await HistoryAsync();
+
+        // The people check's refusal (every migration on record, no table at all) ends the same way, with its own message.
+        var people = new Runner(platform, Fast(db.ConnectionString), peopleDatabase: db.ConnectionString);
+        Assert.Equal(1, await people.RunAsync());
+        Assert.Contains("rollout step (c)", people.Logs, StringComparison.Ordinal);
+
+        await RemoveAsync(db, SchemaMigrations.OfThisBuild.Platform[^1]);
+        foreach (var hold in new[] { false, true })
+        {
+            var runner = new Runner(platform, Fast(db.ConnectionString, hold));
+            Assert.Equal(1, await runner.RunAsync());
+            Assert.Contains(SchemaMigrations.OfThisBuild.Platform[^1], runner.Logs, StringComparison.Ordinal);
+            Assert.DoesNotContain("   at ", runner.Logs, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Being_told_to_stop_during_the_first_attempts_is_a_normal_end()
+    {
+        foreach (var hold in new[] { false, true })
+        {
+            var runner = new Runner(platform, Fast(Unreachable, hold) with { StartAttempts = int.MaxValue });
+            var running = runner.RunAsync();
+            await Task.Delay(300);
+            Assert.False(running.IsCompleted);
+            runner.Lifetime.StopApplication();
+            Assert.Equal(0, await running);
+        }
+    }
+
+    [Fact]
+    public async Task Any_other_failure_to_start_is_still_thrown()
+    {
+        await using var db = await HistoryAsync();
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => new Runner(platform, Fast(db.ConnectionString), other: new Fails()).RunAsync());
+        Assert.Equal("another fault", e.Message);
+    }
+
+    [Fact]
+    public async Task An_api_that_waits_says_so_again_at_every_interval()
+    {
+        using var subject = new Subject(platform, Fast(Unreachable) with { WarningInterval = TimeSpan.FromMilliseconds(300) });
+        await subject.Check.StartingAsync(default);
+        Assert.Single(subject.Lines(LogLevel.Error));
+
+        await WaitUntilAsync(() => subject.Lines(LogLevel.Warning).Length >= 2, "the warning is repeated");
+
+        Assert.All(subject.Lines(LogLevel.Warning), l => Assert.Matches(@"^The database still cannot be reached \(SQL error -?\d+\)", l));
+        Assert.Single(subject.Lines(LogLevel.Error));
+        AssertNothingSecret(subject.All, Unreachable);
+        await subject.Check.StoppingAsync(default);
+    }
+
+    /// <summary>A server that takes the connection and never answers: the attempt's own limit holds, not the connection string's.</summary>
+    [Fact]
+    public async Task An_attempt_ends_in_time_on_a_server_that_hangs()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var hanging = $"Server=127.0.0.1,{((IPEndPoint)listener.LocalEndpoint).Port};Database=x;User Id=x;Password=x;Encrypt=false;Connect Timeout=60";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var history = await SchemaHistory.ReadAsync(hanging, TimeSpan.FromSeconds(2), default);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
+        Assert.Null(history.Applied);
+        Assert.False(history.Unreadable);
+        Assert.Contains(history.Reason, new[] { "time-out", "SQL error -2" });
     }
 
     /// <summary>The Workers as deployed: neither relay, consumers nor scheduler run before the answer; the health check says so.</summary>

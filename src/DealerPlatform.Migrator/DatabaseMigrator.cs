@@ -279,10 +279,13 @@ public static class DatabaseMigrator
             ? $"{RemovePlainPeopleSwitch} was given, but when this run started step (c) was not applied in full with a completed migrator run "
               + $"recorded; this run completed it. Check every person with --verify-people, then run the migrator again with {RemovePlainPeopleSwitch}."
             : stepCCompleteAtStart
-                ? $"they need {RemovePlainPeopleSwitch}. Pass it only once a build that needs no plain column serves on every instance and "
-                  + "--verify-people is clean."
-                : $"this run applied or completed step (c). Once a build that needs no plain column serves on every instance and --verify-people "
-                  + $"is clean, run the migrator again with {RemovePlainPeopleSwitch}.");
+                ? $"they need {RemovePlainPeopleSwitch}. Pass it only once {NoPlainReader} and --verify-people is clean."
+                : $"this run applied or completed step (c). Once {NoPlainReader} and --verify-people is clean, run the migrator again with "
+                  + $"{RemovePlainPeopleSwitch}.");
+
+    /// <summary>When step (d) is safe for the builds. True in both orders of the runbook (docs/operations/people-data-encryption.md, section 5).</summary>
+    private const string NoPlainReader =
+        "no build that reads the plain columns runs on any instance (one that needs none serves, or every instance is stopped)";
 
     /// <summary>The migration of <paramref name="migrations"/> right before <paramref name="migration"/> (null when it is the first or absent).</summary>
     private static string? Before(List<string> migrations, string migration)

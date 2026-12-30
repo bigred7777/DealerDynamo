@@ -37,9 +37,16 @@ public sealed partial class PeopleSchemaStartupCheck(Func<Guid, PlatformDbContex
         if (environment.IsEnvironment("Test") || IsOpenApiDocumentGenerator(System.Reflection.Assembly.GetEntryAssembly())
             || gate is { IsCurrent: false })
             return;
-        if (await ProblemAsync(contexts, environment, cancellationToken) is { } problem)
-            throw new InvalidOperationException(problem);
-        LogVerified(logger);
+        if (await ProblemAsync(contexts, environment, cancellationToken) is not { } problem)
+        {
+            LogVerified(logger);
+            return;
+        }
+
+        // The hosts' Program ends with exit code 1 for a refused gate; the host logs the message.
+        if (gate is not null)
+            gate.State = SchemaState.Refused;
+        throw new InvalidOperationException(problem);
     }
 
     /// <summary>

@@ -9,7 +9,7 @@ using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Crm;
-using DealerPlatform.Security.People;
+using DealerPlatform.Identity.Schema;
 using DealerPlatform.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -96,7 +96,5 @@ app.MapChatEndpoints();
 app.MapPlatformRealtime();
 app.MapPlatformOpenApi(); // GET /openapi/v1.json: Development and Test only; anonymous, no tenant resolution
 
-var schema = app.Services.GetRequiredService<SchemaGate>();
-app.Run();
-// A database that answered only after the start and turned out to lack migrations stopped the host: not a normal end.
-return schema.State == SchemaState.Refused ? 1 : 0;
+// 1 when the database is refused (SchemaStartupCheck), at the start or once it answers; 0 after a normal stop.
+return await app.RunWithSchemaCheckAsync();

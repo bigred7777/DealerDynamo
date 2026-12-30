@@ -64,6 +64,10 @@ public sealed class StepDGateTests(SqlServerFixture sql)
         Assert.True(first.Exit == 0, first.Output + first.Error);
         Assert.Contains(DatabaseMigrator.HeldBackLine(switchGiven: false, stepCCompleteAtStart: false), first.Output, StringComparison.Ordinal);
         Assert.Contains("--remove-plain-people", DatabaseMigrator.HeldBackLine(false, false), StringComparison.Ordinal);
+        // True in both orders of the runbook (section 5): an earlier build serves meanwhile, or every instance is stopped.
+        foreach (var complete in new[] { false, true })
+            Assert.Contains("no build that reads the plain columns runs on any instance (one that needs none serves, or every instance is stopped)",
+                DatabaseMigrator.HeldBackLine(switchGiven: false, complete), StringComparison.Ordinal);
         Assert.Equal(0, await StepCAllowsNullAsync(db));
         Assert.Equal(1, await MarkerAsync(db));
         Assert.Null(await StartUpProblemAsync(db));
