@@ -187,7 +187,7 @@ public sealed class CustomerMatcherTests(PlatformFixture platform)
     [Fact]
     public async Task Shared_placeholder_email_resolves_among_many_candidates_by_phone_and_last_name()
     {
-        // A placeholder address many customers share (noemail@dealer.com): the matcher must not depend on loading them all, and R14
+        // A placeholder address many customers share (noemail@example.com): the matcher must not depend on loading them all, and R14
         // still applies: phone + last name may pick exactly one of THOSE customers.
         var (tenantId, _, _) = await CrmTestData.TenantAsync(Sql);
         await using (var db = TenantScope.Create(Sql, tenantId))
@@ -196,23 +196,23 @@ public sealed class CustomerMatcherTests(PlatformFixture platform)
             {
                 var c = new Customer { TenantId = tenantId, Type = CustomerType.Individual, FirstName = "P" + i, LastName = "Holder" + i };
                 db.Add(c);
-                db.Add(new CustomerEmail { TenantId = tenantId, CustomerId = c.Id, Address = "noemail@dealer.com", Label = ContactLabel.Other, IsPrimary = true });
+                db.Add(new CustomerEmail { TenantId = tenantId, CustomerId = c.Id, Address = "noemail@example.com", Label = ContactLabel.Other, IsPrimary = true });
             }
 
             await db.SaveChangesAsync();
         }
 
-        var target = await CrmTestData.CustomerAsync(Sql, tenantId, "Real", "Person", emails: ["noemail@dealer.com"], phones: ["+15553334444"]);
+        var target = await CrmTestData.CustomerAsync(Sql, tenantId, "Real", "Person", emails: ["noemail@example.com"], phones: ["+15553334444"]);
         var outsider = await CrmTestData.CustomerAsync(Sql, tenantId, "Real", "Person", emails: ["own@x.com"], phones: ["+15553335555"]);
 
         await using var check = TenantScope.Create(Sql, tenantId);
         Assert.Equal(new MatchResult(target, false),
-            await CustomerMatcher.MatchAsync(check, new MatchInput("NoEmail@Dealer.com", "555-333-4444", null, "person"), default));
+            await CustomerMatcher.MatchAsync(check, new MatchInput("NoEmail@Example.com", "555-333-4444", null, "person"), default));
         // The phone points at a customer outside the email's candidates: no match, ambiguous.
         Assert.Equal(new MatchResult(null, true),
-            await CustomerMatcher.MatchAsync(check, new MatchInput("noemail@dealer.com", "555-333-5555", null, "Person"), default));
+            await CustomerMatcher.MatchAsync(check, new MatchInput("noemail@example.com", "555-333-5555", null, "Person"), default));
         Assert.NotEqual(Guid.Empty, outsider);
-        Assert.Equal(new MatchResult(null, true), await CustomerMatcher.MatchAsync(check, new MatchInput("noemail@dealer.com", null, null, null), default));
+        Assert.Equal(new MatchResult(null, true), await CustomerMatcher.MatchAsync(check, new MatchInput("noemail@example.com", null, null, null), default));
     }
 
     /// <summary>
