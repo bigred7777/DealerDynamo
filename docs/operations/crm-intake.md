@@ -995,7 +995,7 @@ setting. Always run the migrator of a build before you start that build.
 | What they find | What happens | What the log says |
 |---|---|---|
 | Every migration is applied | They start. | `The database has all <n> migrations of this build.` (Information) |
-| Migrations are missing | They refuse: the process ends with an exit code other than 0. | `The database is missing <n> platform migration(s) of this build: <ids>. Run the migrator before starting this build.` (Error; a second line for `account` migrations) |
+| Migrations are missing | They refuse: the process ends with exit code 1. | `The database is missing <n> platform migration(s) of this build: <ids>. Run the migrator before starting this build.` (Error; a second line for `account` migrations) |
 | The database has migrations the build does not know | They start: an application may be rolled back while the database stays. | `The database has <n> migration(s) that this build does not know: <ids>.` (Warning) |
 | The database answers, but the history cannot be read | They refuse, as above. The migrator of this build has not completed on the database, or the login lost EXECUTE on `platform.usp_ListAppliedMigrations`; the migrator puts it back. | `The database answers, but its migration history cannot be read by the application's login (SQL error <n>)` (Error) |
 | The database cannot be reached, in up to three attempts of at most 5 seconds each | Nobody refuses, and nothing is said about migrations; see below. | `The database cannot be reached (<reason>), so its schema is not verified.` |
@@ -1005,10 +1005,14 @@ Both read the history on `ConnectionStrings:App` (role `dp_app`), which may run 
 **While the database cannot be reached** the processes keep running and ask it again every 5 seconds:
 
 - The **API** listens but serves nothing: `/health/live` answers 200, `/health/ready` 503, and every other request 503 with
-  `Retry-After: 5`. It logs one Error. When the database answers and is current, it serves without a restart; when migrations are missing, it
-  logs them, stops, and exits with 1.
+  `Retry-After: 5`. It logs an Error at once and then a Warning every minute, `The database still cannot be reached (<reason>), so its schema
+  is not verified.`, with the reason of that moment (a SQL error number or `time-out`). When the database answers and is
+  current, it serves without a restart; when migrations are missing, it logs them, stops, and ends with exit code 1.
 - The **Workers** hold their whole start: no message is relayed or consumed and no job runs. They log a Warning at once and then every minute.
   They wait for the first answer without a limit.
+
+Told to stop while they wait, both end with exit code 0. A refusal by the people data encryption check
+([its runbook](people-data-encryption.md), section 4.5) also ends the process with exit code 1.
 
 A database that goes away later does not change the outcome of this check; the `sql-*` checks report it.
 
@@ -1022,5 +1026,6 @@ error text.
 | `sql-app`, `sql-identity`, `sql-platform` | that login cannot reach the database (503) |
 | `redis` | Redis cannot be reached: `Degraded`, still 200, because the API works without it |
 
-**The Workers have no address to ask.** They check `rabbitmq` and `schema` at intervals and log `Health check <name> is <status>` (Warning)
-for each one that is not healthy. While their start is held these checks do not run yet; the start-up warning above is the sign.
+**The Workers have no address to ask.** They check `rabbitmq` at intervals and log `Health check rabbitmq is <status>` (Warning) while it is not healthy. Their start-up
+warning above is the sign that the schema is not verified: the checks at intervals begin only after that. The check `schema` is registered
+there too, for a probe that asks the process's own health service.

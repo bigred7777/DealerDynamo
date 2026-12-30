@@ -179,10 +179,11 @@ Fixed lines, with counts and ids where shown as `<n>` or `<id>`:
 - Step (c): `Invitations: <n> given their person's fingerprint, <n> void (address changed) and <n> orphaned deleted.`
 - A run that holds step (d) back on a database with people prints one line, `People data encryption step (d) (the plain name and address
   columns removed for good) and any later migration were not applied: ` followed by one of:
-  - without the switch, step (c) complete at the start: `they need --remove-plain-people. Pass it only once a build that needs no plain
-    column serves on every instance and --verify-people is clean.`
-  - without the switch, step (c) applied or completed by this run: `this run applied or completed step (c). Once a build that needs no
-    plain column serves on every instance and --verify-people is clean, run the migrator again with --remove-plain-people.`
+  - without the switch, step (c) complete at the start: `they need --remove-plain-people. Pass it only once no build that reads the
+    plain columns runs on any instance (one that needs none serves, or every instance is stopped) and --verify-people is clean.`
+  - without the switch, step (c) applied or completed by this run: `this run applied or completed step (c). Once no build that
+    reads the plain columns runs on any instance (one that needs none serves, or every instance is stopped) and --verify-people is clean, run
+    the migrator again with --remove-plain-people.`
   - with the switch, but step (c) not complete at the start: `--remove-plain-people was given, but when this run started step (c) was not
     applied in full with a completed migrator run recorded; this run completed it. Check every person with --verify-people, then run the
     migrator again with --remove-plain-people.`
@@ -306,11 +307,15 @@ migration `MigrationHistoryReader`, called **a checking build** below). Step (d)
 migrator holds them back the build finds them missing, names them and refuses. On a database with people, finish step (d) first, in one of
 these two orders (30 Dec 2026):
 
-1. **An earlier build serves meanwhile.** A Task 7 build or later that is not a checking build serves on every instance at step (c). Then run
-   the migrator of the checking build with `--remove-plain-people` (section 5.4), and deploy the checking build.
+1. **An earlier build serves meanwhile.** A Task 7 build or later that is not a checking build serves on every instance at step (c). It must
+   need none of the migrations that are held back: a build that contains `ShowroomOpenVisitIndex` or a later migration fails on the Showroom
+   while it waits. Then run the migrator of the checking build with `--remove-plain-people` (section 5.4), and deploy the checking build.
 2. **Nothing serves meanwhile.** Stop every instance of the API and the Workers. Run the migrator of the checking build without the switch
    (steps (a) to (c), exit 0), then `--verify-people`, then the migrator with `--remove-plain-people` (section 5.4). Then start the checking
-   build. Plan the outage for both runs and the table rebuilds.
+   build. Plan the outage for both runs and the table rebuilds. Rehearse both runs and `--verify-people` on a copy of the database first,
+   and keep a build ready that can serve at step (c): a Task 7 build or later that is not a checking build and needs none of the migrations
+   held back. After the first run the build that served before may be unable to come back (section 5.3), and if `--verify-people` is not clean, or the second run refuses (exit 4 or
+   5), the checking build does not start either. That build then serves, as in order 1, while the people's data is put right (section 6).
 
 **A database with no people** (a new environment; `platform.User` has no row at all, of any dealership, listed in `platform.Tenant` or
 not): one migrator run of a build containing every step applies all four, with no key needed for people and no switch.
@@ -323,7 +328,7 @@ the new build shows the old name and step (d) drops the new one. Two paths:
 
 - **Through the Tasks 1 to 6 build** (the plan's order): deploy it on every instance first (its migrator converts everyone; it writes both
   the plain and the encrypted values, so the rule above is not needed for it); then deploy this build. Application rollback stays possible
-  to the Tasks 1 to 6 build until step (d) (section 5.3).
+  to the Tasks 1 to 6 build until step (d) (section 5.3). With a checking build, go on by order 1 or 2 above: it starts only after step (d).
 - **Straight to this build** from an older build: allowed only with the older build stopped as above. With a checking build that is order 2
   above: it stays stopped until step (d) is applied. This path has **no application
   rollback** after its first run: the only previous build is older than the Tasks 1 to 6 build, which section 5.3 calls not safe.
@@ -378,7 +383,7 @@ that build's migrator with `--remove-plain-people` once section 5.4's preconditi
   4. `IdentityInviteFingerprintRequired`: every used invitation, and every unused one whose address is still the person's, gets the
      person's fingerprint; unused invitations whose address no longer matches the person's, and invitations whose person is gone, are
      deleted (they could never be accepted); prints the three counts. Then the fingerprint becomes required. Then the platform migrations
-     before step (d) (today `MigratorRunMarker`, the marker's table).
+     before step (d) (`MigratorRunMarker`, the marker's table, and, in a checking build, `MigrationHistoryReader`).
   5. The procedures are re-applied (the three superseded ones refuse with 50162), the policies rebuilt, the grants applied.
   6. Step (d) is held back, with its line; the completion marker is recorded; exit 0. A checking build does not start yet: go on with step
      (d) (section 5.4). A Task 7 build or later that is not a checking build may serve at this point.
@@ -414,9 +419,8 @@ that build's migrator with `--remove-plain-people` once section 5.4's preconditi
   with a run without the switch before passing the switch.
 - **Precondition for passing the switch:** no build older than Task 7 is running on any instance: either a Task 7 build or later serves on
   every instance, or every instance is stopped (orders 1 and 2 at the start of section 5). An older build reads the plain columns: every
-  query of a person would fail until the new build is up, and the older build could never come back. The migrator's line "Once a build that
-  needs no plain column serves on every instance" means order 1; with every instance stopped, go on as soon as `--verify-people` is clean. A
-  checking build cannot serve before this run. For application rollback after
+  query of a person would fail until the new build is up, and the older build could never come back. A checking build cannot serve before
+  this run. For application rollback after
   step (d), the step (c) start-up fix (204b279) or later; `--verify-people` clean; the size of `platform.AuditLog` known and rehearsed
   (below); no index and no schema-bound reference on the plain columns, and no statistics on them except those SQL Server created by itself
   (`AutoCreated = 1`), by the query in section 4.4: any other makes the drop fail (SQL error 5074 or 4922, exit 6, nothing lost; remove it
