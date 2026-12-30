@@ -6,7 +6,6 @@ import { formatDay, storeDayAndTime, storeToday } from "../crmTime";
 import type { BoardVisit, MeRooftop, UpQueueEntry } from "../crmTypes";
 import { crmWords } from "../crmWords";
 import { EndVisitDialog } from "./EndVisitDialog";
-import type { HandOver } from "./handOver";
 import { HandOverDialog } from "./HandOverDialog";
 import { LeftOnDay } from "./LeftOnDay";
 import { LogWalkInDialog } from "./LogWalkInDialog";
@@ -78,7 +77,7 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
 
   const ending = useEndVisit(storeId);
   const [endingVisit, setEndingVisit] = useState<BoardVisit | undefined>(undefined);
-  const [handing, setHanding] = useState<{ visit: BoardVisit; to: HandOver["to"] } | undefined>(undefined);
+  const [handing, setHanding] = useState<BoardVisit | undefined>(undefined);
   const openRef = useRef<HTMLElement>(null);
   /** An ended visit is listed under the day it began, which need not be the day on screen. */
   const savedWords = (visit: BoardVisit) => {
@@ -115,13 +114,10 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
         <OpenVisits
           store={store}
           query={open}
-          queue={queue.data}
           now={now}
           partRef={openRef}
           onEnd={setEndingVisit}
-          onHand={(visit, to) => {
-            setHanding({ visit, to });
-          }}
+          onHand={setHanding}
         />
         <LeftOnDay
           storeId={storeId}
@@ -164,17 +160,16 @@ function Floor({ store, now, logging, onLoggingDone, logButton }: FloorProps) {
       )}
       {handing !== undefined && (
         <HandOverDialog
-          // Another visit or action is another dialog: nothing of this one, nor its save, carries over.
-          key={`${handing.visit.id}:${handing.to}`}
+          // Another visit is another dialog: nothing of this one, nor its save, carries over.
+          key={handing.id}
           store={store}
-          visit={handing.visit}
-          to={handing.to}
+          visit={handing}
           open={open}
           queue={queue}
           onClose={() => {
             setHanding(undefined);
           }}
-          // The heading, however it went: never a button that hands over or takes.
+          // The heading, however it went: never a button that hands over.
           returnFocusTo={() => (openRef.current === null ? null : visitTarget(openRef.current, { row: undefined, control: undefined }))}
         />
       )}

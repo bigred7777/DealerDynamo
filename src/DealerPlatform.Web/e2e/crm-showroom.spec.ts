@@ -35,7 +35,7 @@ import { signIn } from "./support/signIn";
 // the broker and the live connection) and nobody else's does; the other salesperson's Showroom page follows by itself; the visit is ended
 // with an outcome; the customer comes back from their own page; and toasts never put an open dialog's buttons out of reach.
 // Return visits (Task 5 of that work): while the customer is here, a second walk-in stops; the salesperson is told in their own page, the
-// visit is handed to the next person up and taken back, and a walk-in whose answer was lost is one visit when it is sent again.
+// visit is handed to the next person up and taken back from the same dialog, and a walk-in whose answer was lost is one visit when it is sent again.
 //
 // Every name, address and number is made up (example.com, 555 numbers), and no step title holds a customer's details. Days are the store's
 // (Eastern Time), read when they are needed, and a visit is looked for under the day it began, so the file may run across midnight.
@@ -423,28 +423,30 @@ test("a customer typed as new who is here is stopped by the server", async () =>
   await expect(morganPage.getByRole("button", { name: /^End visit: / })).toHaveCount(1);
 });
 
-test("a salesperson takes the visit from the open visits, and the customer's history names everybody", async () => {
-  // One's own visit has no such button, and only a manager hands on.
-  await expect(rileyPage.getByRole("button", { name: `${mine}: ${customer.name}` })).toHaveCount(0);
-  const take = averyPage.getByRole("button", { name: `${mine}: ${customer.name}` });
-  await expect(take).toBeVisible(afterPush);
-  await expect(averyPage.getByRole("button", { name: `${next}: ${customer.name}` })).toHaveCount(0);
+test("a salesperson who greets a colleague's customer takes them from the dialog, and the customer's history names everybody", async () => {
+  // The list offers it to nobody: not to a colleague, not to whose visit it is, not to a manager, who hands on.
+  await expect(openVisits(averyPage)).toContainText(`With ${riley.name}`, afterPush);
+  const handOn = (page: Page) => page.getByRole("button", { name: `${next}: ${customer.name}` });
+  await expect(handOn(morganPage)).toBeVisible();
+  await expect(handOn(averyPage)).toHaveCount(0);
+  for (const page of [averyPage, rileyPage, morganPage]) {
+    await expect(page.getByRole("button", { name: `End visit: ${customer.name}` })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Take this customer/ })).toHaveCount(0);
+  }
+
+  // The walk-in is stopped, and the stop offers it.
+  await findSomebodyHere(averyPage, customer);
+  await expect(dialog(averyPage).getByText(new RegExp(`${riley.name} has been with this customer since `))).toBeVisible();
+  const take = dialog(averyPage).getByRole("button", { name: mine });
+  await expect(take).not.toHaveAttribute("aria-disabled");
   const rileyHeard = watchHubPush(rileyPage, hub, ["handedOver"], handed);
-  // The button in the list only asks: more presses of Enter change nothing.
   const handovers = averyRequests("/handover");
-  await take.focus();
-  for (let i = 0; i < 3; i += 1) await averyPage.keyboard.press("Enter");
-  await expect(dialog(averyPage)).toHaveAccessibleName(mine);
-  await expect(dialog(averyPage)).toHaveAccessibleDescription(`${customer.name}, with ${riley.name}.`);
-  await expect(dialog(averyPage)).toBeFocused();
-  await expectAccessibleAtBothWidths(averyPage, "the dialog that asks before a visit is taken");
-  expect(handovers(), "handovers sent before anybody confirmed").toBe(0);
-  await dialog(averyPage).getByRole("button", { name: "Take this customer" }).click();
+  await take.click();
   await expect(dialog(averyPage)).toBeHidden();
   expect(handovers(), "handovers sent").toBe(1);
   await expect(toast(averyPage, `${customer.name}'s visit is now with ${avery.name}.`)).toBeVisible();
-  await expect(hereHeading(averyPage)).toBeFocused();
-  await expect(take).toHaveCount(0);
+  await expect(averyPage.getByRole("button", { name: `End visit: ${customer.name}` })).toBeFocused();
+  await expect(openVisits(averyPage)).toContainText(`With ${avery.name}`);
   await rileyHeard.received();
   await expect(toast(rileyPage, `${customer.name}'s visit was handed to ${avery.name}.`)).toBeVisible(live);
   await expect(youAreUp(rileyPage)).toHaveCount(0);

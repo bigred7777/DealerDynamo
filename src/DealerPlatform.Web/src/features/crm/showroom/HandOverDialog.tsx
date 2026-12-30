@@ -4,7 +4,7 @@ import { Banner, Button, Dialog, useToast } from "../../../ui";
 import { useCrmArea } from "../area/useCrmArea";
 import type { BoardVisit, MeRooftop } from "../crmTypes";
 import { crmWords } from "../crmWords";
-import { useHandOver, type HandOver, type VisitChangeRefusal } from "./handOver";
+import { useHandOver, type VisitChangeRefusal } from "./handOver";
 import type { OpenVisitsQuery, UpQueueQuery } from "./showroomQueries";
 import { showroomWords } from "./showroomWords";
 import { refusalElsewhere, refusalWords, type RefusalWords } from "./visitChangeWords";
@@ -20,7 +20,6 @@ export interface HandOverDialogProps {
   store: MeRooftop;
   /** The visit as its row showed it when the button was pressed. */
   visit: BoardVisit;
-  to: HandOver["to"];
   /** The open visits on screen: they say when the visit changes meanwhile. */
   open: OpenVisitsQuery;
   /** The store's up queue: who is next up now. */
@@ -30,14 +29,14 @@ export interface HandOverDialogProps {
 }
 
 /**
- * Asks before a visit in the list is handed to the next person up, or taken (CRM return visits design 5.3 and 9): it cannot be undone, as
- * the turn is used, people are told and the customer's history says so. It names the customer, who has them and, for the next person up,
- * who that is as the queue shows it now; the server decides. What is sent names the salesperson the dialog shows. The page holds it, so it
- * stays about the same visit however the rows move. When the visit ends or gets somebody else meanwhile, it says so and only Close is left.
+ * Asks before a visit in the list is handed to the next person up (CRM return visits design 5.3 and 9): it cannot be undone, as the turn is
+ * used, people are told and the customer's history says so. It names the customer, who has them and who is next up, as the queue shows it
+ * now; the server decides. What is sent names the salesperson the dialog shows. The page holds it, so it stays about the same visit however
+ * the rows move. When the visit ends or gets somebody else meanwhile, it says so and only Close is left.
  *
  * How it went is said here, or in a toast once it went through; in a toast that names the store when the dialog has gone meanwhile.
  */
-export function HandOverDialog({ store, visit, to, open, queue, onClose, returnFocusTo }: HandOverDialogProps) {
+export function HandOverDialog({ store, visit, open, queue, onClose, returnFocusTo }: HandOverDialogProps) {
   const { me, can, canNow } = useCrmArea();
   const storeId = store.rooftopId;
   const toast = useToast();
@@ -58,7 +57,7 @@ export function HandOverDialog({ store, visit, to, open, queue, onClose, returnF
   const listed = saving ? undefined : open.data?.visits.find((v) => same(v.id, visit.id));
   /** Whoever has the visit here is whom the save names: with anybody else in the list, nothing can be sent any more. */
   const shown = listed ?? visit;
-  const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId) || (to === "next" && !can("lead.assign", storeId)));
+  const lost = !saving && (refusal?.kind === "lostAccess" || !can("lead.write", storeId) || !can("lead.assign", storeId));
   const ended = !saving && hasLeft(open.data, visit);
   const changed = listed !== undefined && !same(listed.salespersonId, visit.salespersonId);
   const refusedForGood = refusal !== undefined && refusal.kind !== "nobodyAvailable" && refusal.kind !== "notDone";
@@ -83,7 +82,7 @@ export function HandOverDialog({ store, visit, to, open, queue, onClose, returnF
     setRefusal(undefined);
     setSaving(true);
     const session = currentSessionGeneration();
-    const outcome = await handOver({ visitId: visit.id, to, expectedSalespersonId: visit.salespersonId });
+    const outcome = await handOver({ visitId: visit.id, to: "next", expectedSalespersonId: visit.salespersonId });
     underWay.current = false;
     // Nothing is said to whoever signs in next.
     if (session !== currentSessionGeneration()) return;
@@ -109,7 +108,7 @@ export function HandOverDialog({ store, visit, to, open, queue, onClose, returnF
 
   return (
     <Dialog
-      title={change[to]}
+      title={change.next}
       description={showroomWords.endDialog.who(customerOf(shown), salespersonOf(shown))}
       onClose={onClose}
       busy={saving}
@@ -124,14 +123,14 @@ export function HandOverDialog({ store, visit, to, open, queue, onClose, returnF
               variant="primary"
               busy={saving}
               aria-disabled={waiting ? true : undefined}
-              aria-describedby={to === "next" ? nextId : undefined}
+              aria-describedby={nextId}
               onClick={(event) => {
                 // The second click of a double click on the row's button can land here, before anybody has read this. The keyboard's is 0.
                 if (event.detail > 1) return;
                 void confirm();
               }}
             >
-              {words.confirm[to]}
+              {words.confirm}
             </Button>
           </>
         )
@@ -146,7 +145,7 @@ export function HandOverDialog({ store, visit, to, open, queue, onClose, returnF
         )}
         {waiting && !final && <p className={styles.line}>{showroomWords.stillSaving}</p>}
       </div>
-      {to === "next" && !final && (
+      {!final && (
         <p id={nextId} className={styles.line}>
           {nextLine}
         </p>

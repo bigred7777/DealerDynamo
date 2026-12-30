@@ -150,8 +150,6 @@
 .visitActions {
   display: flex;
   flex: 1 0 100%;
-  flex-wrap: wrap;
-  gap: var(--space-2);
 }
 
 .visitor {

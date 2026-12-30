@@ -191,6 +191,7 @@ export const showroomWords = {
   /** Telling a visit's salesperson and handing a visit over, in the walk-in dialog and in the open visits: the actions and how they went. */
   visitChange: {
     next: "Hand to the next person up",
+    /** In the walk-in dialog only: the open visits do not offer it. */
     me: "Take this customer myself",
     of: (action: string, customer: string) => `${action}: ${customer}`,
     /** `name`: undefined when nothing names whoever has it now. */
@@ -207,10 +208,10 @@ export const showroomWords = {
     nextUnknown: "Who is next up cannot be read right now.",
     elsewhere,
   },
-  /** Asks before a visit in the list is handed over or taken; its title is the action (`visitChange`). */
+  /** Asks before a visit in the list is handed to the next person up; its title is the action (`visitChange.next`). */
   handOverDialog: {
     cancel: "Cancel",
-    confirm: { next: "Hand over", me: "Take this customer" },
+    confirm: "Hand over",
   },
   /** The customer is in the showroom today, so the walk-in is not logged a second time (CRM return visits design 5.1). */
   alreadyHere: {
