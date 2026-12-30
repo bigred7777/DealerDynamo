@@ -67,6 +67,15 @@ public sealed class StepDGateTests(SqlServerFixture sql)
         Assert.Equal(0, await StepCAllowsNullAsync(db));
         Assert.Equal(1, await MarkerAsync(db));
         Assert.Null(await StartUpProblemAsync(db));
+        // The reader of the start-up check sorts before step (d), so this run installed and granted it: a build started now can name what is missing.
+        var listed = (await Db.QueryAsync(db.ConnectionString, "EXEC platform.usp_ListAppliedMigrations"))
+            .Where(r => (string)r[0]! == "Platform").Select(r => (string)r[1]!).ToList();
+        Assert.NotEmpty(listed);
+        Assert.Empty(listed.Intersect(StepDAndLater()));
+        Assert.Equal(1, await Db.ScalarAsync(db.ConnectionString, """
+            SELECT COUNT(*) FROM sys.database_permissions WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_app')
+              AND major_id = OBJECT_ID(N'platform.usp_ListAppliedMigrations') AND state = 'G' AND permission_name = 'EXECUTE'
+            """));
 
         var runs = new[]
         {

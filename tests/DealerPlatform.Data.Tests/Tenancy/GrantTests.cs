@@ -313,6 +313,43 @@ public class GrantTests(SqlServerFixture sql)
         }
     }
 
+    /// <summary>
+    /// The start-up check reads the applied migrations of both chains through <c>platform.usp_ListAppliedMigrations</c>: dp_app and its members
+    /// may run it, no other login may, and none of them can read either history table through it (the account store's own login reads its own).
+    /// </summary>
+    [Fact]
+    public async Task The_app_login_lists_the_applied_migrations_without_any_right_on_the_history_tables()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        foreach (var (user, expected) in new[]
+                 {
+                     ("dp_app_test", 1), ("dp_platform_test", 1), ("dp_killswitch_test", 1), ("dp_identity_test", 0), ("dp_relay_test", 0),
+                     ("dp_scheduler_test", 0),
+                 })
+        {
+            var can = Convert.ToInt32(await Db.ScalarAsync(conn, $"""
+                EXECUTE AS USER = N'{user}';
+                SELECT ISNULL(HAS_PERMS_BY_NAME(N'platform.usp_ListAppliedMigrations', 'OBJECT', 'EXECUTE'), 0);
+                REVERT;
+                """), System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(expected == can, $"{user}: EXECUTE on platform.usp_ListAppliedMigrations is {can}, expected {expected}");
+        }
+
+        var listed = (await Db.QueryAsync(sql.AppConnectionString, "EXEC platform.usp_ListAppliedMigrations"))
+            .Select(r => $"{r[0]} {r[1]}").Order(StringComparer.Ordinal).ToArray();
+        var applied = (await Db.QueryAsync(conn, "SELECT N'Platform ' + MigrationId FROM dbo.__EFMigrationsHistory"))
+            .Concat(await Db.QueryAsync(conn, "SELECT N'Accounts ' + MigrationId FROM [identity].__AccountsMigrationsHistory"))
+            .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+        Assert.Contains("Accounts 20261205162145_AccountStore", applied);
+        Assert.Equal(applied, listed);
+
+        foreach (var table in new[] { "dbo.__EFMigrationsHistory", "[identity].__AccountsMigrationsHistory" })
+        {
+            var e = await Assert.ThrowsAsync<SqlException>(() => Db.QueryAsync(sql.AppConnectionString, $"SELECT MigrationId FROM {table}"));
+            Assert.True(Db.IsPermissionDenied(e), $"{table}: {e.Number}");
+        }
+    }
+
     [Fact]
     public async Task App_login_may_delete_a_tenant_setting_of_its_own_tenant_only()
     {
